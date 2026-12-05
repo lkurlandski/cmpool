@@ -387,3 +387,56 @@ def test_reduce_overhead_captures_cuda_graphs_around_the_pool() -> None:
         step()
     launches = [e for e in prof.events() if e.name == "cudaGraphLaunch"]
     assert len(launches) >= 2
+
+
+################################################################################
+# Autocast
+################################################################################
+
+
+class _DtypeRecorder(nn.Module):
+    """
+    Conv body that records the dtype of its output on every call.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.conv = nn.Conv1d(2, 3, 5, stride=2)
+        self.dtypes: list[torch.dtype] = []
+
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.conv(x)
+        self.dtypes.append(y.dtype)
+        return y
+
+
+def _check_autocast(device: str, dtype: torch.dtype, compile: bool) -> None:
+    torch.compiler.reset()
+    body = _DtypeRecorder().to(device)
+    net = _Net(body, Geometry(5, 2), tile_size=40).to(device)
+    forward = torch.compile(net) if compile else net
+    x = torch.randn(2, 2, 300, device=device)
+    with torch.autocast(device, dtype):
+        y = forward(x)
+        values = net.pool(net.stem(x))
+        reference, _ = reference_max_pool(body, net.stem(x))
+    y.sum().backward()
+    # Both passes (several search tiles, one recompute) ran in low precision.
+    assert len(body.dtypes) >= 3 and set(body.dtypes) == {dtype}
+    assert values.dtype == dtype
+    torch.testing.assert_close(values, reference)  # default tolerances follow the dtype
+    for p in net.parameters():
+        assert p.grad is not None and p.grad.dtype == torch.float32
+        assert bool(p.grad.isfinite().all())
+
+
+def test_autocast_bf16_on_cpu() -> None:
+    _check_autocast("cpu", torch.bfloat16, compile=False)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("compile", [False, True])
+def test_autocast_on_gpu(dtype, compile) -> None:
+    _check_autocast("cuda", dtype, compile)

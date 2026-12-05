@@ -34,6 +34,9 @@ M1 done so far:
   compiles only under a compiled caller (slow test: CPU inductor); inductor on GPU matches eager;
   `reduce-overhead` still launches CUDA graphs around the pool (checked with the profiler,
   closing the M0 carry-over).
+- Autocast (D41): tests check that every body call in both passes runs in the autocast dtype
+  (CPU bf16; GPU fp16/bf16, eager and compiled), values match the reference under the same
+  autocast, and parameter grads stay fp32.
 - Tests: hypothesis equivalence vs the reference in 1D and 2D (values, indices, grads for params
   and `x`), tiling invariance, ties (incl. 2D raster order across tiles), padding, memmap, host
   input with GPU body.
@@ -46,8 +49,7 @@ Small API calls made (review at milestone end):
 - Inputs smaller than one tile get a smaller tile instead of padding up to the default tile.
 
 Next (M1, see `docs/scope-and-roadmap.md`; compile/autocast design in design.md section 10, D42):
-1. Autocast tests (fp16/bf16, eager and compiled).
-2. `verify`, GPU constant-memory test, 2-process gloo DDP test, start the 1D demo.
+1. `verify`, GPU constant-memory test, 2-process gloo DDP test, start the 1D demo.
 
 ## Open questions for the maintainer
 

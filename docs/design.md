@@ -186,18 +186,15 @@ boundaries are (property-test this).
 
 ## 10. torch.compile integration
 
-Critical requirement (D25). The tile loop runs a data-dependent number of iterations, and
-deduplication gives data-dependent shapes, so compiling the whole pool as one graph is unlikely to
-work. Working hypothesis, to be settled by an M0 experiment:
+Critical requirement (D25). Settled by the M0 experiment (`docs/experiments/m0-compile.md`, D39):
 
-- The tile loop runs eagerly (excluded from dynamo, which would otherwise unroll it and recompile
-  per input length).
-- The body is compiled and always sees one tile shape (last tile padded) and one recompute shape (`U
-  = B*C_out*k`).
+- The tile loop runs eagerly behind `torch.compiler.disable`. Tracing it makes dynamo unroll the
+  loop and recompile per input length; `while_loop` needs the whole input on device.
+- The pool calls a compiled body, which always sees one tile shape (last tile padded) and one
+  recompute shape (`U = B*C_out*k`): two graphs, no recompiles across lengths. Compiling the
+  surrounding model does not compile the body inside the disabled region, so the pool must hold
+  the compiled callable itself (as a plain attribute, so state_dict keys stay clean).
 - The surrounding model compiles normally, with a graph break at the pool.
-
-The experiment should also try torch's newer control-flow ops (e.g. `scan` / `while_loop`), which
-might keep the loop in-graph. Record the outcome in `decisions.md`.
 
 ## 11. Open questions
 

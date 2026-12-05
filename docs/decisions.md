@@ -97,3 +97,10 @@ review.
   was converted from a table to a list; content unchanged). *Why:* Readable in a terminal.
 - **D38** (Accepted): AI workflow, commits, review cadence and server resource limits as in
   `docs/workflow.md`. *Why:* Shared server; continuity across sessions; token efficiency.
+- **D39** (Proposed): torch.compile integration follows the M0 experiment
+  (`docs/experiments/m0-compile.md`): the tile loop runs eagerly behind `torch.compiler.disable`;
+  the pool calls a compiled body at one tile shape and one recompute shape; the surrounding model
+  graph-breaks at the pool. The plain body is the registered submodule (clean state_dict); the
+  compiled callable is a plain attribute. Tracing the loop (recompiles per length) and
+  `while_loop` (needs the whole input on device) were rejected. *Why:* Only pattern that is
+  correct, recompile-free across lengths and constant-memory with host input.

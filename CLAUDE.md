@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+## Project
+
+`cmpool` (working name, may change) is an open-source PyTorch library for **constant-memory pooling
+over convolutional feature extractors**, generalizing the fixed-memory temporal max pooling from
+Raff et al., "Classifying Sequences of Extreme Length with Constant Memory Applied to Malware
+Detection" (AAAI 2021, a.k.a. MalConv2).
+
+Core idea: a user-supplied local "body" (e.g. a conv stack) is run over a huge input in tiles
+*without* gradients to find the max-pooling winners, then re-run *with* gradients only on the small
+input windows around those winners. Peak memory is independent of input length/size.
+
+## Status: early, and everything is revisable
+
+This repo is at the design/early-implementation stage. The docs below are **proposals, not
+contracts**. If something in them turns out to be wrong, awkward, or worse than an alternative:
+
+1. Say so explicitly and explain why (don't silently diverge from the spec).
+2. Propose the alternative.
+3. Once agreed, update the relevant doc and add an entry to `docs/decisions.md`.
+
+Decisions marked **Accepted** in `docs/decisions.md` were discussed by the maintainer; ones marked
+**Proposed** were filled in while writing the spec and deserve a second look.
+
+## Read before working
+
+Start with `docs/status.md` (where we are, what's next). Then read only what the task needs:
+
+- `docs/design.md`: algorithm, public API, semantics, memory model, testing.
+- `docs/body-validation.md`: what makes a valid body and how we check it.
+- `docs/scope-and-roadmap.md`: what's in/out of scope, milestones.
+- `docs/decisions.md`: decision log (append to it; don't rewrite history).
+- `docs/style.md`: how code is structured and written. Read before writing code.
+- `docs/workflow.md`: sessions, commits, review, server resource limits, changing plans.
+
+## Out of scope: do not add
+
+- Global Channel Gating (GCG) or other model-architecture components.
+- Data-loading utilities (datasets, samplers, collate fns, file readers). Exception: core ops must
+  *accept* CPU / pinned / memory-mapped input tensors and move tiles to the compute device
+  themselves.
+- Interpretability tooling (heatmaps, attribution, diagnostics). Exception: `return_indices=True`
+  stays; it's cheap and lets users build their own.
+- Support for frameworks other than PyTorch.
+- Model export (ONNX etc.) for now; `torch.compile` compatibility matters more.
+
+Reference models (a 1D byte model, a 2D example; synthetic data) and benchmarks live in `demos/`,
+never in the installed package.
+
+## Engineering principles
+
+- **Correctness first.** Every pooling op must have tests showing equivalence (values, winner
+  indices, gradients) to a naive full-materialization reference.
+- **Constant memory is a tested property**, not a claim: peak device memory must stay flat as input
+  length grows (see `docs/design.md` -> Testing).
+- **Reject rather than guess.** If we can't establish a body is valid, raise a clear error naming
+  the offending layer and a fix. Never return silently wrong results.
+- **N-d internals from day one.** Ship 1D first, but geometry, tiling and indices are tuples over
+  spatial dims everywhere. No 1D-only shortcuts in core.
+- **Framework-free geometry.** `src/cmpool/_geometry.py` (receptive field, stride, tiling, halo
+  math) must not import torch.
+- **Plain autograd where possible.** The max-pooling recompute uses ordinary autograd (no custom
+  `autograd.Function`), to keep AMP, `torch.compile` and DDP working. Dense reductions likewise use
+  per-tile `torch.utils.checkpoint` rather than a custom Function (D19).
+
+## Layout (tentative)
+
+Module boundaries follow `docs/style.md` (few, loosely coupled modules that are useful on their
+own); expect this list to shrink.
+
+```
+src/cmpool/
+  __init__.py
+  _geometry.py        # pure-Python RF/stride/tiling math (no torch)
+  _reference.py       # naive reference semantics (test oracle, used by verify)
+  tiling.py           # tile iteration, halos, host->device transfer
+  functional.py       # max_pool / reduce functional core
+  modules.py          # MaxPool, Reduce nn.Module wrappers
+  reductions.py       # dense reductions (per-tile checkpointing)
+  streaming.py        # streaming inference
+  distributed.py      # multi-GPU helpers
+  validation/         # static analysis, probes, verify
+tests/
+demos/
+  seq1d/
+  image2d/
+  benchmarks/
+docs/
+```
+
+## Commands
+
+```
+uv sync                   # install
+scripts/check.sh          # ruff lint + format check, ty, CPU tests
+scripts/check.sh --gpu    # ... plus GPU tests
+scripts/check.sh --all    # ... plus slow tests, thorough hypothesis profile
+```
+
+## Conventions
+
+- Python >= 3.10; support only the two most recent torch minor releases (D26).
+- Channels-first tensors `(B, C, *spatial)` always (D18).
+- `torch.compile` is first-class: no data-dependent shapes or `.item()` in hot paths without a
+  reason (D25).
+- Code style: `docs/style.md`. Code and docs wrap at 100 columns; ASCII only.
+- Tests: CPU by default and fast; mark GPU-only tests `@pytest.mark.gpu`, slow ones
+  `@pytest.mark.slow`. Use double precision for gradient checks and continuous random inputs in
+  equivalence tests to avoid ties.
+- Work in small chunks, each ending with `scripts/check.sh` passing and a local commit
+  (`docs/workflow.md`).

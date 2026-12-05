@@ -1,0 +1,99 @@
+# Decision log
+
+Append new entries; to reverse a decision, add a new entry that supersedes the old one rather than
+editing it.
+
+**Accepted**: agreed by the maintainer. **Proposed**: introduced while drafting the spec; needs
+review.
+
+- **D1** (Accepted): PyTorch only. *Why:* Value comes from tight autograd/compile/DDP integration; a
+  JAX port would need a different design.
+- **D2** (Accepted): Keep geometry/tiling math torch-free (`_geometry.py`). *Why:* Near-zero cost;
+  eases any future port.
+- **D3** (Accepted): GCG and other architecture components are out of scope. *Why:* Library is about
+  pooling, not models.
+- **D4** (Accepted): Pooling variants in scope: global, top-k, adaptive max; dense reductions via
+  chunked recompute. *Why:* Same machinery; avoids locking users into max.
+- **D5** (Accepted): Data loading out of scope, but core ops accept off-device inputs. *Why:*
+  Holding the full input on device would break the constant-memory promise.
+- **D6** (Accepted): Interpretability tooling out; `return_indices` stays. *Why:* Cheap, and enough
+  for users to build their own.
+- **D7** (Accepted): Streaming inference and multi-GPU in scope. *Why:* Natural extensions of the
+  tiled search pass.
+- **D8** (Accepted): Reference models and benchmarks in `demos/`, not the package. *Why:* Keeps the
+  package small.
+- **D9** (Accepted): Export deferred; prioritize `torch.compile`. *Why:* Not crucial; chunk loops
+  export poorly.
+- **D10** (Accepted): Three-layer body validation (static, probes, `verify`); reject rather than
+  guess. *Why:* Users need to know their body is valid.
+- **D11** (Accepted): N-d internals from day one; ship 1D first. *Why:* Avoids a rewrite for 2D/3D.
+- **D12** (Accepted): Max recompute uses plain autograd (no custom Function). *Why:* Keeps
+  AMP/compile/DDP working.
+- **D13** (Accepted (see D28)): v1 bodies must be unpadded (`padding=0`). *Why:* Internal padding
+  breaks exact border semantics under tiling.
+- **D14** (Accepted): Reference semantics = per-sample unbatched naive forward on each sample's true
+  extent. *Why:* Clear target for equivalence tests and length masking.
+- **D15** (Accepted): Ties: earliest position (raster order) wins. *Why:* Deterministic and
+  tile-size invariant.
+- **D16** (Accepted): Dropout inside body rejected in v1. *Why:* Search and recompute passes would
+  see different masks.
+- **D17** (Superseded by D19): Dense reductions pass body params explicitly to a custom Function.
+  *Why:* Grads flow through normal autograd, so DDP hooks fire.
+- **D18** (Accepted): Input is always `(B, C, *spatial)`. Token inputs are `(B, 1, N)` and the body
+  embeds them. *Why:* One way to do things. Embedding outside the pool would materialize an O(T*E)
+  tensor that needs grad.
+- **D19** (Accepted): Dense reductions: each tile (move to device, body, partial reduction) runs
+  under non-reentrant `torch.utils.checkpoint`; partials combine with plain autograd. *Why:* Far
+  less code than a custom Function; AMP, DDP and compile are inherited, and dropout could work.
+  Cost: device memory grows by about `B*C_out` floats per tile, which is negligible next to one
+  tile's activations.
+- **D20** (Accepted): Bodies must be `nn.Module`. *Why:* Simpler implementation and analysis;
+  wrapping a function is trivial.
+- **D21** (Accepted): Samples with no valid output position raise an error; opt-in `pad_value=` pads
+  them to `R`. Top-k with fewer than `k` valid positions raises, like `torch.topk`. *Why:* Reject
+  rather than guess; matches native torch.
+- **D22** (Accepted): Indices: int64, shape `(B, C_out[, k], ndim)`, never squeezed. *Why:* Same
+  shape for 1D and N-d; int64 because gigapixel and multi-GB inputs overflow int32.
+- **D23** (Accepted): Static analysis runs once at construction and records the mode-sensitive
+  submodules (BatchNorm, Dropout); each forward checks only their train/eval flags. *Why:* Catches
+  `.train()` after construction while allowing frozen BatchNorm; the flags are compile guards, so
+  the check is free under compile.
+- **D24** (Accepted): Constant spatial crops (`x[..., a:-b]`) compose like a stride-1 kernel: `R <-
+  R + (a + b)*S`. The branch-merge rule (identical geometry) is unchanged. *Why:* Makes unpadded
+  residual blocks with a cropped skip valid. Analyzer support lands in M2; no change to `Geometry`.
+- **D25** (Accepted): `torch.compile` is first-class: an M0 experiment fixes how the pool and
+  compile fit together; compile tests run in CI from M1. *Why:* Critical requirement; retrofitting
+  would be expensive.
+- **D26** (Accepted): Support only the two most recent torch minor releases; Python >= 3.10 (raise
+  if those torch releases require it). *Why:* Modern compile features save a lot of work.
+- **D27** (Accepted): `tile_size` is input elements per spatial dim, rounded down to whole output
+  positions; a heuristic default, overridable by the user. *Why:* Simple and predictable; a
+  memory-budget knob can come later if requested.
+- **D28** (Accepted): Exact support for internally padded bodies is deferred until the core is
+  complete. The input-window calculation stays in one function in `_geometry.py`. *Why:* Padding
+  wraps the tiling logic without changing its structure; it is easier to add once the test suite
+  exists.
+- **D29** (Accepted): The library is domain-generic; demos use synthetic data. *Why:* Demos show the
+  architectures working, not results on a dataset.
+- **D30** (Accepted): License: BSD-3-Clause. *Why:* Matches PyTorch; maintainer had no preference.
+- **D31** (Proposed): Winner deduplication is an optimization, not part of the contract; the default
+  recompute uses a fixed number of windows (`B*C_out*k`). *Why:* Deduplication makes the window
+  count data-dependent, which hurts compile. Revisit after the M0 compile experiment and benchmarks.
+- **D32** (Accepted): No hosted CI for now. All checks (lint, types, CPU and GPU tests, benchmarks)
+  run locally through one script; GitHub Actions can be added later. *Why:* The GPU test surface has
+  to run locally anyway, so hosted CI adds little at this stage.
+- **D33** (Accepted): Benchmarks run only when the GPUs are idle; the benchmark script checks GPU
+  utilization and memory before starting and refuses to run (or waits) otherwise. *Why:* Results are
+  only comparable when nothing else is using the GPUs.
+- **D34** (Accepted): Code style as in `docs/style.md`: few, loosely coupled modules that are useful
+  on their own; locality over fine-grained functions; minimal comments; one name per concept; ASCII
+  only; banners to group code. *Why:* Code is reviewed by humans; AI tends to over-modularize and
+  over-comment.
+- **D35** (Accepted): Raise standard exceptions (`ValueError`, `TypeError`, `RuntimeError`); body
+  validation raises `ValueError`, not a custom `InvalidBody`. *Why:* Users already know them.
+- **D36** (Accepted): Tooling is ruff (lint + format) and ty; ty replaces pyright. *Why:* ty is
+  stable now; one toolchain vendor, fast.
+- **D37** (Accepted): Code and docs wrap at 100 columns. Docs avoid tables with long rows (this log
+  was converted from a table to a list; content unchanged). *Why:* Readable in a terminal.
+- **D38** (Accepted): AI workflow, commits, review cadence and server resource limits as in
+  `docs/workflow.md`. *Why:* Shared server; continuity across sessions; token efficiency.

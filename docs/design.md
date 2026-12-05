@@ -1,0 +1,207 @@
+# Design spec
+
+Status: draft. Everything here is open to revision; record changes in `decisions.md`.
+
+## 1. Problem
+
+A conv feature extractor followed by global max pooling needs O(T) activation memory for an input of
+size T (length in 1D, HxW in 2D, ...), because autograd keeps every activation. But the gradient of
+a max is non-zero only at the winning position, and a conv output at one position depends only on a
+bounded input window. So we only need activations for the winners' windows, and those cost O(C_out *
+k * R), independent of T.
+
+## 2. Terminology
+
+- **Body**: an `nn.Module` (D20) mapping `(B, C_in, *S_in) -> (B, C_out, *S_out)` that satisfies the
+  body contract (see `body-validation.md`). Input is always channels-first `(B, C, *spatial)` (D18).
+  Token inputs use `(B, 1, N)` integer tensors, and the body itself squeezes, embeds and transposes.
+  The embedding must stay inside the body, or its O(T*E) output would need grad.
+- **Geometry**: per spatial dim, receptive field `R` and total stride `S`. With unpadded bodies
+  (v1), output position `p` reads input window `[S*p, S*p + R)`, and `num_outputs = floor((N - R) /
+  S) + 1` for `N >= R`. The input slice for `n` consecutive outputs has length `S*(n - 1) + R`
+  (valid even when `R < S`). This calculation lives in one function in `_geometry.py`, so padding
+  support (D28) can later change it in one place.
+- **Tile**: a block of *output* positions processed together, plus the input slice (with halo)
+  needed to compute them. `tile_size` (D27) is given in input elements per spatial dim and rounded
+  down to whole output positions; the default comes from a simple heuristic.
+- **Winner**: `(b, c, position)` selected by the pooling op.
+- **Reference semantics**: the result of running the body + pooling naively, **per sample,
+  unbatched**, on each sample's true (unpadded) extent. All equivalence tests compare against this.
+
+## 3. Algorithm: constant-memory max pooling
+
+Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
+
+1. **Geometry**: inferred by static analysis or supplied explicitly.
+2. **Search pass** (`torch.no_grad()`): iterate tiles over the output grid. For each tile: slice the
+   input it needs (see section 2), move it to the compute device, run `f`, mask invalid positions to
+   `-inf`, then update the running `(values, indices)` per `(b, c)` (or per `(b, c, k)` / per bin,
+   see section 4). Ties: **earliest position wins** (strict `>` when merging, in raster order). The
+   last tile is padded to the full tile shape and masked, so the body only ever sees one tile shape
+   (no recompiles, stable cuDNN algorithm choice).
+3. **Gather**: collect the input windows for all winners. Shape: `(U, C_in, *R)`. By default `U =
+   B*C_out*k`, a fixed size, so compile sees static shapes. Deduplicating by `(b, position)`
+   (channels often share winners) gives a smaller, data-dependent `U`. It is an optimization to
+   benchmark, not part of the contract (D31, Proposed).
+4. **Recompute** (grad enabled): run `f` on the gathered windows, where each produces exactly one
+   output position, and select channel `c` for each winner. Scatter into the output tensor. These
+   values carry gradients to body parameters (and to `x`, if it requires grad).
+5. **Debug check** (optional flag): assert recompute values ~= search values.
+
+Notes:
+- Both passes must run under the same autocast state and module train/eval state. Tile vs window
+  shapes can pick different cuDNN algorithms, so the values can differ by float noise; the returned
+  value is always the recompute value, which is consistent with its gradient.
+- Memory on device: `O(one tile's activations) + O(U x the body's activations on one R-window)`. The
+  second term includes every intermediate layer kept for backward, not just the `U * C_in * prod(R)`
+  gathered input. Both terms are independent of T. The full input may stay on host (CPU / pinned /
+  memory-mapped). When R >> S (deep 2D bodies), winner windows overlap heavily, so recomputing each
+  one separately repeats work. Merging overlapping windows is a post-benchmark optimization (M8).
+- All position arithmetic and indices are int64.
+
+### Variable lengths
+
+`lengths`: `(B,)` for 1D or `(B, ndim)` for N-d. Output position `p` is valid iff its window lies
+fully inside the sample's valid extent (this matches the reference semantics for an unpadded body).
+A sample with no valid output position (shorter than `R`) raises an error, unless the user passes
+`pad_value=`, which pads it to `R` with that value (D21). Top-k raises when a sample has fewer than
+`k` valid positions, matching `torch.topk`.
+
+## 4. Pooling variants
+
+- **Global max (`k=1`)**, output `(B, C_out)`: The paper's case. M1.
+- **Top-k max**, output `(B, C_out, k)`, sorted descending: Merge running top-k with tile top-k.
+  `torch.topk` does not guarantee earliest-wins on ties, so the merge breaks ties by position
+  explicitly.
+- **Adaptive max grid**, output `(B, C_out, *G)`: Bins follow PyTorch's adaptive pooling:
+  `start=floor(i*n/G)`, `end=ceil((i+1)*n/G)` over output positions `n`. Bins depend on each
+  sample's length, and tiles can straddle bins.
+- **Dense reductions**, output `(B, C_out)`: mean, sum, logsumexp, attention pooling with a learned
+  query. See section 5.
+
+Top-k combined with adaptive grids is out of scope for now.
+
+## 5. Dense reductions (chunked recompute)
+
+Gradients aren't sparse, so the winner trick doesn't apply. These reductions are associative,
+though, so each tile can be reduced to a small partial and the partials combined (D19):
+
+- **Per tile**: a function that slices the *host* input, moves the slice to the device, runs the
+  body, masks, and returns the tile's partial statistics `(B, C_out, ...)`. This runs under
+  non-reentrant `torch.utils.checkpoint`, so autograd keeps only the function's inputs (the host
+  tensor, already in memory) and its small outputs. Tile activations are recomputed during backward,
+  one tile at a time.
+- **Combine** with ordinary autograd. Sum/mean: sum the partial sums and counts. Logsumexp:
+  logsumexp over the per-tile logsumexps. Attention pooling: combine per-tile `(max, sumexp,
+  weighted sum)` like an online softmax (flash-attention style).
+
+There's no custom `autograd.Function`, so AMP, DDP and compile work as for any checkpointed model.
+Checkpoint replays the RNG state, so dropout could be supported here later. Cost: about 2x forward
+compute. Memory: one tile's activations plus `O(num_tiles * B * C_out)` partials. That's
+near-constant, not strictly constant, but the partials are negligible next to one tile's
+activations. This supersedes the custom-Function design (D17).
+
+## 6. Public API (proposed)
+
+```python
+import cmpool
+
+# Functional core
+values = cmpool.functional.max_pool(
+    body,                        # nn.Module
+    x,                           # (B, C_in, *N), any device
+    *,
+    geometry=None,               # cmpool.Geometry; inferred by static analysis if None
+    k=1,                         # top-k
+    output_size=None,            # adaptive grid; None -> global
+    lengths=None,                # (B,) or (B, ndim)
+    pad_value=None,              # pad too-short samples to R; None -> error
+    tile_size=None,              # input elements per dim (rounded down); None -> heuristic
+    device=None,                 # compute device; default: body's parameter device
+    return_indices=False,
+)  # -> Tensor, or (Tensor, Tensor) if return_indices
+
+cmpool.functional.reduce(body, x, *, op="mean", ...)   # dense reductions
+
+# Modules
+pool = cmpool.MaxPool(body, k=1, output_size=None, tile_size=..., strict=True, geometry=None)
+values, idx = pool(x, lengths=lengths, return_indices=True)
+pool.geometry          # cmpool.Geometry
+pool.check()           # run empirical probes now (body-validation.md)
+
+red = cmpool.Reduce(body, op="logsumexp" | "mean" | "sum" | cmpool.AttentionPool(C_out), ...)
+
+# Geometry (framework-free)
+g = cmpool.Geometry(receptive_field=(512,), stride=(512,))
+g.num_outputs(input_size)          # tuple[int, ...]
+g.input_window(output_index)       # tuple[slice, ...]
+
+# Verification
+report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)
+report.ok, report.max_value_err, report.index_mismatches, report.max_grad_err
+
+# Streaming inference (1D, inference only)
+stream = pool.stream(batch_size=1)
+for chunk in source:               # chunk: (B, C_in, t), arbitrary t
+    stream.update(chunk)
+values, idx = stream.result()      # idx are global offsets
+```
+
+**Indices** are int64 positions in output space, shape `(B, C_out[, k], ndim)`. The `ndim` axis is
+never squeezed, so 1D has a trailing axis of size 1 (D22). Use `geometry.input_window` to map them
+to input ranges.
+
+## 7. Streaming inference
+
+A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces). It
+carries over the trailing input needed by the next output positions (`R - S` elements of halo) and
+keeps running max / top-k / reduction state. It runs under `no_grad` only and supports 1D only
+(streams are inherently 1D). It must agree exactly with the non-streaming path, whatever the chunk
+boundaries are (property-test this).
+
+## 8. Multi-GPU
+
+- **Data parallel (DDP)**: must just work with the pool inside a DDP-wrapped model. The search pass
+  produces no grads, and only the recompute (or the checkpointed dense-reduction tiles) touches
+  parameter grads. Test early.
+- **Tile parallel** (one huge sample across devices): split the search pass's tiles across devices
+  or ranks, each with a parameter replica. All-gather the small `(values, indices)` per rank, merge,
+  then recompute on one device. The API is still open: maybe `devices=[...]` within a process, plus
+  a `process_group=` variant.
+
+## 9. Testing strategy
+
+- **Equivalence**: property-based (`hypothesis`) over random valid bodies, geometries, lengths and
+  tile sizes. Compare values, indices and gradients against the reference semantics. Run in double
+  precision on CPU.
+- **Tiling invariance**: results are identical across tile sizes, including tiles smaller than the
+  receptive field and tiles that don't divide N.
+- **Ties**: constructed inputs with ties check the earliest-wins rule.
+- **Constant memory** (GPU): the ratio of `torch.cuda.max_memory_allocated` at input sizes T and 8T
+  stays below ~1.1 with input kept on the host.
+- **Streaming**: matches the non-streaming result for random chunkings.
+- **DDP**: 2-process CPU (gloo) test that gradients match single-process.
+- **compile** (from M1, D25): a model containing the pool runs under `torch.compile` and matches
+  eager; inputs of different lengths don't trigger a recompile each time (bounded recompile count).
+
+## 10. torch.compile integration
+
+Critical requirement (D25). The tile loop runs a data-dependent number of iterations, and
+deduplication gives data-dependent shapes, so compiling the whole pool as one graph is unlikely to
+work. Working hypothesis, to be settled by an M0 experiment:
+
+- The tile loop runs eagerly (excluded from dynamo, which would otherwise unroll it and recompile
+  per input length).
+- The body is compiled and always sees one tile shape (last tile padded) and one recompute shape (`U
+  = B*C_out*k`).
+- The surrounding model compiles normally, with a graph break at the pool.
+
+The experiment should also try torch's newer control-flow ops (e.g. `scan` / `while_loop`), which
+might keep the loop in-graph. Record the outcome in `decisions.md`.
+
+## 11. Open questions
+
+1. Tile-parallel API shape (decide at M6).
+2. Exact support for internally padded bodies (deferred until the core is complete, D28).
+3. Dropout in max-pool bodies: rejected for now (D16); revisit if a sound approach turns up.
+4. Whether to keep winner deduplication (D31, after the compile experiment and benchmarks).

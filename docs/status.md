@@ -28,9 +28,9 @@ M2 so far:
   geometry required) and probes the body on first use; `MaxPool.check(x)` runs them on demand.
   Tests: each probe catches a falsely declared body; strict=False end to end.
 
-Calls for review at the end of M2 (D44, D45 are Proposed): `strict` also on the functional;
-`check(x)` takes an input (spec had `check()`); proven bodies are not probed automatically;
-unproven bodies need explicit geometry.
+Accepted by the maintainer (D44, D45): fx-only analysis, per-body cache, `strict` also on the
+functional, `check(x)` takes an input, proven bodies are not probed automatically, unproven bodies
+need explicit geometry.
 - Tests: hypothesis property test (random 1D/2D conv/pool/crop stacks: inferred geometry equals
   the composition and predicts real output sizes), accept/reject tables, caching, `@local`.
 

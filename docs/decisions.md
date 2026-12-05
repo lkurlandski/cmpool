@@ -140,7 +140,7 @@ review.
   `dynamic=False`, and one shared compiled function made all pools share one budget (4 bodies of
   different architectures filled it, after which pools silently ran uncompiled). Padding a rare
   short input to one full tile costs at most one tile of compute.
-- **D44** (Proposed): Static analysis design (M2). (1) torch.fx only: no `torch.export` or
+- **D44** (Accepted): Static analysis design (M2). (1) torch.fx only: no `torch.export` or
   module-walk fallback; an untraceable body is rejected with a pointer to `@cmpool.local`.
   (2) The graph is interpreted abstractly: each input-derived value carries axis labels (batch,
   feature, spatial i) and its geometry; parameters and constants are evaluated for real so their
@@ -154,7 +154,7 @@ review.
   the bodies we target and the fallbacks add code paths that are hard to make sound. Known gap:
   tensor factories called without input-derived args (e.g. `torch.randn(3, 1)`) run once at
   trace time and look like constants; the determinism probe covers them.
-- **D45** (Proposed): `strict=False` and probes. (1) `strict` is on both `MaxPool` and
+- **D45** (Accepted): `strict=False` and probes. (1) `strict` is on both `MaxPool` and
   `max_pool`. (2) `strict=False` downgrades only "cannot follow" failures (unknown op, untraceable
   body, reshape) to a warning; known-invalid ops are still rejected. (3) An unproven body needs an
   explicit `geometry`; the probes check it but never infer it. (4) Probes run automatically only

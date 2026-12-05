@@ -15,6 +15,9 @@ M3 so far:
   recompute over `B*C_out*k` windows, early error for samples with fewer than `k` positions,
   `verify` compares top-k. Tests: hypothesis equivalence now draws `k` (1D and 2D), tile
   invariance, 2D cross-tile ties, shapes, bad `k`, module and verify.
+- Chunk 2 (3D) done. No library changes were needed: tiling with halos and indices were N-d from
+  M1, and the analysis already knew the 3D conv/pool layers. Added a hypothesis 3D equivalence
+  test (values, indices, grads, lengths, `k`, tile sizes) and 3D to the analysis property test.
 
 ## M2 (validation): done and approved by the maintainer
 

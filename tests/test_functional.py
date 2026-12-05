@@ -28,7 +28,7 @@ def _body(layers: list[tuple[int, int, int]], c_in: int, seed: int, ndim: int = 
     """
     Unpadded conv stack with Tanh in between (Tanh, not ReLU, so outputs have no ties).
     """
-    conv = {1: nn.Conv1d, 2: nn.Conv2d}[ndim]
+    conv = {1: nn.Conv1d, 2: nn.Conv2d, 3: nn.Conv3d}[ndim]
     torch.manual_seed(seed)
     modules: list[nn.Module] = []
     channels = c_in
@@ -111,6 +111,30 @@ def test_matches_reference_2d(layers, extra, tile_size, seed, data) -> None:
         for _ in range(2)
     ]
     body = _body(layers, 2, seed, ndim=2)
+    torch.manual_seed(seed)
+    x = torch.randn(2, 2, *size, dtype=torch.float64)
+    k = _draw_k(data, geometry, lengths)
+    _assert_matches_reference(
+        body, x, geometry, k=k, lengths=torch.tensor(lengths), tile_size=tile_size
+    )
+
+
+@given(
+    layers=st.lists(st.tuples(st.integers(1, 3), st.integers(1, 2), st.just(1)), max_size=2),
+    extra=st.tuples(st.integers(0, 4), st.integers(0, 4), st.integers(0, 4)),
+    tile_size=st.tuples(st.integers(1, 8), st.integers(1, 8), st.integers(1, 8)),
+    seed=st.integers(0, 2**16),
+    data=st.data(),
+)
+def test_matches_reference_3d(layers, extra, tile_size, seed, data) -> None:
+    layers = [(1, 1, 1), *layers]
+    geometry = _geometry(layers, ndim=3)
+    size = tuple(r + e for r, e in zip(geometry.receptive_field, extra, strict=True))
+    lengths = [
+        [data.draw(st.integers(r, s)) for r, s in zip(geometry.receptive_field, size, strict=True)]
+        for _ in range(2)
+    ]
+    body = _body(layers, 2, seed, ndim=3)
     torch.manual_seed(seed)
     x = torch.randn(2, 2, *size, dtype=torch.float64)
     k = _draw_k(data, geometry, lengths)

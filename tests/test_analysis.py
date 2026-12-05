@@ -18,9 +18,9 @@ from cmpool.analysis import analyze
 # Geometry inference
 ################################################################################
 
-_CONV = {1: nn.Conv1d, 2: nn.Conv2d}
-_MAX = {1: nn.MaxPool1d, 2: nn.MaxPool2d}
-_AVG = {1: nn.AvgPool1d, 2: nn.AvgPool2d}
+_CONV = {1: nn.Conv1d, 2: nn.Conv2d, 3: nn.Conv3d}
+_MAX = {1: nn.MaxPool1d, 2: nn.MaxPool2d, 3: nn.MaxPool3d}
+_AVG = {1: nn.AvgPool1d, 2: nn.AvgPool2d, 3: nn.AvgPool3d}
 
 
 class _Crop(nn.Module):
@@ -69,10 +69,12 @@ def _stack(layers: list[tuple[str, int, int, int]], ndim: int) -> tuple[nn.Modul
 
 @given(
     layers=st.lists(_layer, max_size=5),
-    ndim=st.sampled_from([1, 2]),
+    ndim=st.sampled_from([1, 2, 3]),
     extra=st.integers(0, 20),
 )
 def test_inferred_geometry_composes_layers_and_predicts_output_sizes(layers, ndim, extra) -> None:
+    if ndim == 3:
+        layers, extra = layers[:3], extra % 4  # keep the 3D input small
     body, expected = _stack(layers, ndim)
     geometry = analyze(body).geometry
     assert geometry == expected

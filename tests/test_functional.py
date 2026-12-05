@@ -440,3 +440,32 @@ def test_autocast_bf16_on_cpu() -> None:
 @pytest.mark.parametrize("compile", [False, True])
 def test_autocast_on_gpu(dtype, compile) -> None:
     _check_autocast("cuda", dtype, compile)
+
+
+################################################################################
+# Memory
+################################################################################
+
+
+@pytest.mark.gpu
+def test_peak_device_memory_is_independent_of_input_size() -> None:
+    torch.manual_seed(0)
+    body = nn.Sequential(
+        nn.Conv1d(4, 32, 8, stride=4), nn.ReLU(), nn.Conv1d(32, 64, 4, stride=2)
+    ).cuda()
+    geometry = Geometry.chain([Geometry.conv(8, 4), Geometry.conv(4, 2)])
+
+    def peak(n: int) -> int:
+        x = torch.randn(2, 4, n).pin_memory()  # stays on the host
+        body.zero_grad(set_to_none=True)
+        torch.cuda.synchronize()
+        base = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        max_pool(body, x, geometry=geometry, tile_size=8192).sum().backward()
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() - base
+
+    peak(100_000)  # warm up allocator and cuDNN
+    small = peak(200_000)
+    large = peak(1_600_000)
+    assert large / small < 1.1, (small, large)

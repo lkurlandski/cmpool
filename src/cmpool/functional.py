@@ -14,6 +14,8 @@ import math
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
+from typing import Literal
+from typing import overload
 
 import torch
 from torch import Tensor
@@ -37,6 +39,36 @@ _MODE_SENSITIVE = (nn.modules.batchnorm._BatchNorm, nn.modules.dropout._DropoutN
 ################################################################################
 # Max pooling
 ################################################################################
+
+
+@overload
+def max_pool(
+    body: nn.Module,
+    x: Tensor,
+    *,
+    geometry: Geometry | None = None,
+    lengths: Tensor | None = None,
+    pad_value: float | None = None,
+    tile_size: int | Sequence[int] | None = None,
+    device: torch.device | str | None = None,
+    compile_options: dict[str, Any] | bool | None = None,
+    return_indices: Literal[False] = False,
+) -> Tensor: ...
+
+
+@overload
+def max_pool(
+    body: nn.Module,
+    x: Tensor,
+    *,
+    geometry: Geometry | None = None,
+    lengths: Tensor | None = None,
+    pad_value: float | None = None,
+    tile_size: int | Sequence[int] | None = None,
+    device: torch.device | str | None = None,
+    compile_options: dict[str, Any] | bool | None = None,
+    return_indices: Literal[True],
+) -> tuple[Tensor, Tensor]: ...
 
 
 def max_pool(

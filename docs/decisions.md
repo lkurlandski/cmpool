@@ -107,3 +107,7 @@ review.
 - **D40** (Accepted): Keep `ruff format`. Blocks whose aligned shape comments help readability
   are wrapped in `# fmt: off` / `# fmt: on`. *Why:* ruff has no option to preserve inline comment
   alignment; this keeps automatic formatting everywhere else.
+- **D41** (Accepted): Autocast (AMP) support is a core requirement, as important as
+  `torch.compile` (D25). Search and recompute must run under the caller's autocast state, and
+  tests cover fp16/bf16 autocast in eager and compiled modes. *Why:* Long inputs are exactly
+  where users train in reduced precision.

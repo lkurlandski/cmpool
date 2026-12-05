@@ -102,8 +102,8 @@ scripts/check.sh --all    # ... plus slow tests, thorough hypothesis profile
 
 - Python >= 3.10; support only the two most recent torch minor releases (D26).
 - Channels-first tensors `(B, C, *spatial)` always (D18).
-- `torch.compile` is first-class: no data-dependent shapes or `.item()` in hot paths without a
-  reason (D25).
+- `torch.compile` (D25) and autocast (D41) are first-class. No data-dependent shapes or `.item()`
+  in hot paths without a reason.
 - Code style: `docs/style.md`. Code and docs wrap at 100 columns; ASCII only.
 - Tests: CPU by default and fast; mark GPU-only tests `@pytest.mark.gpu`, slow ones
   `@pytest.mark.slow`. Use double precision for gradient checks and continuous random inputs in

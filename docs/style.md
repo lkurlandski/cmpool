@@ -33,7 +33,8 @@ should be three or four modules).
 - Code should be self-explanatory. Most functions need only a docstring.
 - Comment only what is genuinely complex or surprising. Use `NOTE:` for rationale a reader would
   otherwise question.
-- Shape comments at non-obvious tensor steps, aligned: `x = x.mT  # (B, T, C)`.
+- Shape comments at non-obvious tensor steps: `x = x.mT  # (B, T, C)`. To align a block of them,
+  wrap it in `# fmt: off` / `# fmt: on` (ruff format would collapse the alignment).
 - Docstrings open on their own line. Public functions document Args, Returns and, where relevant,
   Raises, with shapes, dtypes and device behavior.
 - ASCII only (write `*`, `-`, `>=`, `<-`, not math symbols).

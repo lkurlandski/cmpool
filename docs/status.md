@@ -27,9 +27,6 @@ Next:
   module (`_orig_mod`) as its submodule and calls the compiled one. One way, no new kwarg.
   Alternative: a `compile=` kwarg on the pool.
 
-- `ruff format` normalizes inline comments to two spaces, so aligned shape comments (as in the
-  exeformer reference) are not possible while the formatter is on. Keep the formatter, or drop it
-  and format by hand?
 
 ## Known issues
 

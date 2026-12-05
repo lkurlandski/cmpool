@@ -104,3 +104,6 @@ review.
   compiled callable is a plain attribute. Tracing the loop (recompiles per length) and
   `while_loop` (needs the whole input on device) were rejected. *Why:* Only pattern that is
   correct, recompile-free across lengths and constant-memory with host input.
+- **D40** (Accepted): Keep `ruff format`. Blocks whose aligned shape comments help readability
+  are wrapped in `# fmt: off` / `# fmt: on`. *Why:* ruff has no option to preserve inline comment
+  alignment; this keeps automatic formatting everywhere else.

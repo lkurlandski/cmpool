@@ -65,8 +65,62 @@ whileloop       2           4.8     256.2           9.1 / 101.4 (host peak 8.4)
 6. Speed: for this tiny body, compile does not speed up the tile loop (per-call guard overhead
    roughly cancels kernel fusion). Real bodies are heavier; benchmark in M8, not a blocker.
 
-## Recommendation
+## Follow-up 1: one `torch.compile(model)` call
 
-Adopt breakpool: eager tile loop behind `torch.compiler.disable`, compiled body called with one
-tile shape and one recompute shape, graph break at the pool. Open question for the maintainer:
-how the user asks for a compiled body (see `docs/status.md`).
+Users compile the whole model once. Finding 2 means the pool must notice that and compile its
+body. Test (scratch script, stem conv -> pool -> head, lengths 5k/10k/30k): the pool's `forward`
+passes `torch.compiler.is_compiling()` into the disabled region. Under dynamo it arrives as `True`
+(constant-folded at trace time), in eager as `False`. Outputs matched exactly; gradients to ~1e-8
+with TF32 off (~1e-4 with cuDNN's default TF32, float noise). Body compiled for two shapes, no
+recompiles across lengths, clean state_dict keys.
+
+## Follow-up 2: graph break (B) vs custom op (E)
+
+Script: `demos/experiments/compile_b_vs_e.py`.
+
+- **B**: the pool (search and recompute) runs behind `torch.compiler.disable`; the body is
+  compiled internally when the caller is being compiled.
+- **E**: the search pass is an opaque `torch.library.custom_op` returning winner indices of fixed
+  shape; the recompute is ordinary code traced by the caller's compile.
+
+Lengths 5k/30k/100k; outputs and all parameter gradients against full materialization ("ok" =
+max diff ~1e-7). DDP and FSDP2 on 2 GPUs.
+
+```
+scenario                                  B                         E
+eager, compile, backend=aot_eager         ok                        ok
+fullgraph=True                            FAILS                     ok
+mode="reduce-overhead" (device/host in)   ok                        ok
+compiled autograd                         ok                        ok
+DDP eager / compiled                      ok                        ok
+FSDP2 root, eager / compiled              ok                        ok
+FSDP2 body+root, compiled                 ok, body NOT compiled     ok
+checkpoint around pool, compiled          ok, body NOT compiled     ok
+autocast active inside search             yes                       NO (fp32 search, bf16 recompute)
+search passes per step with checkpoint    2                         2
+```
+
+Where they differ:
+
+- E has no graph break: `fullgraph=True` works and CUDA graphs / fusion span the pool. The
+  caller's compile options apply to E's recompute; B compiles with its own options.
+- B detects compilation only if dynamo traces the pool's `forward`; nested under a checkpoint or an
+  FSDP-wrapped body it silently ran the body uncompiled. An explicit `compile_options` dict fixes
+  this (always compile).
+- E's op boundary drops dispatcher state. Autocast was off inside the op; it would have to be
+  recorded and re-entered by hand, and `vmap` would need a rule or an error. B inherits all of it.
+- E needs a registry from key to pool (a custom op cannot take a module); in the prototype a
+  `deepcopy` keeps the key, so the copy would search with the original's weights (by inspection,
+  not run).
+- Neither design avoids the second search under activation checkpointing (the checkpoint re-runs
+  the forward). Normal training searches once.
+- Not verified: the cudagraph skip counter read 0 for both; actual capture was not checked.
+
+## Decision (D42)
+
+B, with a `compile_options` argument (`None`: follow the caller's compile with default options;
+dict: always compile with these; `False`: never). B gets autocast (D41) and other ambient state
+for free and is much simpler. Its costs (no `fullgraph=True`, CUDA graphs split at the pool,
+non-default compile options stated twice) were judged minor. E is the option to revisit if
+`fullgraph=True` or CUDA graphs across the pool become requirements; it would need autocast
+forwarding, a `deepcopy`-safe registry and a `vmap` error.

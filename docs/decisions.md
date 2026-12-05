@@ -97,7 +97,7 @@ review.
   was converted from a table to a list; content unchanged). *Why:* Readable in a terminal.
 - **D38** (Accepted): AI workflow, commits, review cadence and server resource limits as in
   `docs/workflow.md`. *Why:* Shared server; continuity across sessions; token efficiency.
-- **D39** (Proposed): torch.compile integration follows the M0 experiment
+- **D39** (Superseded by D42): torch.compile integration follows the M0 experiment
   (`docs/experiments/m0-compile.md`): the tile loop runs eagerly behind `torch.compiler.disable`;
   the pool calls a compiled body at one tile shape and one recompute shape; the surrounding model
   graph-breaks at the pool. The plain body is the registered submodule (clean state_dict); the
@@ -111,3 +111,21 @@ review.
   `torch.compile` (D25). Search and recompute must run under the caller's autocast state, and
   tests cover fp16/bf16 autocast in eager and compiled modes. *Why:* Long inputs are exactly
   where users train in reduced precision.
+- **D42** (Accepted, supersedes D39): torch.compile integration is "graph break at the pool"
+  (option B in `docs/experiments/m0-compile.md`). Search and recompute run as ordinary eager code
+  behind `torch.compiler.disable`; the caller's compiled graph breaks at the pool. The body is
+  compiled once (a plain attribute, not a submodule, so state_dict keys stay clean) and always
+  sees one tile shape and one recompute shape. `compile_options` on the pool: `None` (default)
+  compiles the body with default options when the caller is being compiled (detected with
+  `torch.compiler.is_compiling()` in the traced part of `forward`); a dict always compiles with
+  those options; `False` never compiles. Rejected: option E (search pass as an opaque
+  `torch.library.custom_op`, recompute traced by the caller's compile). E removes the graph break
+  (so `fullgraph=True` and CUDA graphs across the pool work) and applies the caller's compile
+  options to the recompute, but the op boundary drops dispatcher state: autocast was off inside
+  the op (fp32 search, bf16 recompute), so autocast (D41), and likewise `vmap`, would need manual
+  forwarding; it also needs a module registry (in the prototype a `deepcopy` would search with the
+  original's weights). Tracing the loop and `while_loop` were rejected earlier. *Why:* B inherits
+  autocast and all other ambient state for free, is much simpler, and its costs (no
+  `fullgraph=True`, CUDA graphs split at the pool, compile options given twice when non-default)
+  were judged minor.
+  Activation checkpointing around the pool re-runs the search; documented, not defended against.

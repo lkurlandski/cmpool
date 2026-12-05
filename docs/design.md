@@ -118,13 +118,15 @@ values = cmpool.functional.max_pool(
     pad_value=None,              # pad too-short samples to R; None -> error
     tile_size=None,              # input elements per dim (rounded down); None -> heuristic
     device=None,                 # compute device; default: body's parameter device
+    compile_options=None,        # None: follow caller's compile; dict: always; False: never
     return_indices=False,
 )  # -> Tensor, or (Tensor, Tensor) if return_indices
 
 cmpool.functional.reduce(body, x, *, op="mean", ...)   # dense reductions
 
 # Modules
-pool = cmpool.MaxPool(body, k=1, output_size=None, tile_size=..., strict=True, geometry=None)
+pool = cmpool.MaxPool(body, k=1, output_size=None, tile_size=..., strict=True, geometry=None,
+                      compile_options=None)
 values, idx = pool(x, lengths=lengths, return_indices=True)
 pool.geometry          # cmpool.Geometry
 pool.check()           # run empirical probes now (body-validation.md)
@@ -184,17 +186,29 @@ boundaries are (property-test this).
 - **compile** (from M1, D25): a model containing the pool runs under `torch.compile` and matches
   eager; inputs of different lengths don't trigger a recompile each time (bounded recompile count).
 
-## 10. torch.compile integration
+## 10. torch.compile and autocast integration
 
-Critical requirement (D25). Settled by the M0 experiment (`docs/experiments/m0-compile.md`, D39):
+Critical requirements (D25, D41). Settled by the M0 experiment (`docs/experiments/m0-compile.md`,
+D42):
 
-- The tile loop runs eagerly behind `torch.compiler.disable`. Tracing it makes dynamo unroll the
-  loop and recompile per input length; `while_loop` needs the whole input on device.
-- The pool calls a compiled body, which always sees one tile shape (last tile padded) and one
-  recompute shape (`U = B*C_out*k`): two graphs, no recompiles across lengths. Compiling the
-  surrounding model does not compile the body inside the disabled region, so the pool must hold
-  the compiled callable itself (as a plain attribute, so state_dict keys stay clean).
-- The surrounding model compiles normally, with a graph break at the pool.
+- Search and recompute run as ordinary eager code behind `torch.compiler.disable`. The caller's
+  compiled graph breaks at the pool. Tracing the loop makes dynamo unroll it and recompile per
+  input length; `while_loop` needs the whole input on device.
+- The body is compiled once and always sees one tile shape (last tile padded) and one recompute
+  shape (`U = B*C_out*k`): two graphs, no recompiles across lengths. The compiled callable is a
+  plain attribute; the plain body is the registered submodule (clean state_dict keys).
+- `compile_options` (on `max_pool` and the modules): `None` (default) compiles the body with
+  default options when the caller is being compiled. The traced part of `forward` evaluates
+  `torch.compiler.is_compiling()` (constant `True` under dynamo, `False` in eager) and passes it
+  into the disabled region. A dict always compiles with those options (use it for non-default
+  `mode` / `backend`, or when the pool is nested somewhere dynamo does not trace, such as a
+  checkpointed region). `False` never compiles.
+- Autocast and other ambient state (grad mode, train/eval) are inherited for free because the pool
+  runs as ordinary eager code under the caller's context; both passes see the same state.
+- Not supported: `fullgraph=True` across the pool; CUDA graphs (`mode="reduce-overhead"`) are
+  split at the pool.
+- Do not wrap the pool in activation checkpointing: the pool already stores only the winners'
+  windows, and checkpointing re-runs the search in backward (correct, but twice the cost).
 
 ## 11. Open questions
 

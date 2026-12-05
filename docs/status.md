@@ -13,20 +13,17 @@ Done:
 - `src/cmpool/_reference.py`: naive per-sample reference (`reference_max_pool`, `normalize_lengths`)
   with sanity tests against plain torch.
 - Process docs: `docs/style.md`, `docs/workflow.md`, decisions D32-D38.
-- torch.compile experiment: `docs/experiments/m0-compile.md`, D39 (Proposed). The design.md
-  hypothesis holds (eager loop, compiled body at fixed shapes, graph break at the pool).
+- torch.compile experiment: `docs/experiments/m0-compile.md`. Decided: graph break at the pool,
+  body compiled internally, `compile_options` (D42); autocast is a core requirement (D41); keep
+  ruff format (D40).
 
 Next:
-1. Maintainer approval of D39 and the compiled-body API question below.
+1. Maintainer review of M0.
 2. Then M1 (see `docs/scope-and-roadmap.md`).
 
 ## Open questions for the maintainer
 
-- How does a user get a compiled body? `torch.compile(model)` does not reach the body inside the
-  pool. Recommendation: the user passes `torch.compile(body)`; the pool registers the unwrapped
-  module (`_orig_mod`) as its submodule and calls the compiled one. One way, no new kwarg.
-  Alternative: a `compile=` kwarg on the pool.
-
+- None.
 
 ## Known issues
 

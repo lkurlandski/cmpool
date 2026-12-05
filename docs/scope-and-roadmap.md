@@ -41,8 +41,9 @@ Ordering is a suggestion. Each milestone ends with tests passing and docs update
 - **M1: 1D global max pool.** Functional + `MaxPool` with explicit geometry, lengths, `pad_value`,
   `return_indices`, off-device input (CPU, memmap), fixed-shape recompute, train/eval check,
   `verify`. Tests: equivalence (values, indices, grads for params and `x`), tiling invariance, ties,
-  lengths, GPU memory, 2-process gloo DDP, **compile** (correctness + bounded recompiles), plus a 2D
-  smoke test of the N-d internals. Start the 1D demo.
+  lengths, GPU memory, 2-process gloo DDP, **compile** (correctness + bounded recompiles,
+  `compile_options`), **autocast** (fp16/bf16, eager and compiled), plus a 2D smoke test of the
+  N-d internals. Start the 1D demo.
 - **M2: Validation.** Static analysis with geometry inference (incl. crops and branch merges),
   `@cmpool.local`, probes, strict mode, error messages.
 - **M3: Top-k + N-d.** Top-k merging with explicit tie-breaking, 2D/3D tiling with halos, 2D demo.

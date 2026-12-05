@@ -11,7 +11,9 @@ the input size.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -46,6 +48,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     device: torch.device | str | None = None,
+    compile_options: dict[str, Any] | bool | None = None,
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
     """
@@ -74,6 +77,13 @@ def max_pool(
             default.
         device: Compute device. Defaults to the device of the body's
             parameters, else that of `x`.
+        compile_options: How to compile the body (D42). The pool itself always
+            runs eagerly and a compiled caller graph-breaks at it. None:
+            compile the body with default options when the caller is being
+            compiled. A dict: always compile with these `torch.compile`
+            options (needed for non-default options, or when the pool is
+            nested where dynamo does not trace, e.g. under checkpoint). False:
+            never compile.
         return_indices: Also return the winners' output positions.
 
     Returns:
@@ -88,6 +98,27 @@ def max_pool(
             train-mode BatchNorm or Dropout in `body`, or body output shapes
             that contradict `geometry`.
     """
+    # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
+    compiling = torch.compiler.is_compiling()
+    return _max_pool(
+        body, x, geometry, lengths, pad_value, tile_size, device, compile_options, compiling,
+        return_indices,
+    )  # fmt: skip
+
+
+@torch.compiler.disable
+def _max_pool(
+    body: nn.Module,
+    x: Tensor,
+    geometry: Geometry | None,
+    lengths: Tensor | None,
+    pad_value: float | None,
+    tile_size: int | Sequence[int] | None,
+    device: torch.device | str | None,
+    compile_options: dict[str, Any] | bool | None,
+    compiling: bool,
+    return_indices: bool,
+) -> Tensor | tuple[Tensor, Tensor]:
     if geometry is None:
         raise ValueError(
             "geometry is required for now: pass geometry=cmpool.Geometry(receptive_field, "
@@ -121,12 +152,42 @@ def max_pool(
         fill = (extents.to(device), pad_value)
         extents = torch.maximum(extents, receptive_field)
 
+    run = _body_runner(compile_options, compiling)
     with torch.no_grad():
-        winners = _search(body, x, geometry, extents, fill, tile_size, device)
-    values = _recompute(body, x, geometry, winners, fill, device)
+        winners = _search(run, body, x, geometry, extents, fill, tile_size, device)
+    values = _recompute(run, body, x, geometry, winners, fill, device)
     if return_indices:
         return values, winners
     return values
+
+
+def _call(body: nn.Module, x: Tensor) -> Tensor:
+    return body(x)
+
+
+_COMPILED_CALLS: dict[str, Callable[[nn.Module, Tensor], Tensor]] = {}
+
+
+def _body_runner(
+    compile_options: dict[str, Any] | bool | None, compiling: bool
+) -> Callable[[nn.Module, Tensor], Tensor]:
+    """
+    Function that runs a body, compiled or not.
+
+    The body is an argument of one compiled function per set of options, so no
+    compiled copy of it is stored anywhere (state_dict and deepcopy stay clean).
+    The body sees one tile shape and one recompute shape, so it compiles a
+    bounded number of times whatever the input sizes.
+    """
+    if compile_options is True:
+        raise TypeError("compile_options must be None, False or a dict of torch.compile options.")
+    if compile_options is False or (compile_options is None and not compiling):
+        return _call
+    options = compile_options or {}
+    key = repr(sorted(options.items()))
+    if key not in _COMPILED_CALLS:
+        _COMPILED_CALLS[key] = torch.compile(_call, **options)
+    return _COMPILED_CALLS[key]
 
 
 def _check_modes(body: nn.Module) -> None:
@@ -168,6 +229,7 @@ def _beyond(starts: Tensor, limits: Tensor, shape: Sequence[int]) -> Tensor:
 
 
 def _search(
+    run: Callable[[nn.Module, Tensor], Tensor],
     body: nn.Module,
     x: Tensor,
     geometry: Geometry,
@@ -221,7 +283,7 @@ def _search(
             starts = torch.tensor(tile.in_start, device=device).expand(B, ndim)
             xt = xt.masked_fill(_beyond(starts, fill[0], tile_extent).unsqueeze(1), fill[1])
 
-        y = body(xt)
+        y = run(body, xt)
         if y.dim() != ndim + 2 or y.shape[0] != B or tuple(y.shape[2:]) != per_tile:
             raise ValueError(
                 f"body mapped a tile of shape {tuple(xt.shape)} to {tuple(y.shape)}, but "
@@ -257,6 +319,7 @@ def _search(
 
 
 def _recompute(
+    run: Callable[[nn.Module, Tensor], Tensor],
     body: nn.Module,
     x: Tensor,
     geometry: Geometry,
@@ -296,7 +359,7 @@ def _recompute(
         beyond = _beyond(starts.reshape(U, ndim), limits, receptive_field)
         windows = windows.masked_fill(beyond.unsqueeze(1), fill[1])
 
-    y = body(windows)
+    y = run(body, windows)
     if tuple(y.shape) != (U, C_out, *([1] * ndim)):
         raise ValueError(
             f"body mapped winner windows of shape {tuple(windows.shape)} to {tuple(y.shape)}, "

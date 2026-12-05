@@ -27,6 +27,13 @@ M1 done so far:
   fixed-shape recompute (`B*C_out` windows), train/eval check (module walk for BatchNorm/Dropout
   until static analysis in M2), shape checks that reject a wrong geometry. N-d throughout; ties
   compare positions explicitly (tiles are not visited in global raster order in N-d).
+- `compile_options` (D42): the pool runs behind `torch.compiler.disable`; the body runs through
+  one compiled `_call(body, x)` function per options set, so no compiled copy is stored (clean
+  state_dict and deepcopy). Same-architecture bodies share graphs (12 pools -> 2 graphs).
+  Tests: dict options match eager with <= 3 graphs over 7 lengths; False never compiles; None
+  compiles only under a compiled caller (slow test: CPU inductor); inductor on GPU matches eager;
+  `reduce-overhead` still launches CUDA graphs around the pool (checked with the profiler,
+  closing the M0 carry-over).
 - Tests: hypothesis equivalence vs the reference in 1D and 2D (values, indices, grads for params
   and `x`), tiling invariance, ties (incl. 2D raster order across tiles), padding, memmap, host
   input with GPU body.
@@ -39,10 +46,8 @@ Small API calls made (review at milestone end):
 - Inputs smaller than one tile get a smaller tile instead of padding up to the default tile.
 
 Next (M1, see `docs/scope-and-roadmap.md`; compile/autocast design in design.md section 10, D42):
-1. `compile_options` + compile tests (correctness, bounded recompiles); carry-over from M0: check
-   that CUDA graphs are actually captured under `mode="reduce-overhead"`.
-2. Autocast tests (fp16/bf16, eager and compiled).
-3. `verify`, GPU constant-memory test, 2-process gloo DDP test, start the 1D demo.
+1. Autocast tests (fp16/bf16, eager and compiled).
+2. `verify`, GPU constant-memory test, 2-process gloo DDP test, start the 1D demo.
 
 ## Open questions for the maintainer
 

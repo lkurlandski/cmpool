@@ -5,6 +5,7 @@ nn.Module wrappers around the functional core.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from torch import Tensor
 from torch import nn
@@ -28,6 +29,9 @@ class MaxPool(nn.Module):
             value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
             default.
+        compile_options: None (compile the body when the caller is
+            compiled), a dict of `torch.compile` options (always compile), or
+            False (never). See `cmpool.functional.max_pool`.
     """
 
     def __init__(
@@ -37,6 +41,7 @@ class MaxPool(nn.Module):
         geometry: Geometry | None = None,
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
+        compile_options: dict[str, Any] | bool | None = None,
     ) -> None:
         super().__init__()
         if geometry is None:
@@ -48,6 +53,7 @@ class MaxPool(nn.Module):
         self.geometry = geometry
         self.pad_value = pad_value
         self.tile_size = tile_size
+        self.compile_options = compile_options
 
     def forward(
         self,
@@ -72,6 +78,7 @@ class MaxPool(nn.Module):
             lengths=lengths,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
+            compile_options=self.compile_options,
             return_indices=return_indices,
         )
 

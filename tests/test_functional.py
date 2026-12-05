@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import pytest
 import torch
@@ -9,8 +11,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 from torch import Tensor
 from torch import nn
+from torch._dynamo.testing import CompileCounter
 
 from cmpool import Geometry
+from cmpool import MaxPool
 from cmpool._reference import reference_max_pool
 from cmpool.functional import max_pool
 
@@ -249,3 +253,137 @@ def test_train_mode_module_raises(module) -> None:
         max_pool(body, torch.randn(2, 2, 20), geometry=Geometry(3))
     body.eval()
     max_pool(body, torch.randn(2, 2, 20), geometry=Geometry(3))
+
+
+################################################################################
+# torch.compile
+################################################################################
+
+
+class _Recorder(nn.Module):
+    """
+    Conv body that records whether each call ran under dynamo tracing.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.conv = nn.Conv1d(2, 3, 5, stride=2)
+        self.traced: list[bool] = []
+
+    def forward(self, x: Tensor) -> Tensor:
+        self.traced.append(torch.compiler.is_compiling())
+        return self.conv(x)
+
+
+class _Net(nn.Module):
+    """
+    Stem -> pool -> head, the way users embed the pool in a model.
+    """
+
+    def __init__(self, body: nn.Module, geometry: Geometry, c_out: int = 3, **pool_kwargs) -> None:
+        super().__init__()
+        torch.manual_seed(1)
+        self.stem = nn.Conv1d(2, 2, 1)
+        self.pool = MaxPool(body, geometry=geometry, **pool_kwargs)
+        self.head = nn.Linear(c_out, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.head(self.pool(self.stem(x)))
+
+
+def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
+    torch.compiler.reset()
+    counter = CompileCounter()
+    layers = [(5, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0).float()
+    net = _Net(body, _geometry(layers), 4, tile_size=40, compile_options={"backend": counter})
+    compiled = torch.compile(net, backend="eager")
+    # Short inputs get smaller tiles; long ones all share one tile shape.
+    for n in [20, 30, 50, 100, 200, 333, 1000]:
+        x = torch.randn(2, 2, n)
+        y = compiled(x)
+        grads = torch.autograd.grad(y.sum(), list(net.parameters()))
+        ry = net(x)
+        rgrads = torch.autograd.grad(ry.sum(), list(net.parameters()))
+        torch.testing.assert_close(y, ry)
+        for g, rg in zip(grads, rgrads, strict=True):
+            torch.testing.assert_close(g, rg)
+    assert counter.frame_count <= 3
+
+
+def test_compile_options_false_never_compiles() -> None:
+    torch.compiler.reset()
+    body = _Recorder()
+    net = torch.compile(_Net(body, Geometry(5, 2), compile_options=False), backend="eager")
+    net(torch.randn(2, 2, 50))
+    assert body.traced and not any(body.traced)
+
+
+def test_default_compile_options_do_not_compile_in_eager() -> None:
+    body = _Recorder()
+    _Net(body, Geometry(5, 2))(torch.randn(2, 2, 50))
+    assert body.traced and not any(body.traced)
+
+
+@pytest.mark.slow
+def test_default_compile_options_compile_when_caller_compiles() -> None:
+    torch.compiler.reset()
+    body = _Recorder()
+    net = torch.compile(_Net(body, Geometry(5, 2)), backend="eager")
+    net(torch.randn(2, 2, 50))
+    assert any(body.traced)
+
+
+def test_compiled_pool_keeps_state_dict_and_deepcopy_clean() -> None:
+    torch.compiler.reset()
+    layers = [(5, 2, 1)]
+    body = _body(layers, 2, 0).float()
+    pool = MaxPool(body, geometry=_geometry(layers), compile_options={"backend": "eager"})
+    x = torch.randn(2, 2, 50)
+    y = pool(x)
+    assert set(pool.state_dict()) == {f"body.{k}" for k in body.state_dict()}
+    clone = copy.deepcopy(pool)
+    with torch.no_grad():
+        for p in clone.parameters():
+            p.add_(1.0)
+    assert not torch.equal(clone(x), y)
+    assert torch.equal(pool(x), y)
+
+
+@pytest.mark.gpu
+def test_compile_with_inductor_on_gpu_matches_eager(monkeypatch) -> None:
+    torch.compiler.reset()
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    layers = [(5, 2, 1), (3, 1, 1)]
+    net = _Net(_body(layers, 2, 0).float(), _geometry(layers), 4, tile_size=64).cuda()
+    compiled = torch.compile(net)
+    for n in [300, 1000, 5000]:
+        x = torch.randn(2, 2, n, device="cuda")
+        y = compiled(x)
+        grads = torch.autograd.grad(y.sum(), list(net.parameters()))
+        ry = net(x)
+        rgrads = torch.autograd.grad(ry.sum(), list(net.parameters()))
+        torch.testing.assert_close(y, ry)
+        for g, rg in zip(grads, rgrads, strict=True):
+            torch.testing.assert_close(g, rg)
+
+
+@pytest.mark.gpu
+def test_reduce_overhead_captures_cuda_graphs_around_the_pool() -> None:
+    # The caller's graphs on either side of the pool still run as CUDA graphs (D42).
+    torch.compiler.reset()
+    layers = [(5, 2, 1), (3, 1, 1)]
+    net = _Net(_body(layers, 2, 0).float(), _geometry(layers), 4, tile_size=64).cuda()
+    compiled = torch.compile(net, mode="reduce-overhead")
+
+    def step() -> None:
+        net.zero_grad(set_to_none=True)  # reduce-overhead forbids accumulating .grad
+        compiled(torch.randn(2, 2, 500, device="cuda")).sum().backward()
+
+    for _ in range(3):
+        step()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+        step()
+    launches = [e for e in prof.events() if e.name == "cudaGraphLaunch"]
+    assert len(launches) >= 2

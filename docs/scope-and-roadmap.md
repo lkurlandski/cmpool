@@ -34,9 +34,10 @@ Status: draft. Scope decisions are logged in `decisions.md`.
 
 Ordering is a suggestion. Each milestone ends with tests passing and docs updated.
 
-- **M0: Scaffolding.** `git init`, `pyproject.toml` (uv, src layout, BSD-3), ruff, pyright, pytest
-  markers + hypothesis profiles, one local check script (D32). `_geometry.py` with property tests.
-  `tests/reference.py`: the naive per-sample reference every equivalence test compares against.
+- **M0: Scaffolding.** `git init`, `pyproject.toml` (uv, src layout, BSD-3), ruff, ty (D36),
+  pytest markers + hypothesis profiles, one local check script (D32). `_geometry.py` with property
+  tests. `src/cmpool/_reference.py`: the naive per-sample reference every equivalence test
+  compares against.
   **torch.compile experiment** to settle the integration pattern (design section 10).
 - **M1: 1D global max pool.** Functional + `MaxPool` with explicit geometry, lengths, `pad_value`,
   `return_indices`, off-device input (CPU, memmap), fixed-shape recompute, train/eval check,

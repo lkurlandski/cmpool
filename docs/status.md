@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M3 (top-k + N-d)
+## Current milestone: M3 (top-k + N-d), done, awaiting review
 
 Plan: (1) top-k in `max_pool`, `MaxPool`, `verify`; (2) N-d: 3D coverage (tiling with halos
 already works in N-d since M1; add 3D equivalence tests and check analysis on 3D layers); (3) 2D
@@ -18,6 +18,14 @@ M3 so far:
 - Chunk 2 (3D) done. No library changes were needed: tiling with halos and indices were N-d from
   M1, and the analysis already knew the 3D conv/pool layers. Added a hypothesis 3D equivalence
   test (values, indices, grads, lengths, `k`, tile sizes) and 3D to the analysis property test.
+- Chunk 3 (2D demo) done. `demos/image2d/train.py`: uint8 RGB images up to 8192x8192 (ragged
+  height and width via `(B, 2)` lengths) in pinned host memory; 4-layer strided conv body
+  (inferred geometry R=60, S=16), `MaxPool(k=4)`, linear head over the top-4 values; bf16
+  autocast. Synthetic task: positives hold a 64x64 striped patch. 100% accuracy by step 40; peak
+  device memory 121 MiB eager, 153 MiB with `--compile`. About 2.9 s/step, of which ~2.3 s is
+  generating the synthetic batch on the CPU.
+
+M3 complete; waiting for maintainer review (D46).
 
 ## M2 (validation): done and approved by the maintainer
 

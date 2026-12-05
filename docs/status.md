@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M1 (1D global max pool)
+## Current milestone: M1 (1D global max pool), complete, awaiting review
 
 M0 (scaffolding) done and approved by the maintainer.
 
@@ -44,6 +44,11 @@ M1 done so far:
 - `cmpool.verify(pool, x, lengths=, atol=, rtol=)` -> `VerifyReport(ok, max_value_err,
   index_mismatches, max_grad_err)` in `validation.py` (static analysis and probes join it in M2).
   Defaults atol=1e-5, rtol=1e-4; docstring says to loosen for TF32/AMP.
+- 1D demo `demos/seq1d/train.py`: byte classifier (embedding + gated conv k=512 s=512 inside
+  the body, uint8 pinned host input, bf16 autocast). Synthetic task: positives hold a 2 KiB
+  low-byte region. Reaches 100% accuracy on inputs up to 2 MB in < 300 steps; peak device memory
+  187 MiB; eager and `--compile` both work. (A planted 32-byte motif was not learnable by this
+  linear-per-window architecture, hence the region task.)
 - Tests: hypothesis equivalence vs the reference in 1D and 2D (values, indices, grads for params
   and `x`), tiling invariance, ties (incl. 2D raster order across tiles), padding, memmap, host
   input with GPU body.
@@ -55,8 +60,8 @@ Small API calls made (review at milestone end):
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
 - Inputs smaller than one tile get a smaller tile instead of padding up to the default tile.
 
-Next (M1, see `docs/scope-and-roadmap.md`; compile/autocast design in design.md section 10, D42):
-1. Start the 1D demo (`demos/seq1d/`, synthetic data), then milestone review.
+Next: **M1 milestone review by the maintainer.** After that, M2 (validation: static analysis,
+geometry inference, probes, strict mode).
 
 ## Open questions for the maintainer
 

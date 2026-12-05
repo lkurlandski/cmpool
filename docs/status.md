@@ -41,6 +41,9 @@ M1 done so far:
   1.6M elements (1.76 MiB both; naive full materialization: 67 -> 538 MiB).
 - DDP: 2-process gloo test, gradients of a DDP-wrapped model with `MaxPool` (and lengths) match
   a single process on the full batch.
+- `cmpool.verify(pool, x, lengths=, atol=, rtol=)` -> `VerifyReport(ok, max_value_err,
+  index_mismatches, max_grad_err)` in `validation.py` (static analysis and probes join it in M2).
+  Defaults atol=1e-5, rtol=1e-4; docstring says to loosen for TF32/AMP.
 - Tests: hypothesis equivalence vs the reference in 1D and 2D (values, indices, grads for params
   and `x`), tiling invariance, ties (incl. 2D raster order across tiles), padding, memmap, host
   input with GPU body.
@@ -53,7 +56,7 @@ Small API calls made (review at milestone end):
 - Inputs smaller than one tile get a smaller tile instead of padding up to the default tile.
 
 Next (M1, see `docs/scope-and-roadmap.md`; compile/autocast design in design.md section 10, D42):
-1. `verify`, then start the 1D demo.
+1. Start the 1D demo (`demos/seq1d/`, synthetic data), then milestone review.
 
 ## Open questions for the maintainer
 

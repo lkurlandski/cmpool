@@ -2,9 +2,13 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M2 (validation)
+## Current milestone: M3 (top-k + N-d)
 
-M2 done, awaiting the maintainer's review. Plan: (1) static analysis, (2) probes, `strict=False`,
+M3 not started. First step: read the M3 parts of `docs/design.md` and plan the chunks.
+
+## M2 (validation): done and approved by the maintainer
+
+M2 done and approved by the maintainer. Plan: (1) static analysis, (2) probes, `strict=False`,
 `pool.check()`, (3) docs and error-message polish. All done.
 
 M2 so far:
@@ -103,7 +107,7 @@ Small API calls made (accepted):
   so nothing accepts an option it cannot honor. `geometry` is required until M2.
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
 
-Next: M2 review by the maintainer, then M3 (top-k + N-d).
+Next: M3 (top-k + N-d).
 
 ## Open questions for the maintainer
 

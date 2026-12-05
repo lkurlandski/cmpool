@@ -1,7 +1,7 @@
 # Body validation spec
 
-Status: draft. Goal: users can know what a valid body is, and the library refuses bodies it can't
-trust instead of returning wrong answers.
+Status: implemented in M2 (D44, D45). Goal: users can know what a valid body is, and the library
+refuses bodies it can't trust instead of returning wrong answers.
 
 ## 1. The contract
 
@@ -53,20 +53,26 @@ conv branch's output size. A skip cropped by 1 on each side gets `R = 1 + 2 = 3`
 `k=3` conv branch, so the merge passes the identical-geometry rule.
 
 - **Local, geometry-changing** (Allow; update R, S): `Conv{1,2,3}d`, `MaxPool{1,2,3}d`,
-  `AvgPool{1,2,3}d` (padding 0, `ceil_mode=False`); constant spatial crops/slices with step 1
-- **Pointwise** (Allow): activations, `Embedding`, elementwise arithmetic, `Linear`/`LayerNorm` over
-  the channel axis, eval-mode `BatchNorm`
+  `AvgPool{1,2,3}d` and their functional forms (padding 0, `ceil_mode=False`); constant spatial
+  crops `x[..., a:-b]`
+- **Pointwise** (Allow): activations, elementwise arithmetic, casts, `Embedding`; over feature
+  axes only: `Linear`, `LayerNorm`, `RMSNorm`, softmax, reductions; eval-mode `BatchNorm`
 - **Branch merge** (Allow if all branches have identical geometry; else reject): `a * sigmoid(b)`
-  (gated conv), residual add
-- **Layout** (Allow if spatial axes aren't mixed together): `permute`/`transpose` moving the channel
-  axis; `Embedding`->transpose to channels-first
-- **Global / cross-position** (Reject): train-mode `BatchNorm`, `InstanceNorm`, `GroupNorm`,
-  attention, `Adaptive*Pool`, spatial `mean`/`sum`/`max`, `flatten`/`view`/`reshape` touching
-  spatial axes
-- **Position-dependent** (Reject): positional embeddings, `arange` over spatial axes
-- **Stochastic** (Reject (v1)): `Dropout*` in train mode
-- **Padded** (Reject (v1)): any `padding != 0`, `ceil_mode=True`, `ConvTranspose*`, `Upsample`
-- **Unknown** (Reject in strict mode; else defer to probes): custom modules/ops not in the tables
+  (gated conv), residual add, `chunk`/`split`/`cat`/`stack` along feature axes
+- **Layout** (Allow if spatial axes aren't mixed together): `permute`/`transpose`/`squeeze`/
+  `unsqueeze`; `flatten`/`unflatten` over feature axes; `Embedding`->transpose to channels-first
+- **Global / cross-position** (Reject): `InstanceNorm`, `GroupNorm`, attention, RNNs,
+  `Adaptive*Pool`, reductions or softmax along a spatial axis, one-argument `torch.where`,
+  indexing the batch axis
+- **Position-dependent** (Reject): code that uses the input's spatial size (e.g. `arange` over
+  it, size-dependent slicing), constants that vary along a spatial axis (positional embeddings)
+- **Stochastic** (Reject (v1)): random ops; functional `F.dropout`/`F.batch_norm` (their mode
+  can't be checked; use the modules). `Dropout*`/`BatchNorm*` modules are recorded and must be in
+  eval mode at every forward (section 5)
+- **Padded** (Reject (v1)): any `padding != 0`, `ceil_mode=True`, `ConvTranspose*`, `Upsample`,
+  `F.pad`, `F.interpolate`, padding modules
+- **Unknown** (Reject in strict mode; with `strict=False`, warn and defer to probes): ops and
+  modules not in the tables, untraceable bodies, `view`/`reshape`
 
 **User escape hatch**: declare an opaque submodule's properties.
 
@@ -80,10 +86,22 @@ The analyzer trusts declarations (probes can still check them).
 **Error messages** name the module path, the reason and a fix:
 
 ```
-ValueError: body.3 (GroupNorm) normalizes across spatial positions,
-so outputs depend on the whole input. Use LayerNorm over channels, or
-declare the block with @cmpool.local if you know it's local.
+ValueError: body.1 (GroupNorm) normalizes across spatial positions, so outputs depend on the
+whole input. Use LayerNorm over channels, or declare the block with @cmpool.local if you know
+it's local.
 ```
+
+Errors in plain functions and methods (as opposed to modules) also give the user's source line:
+
+```
+ValueError: body (Tensor.mean) works along a spatial axis (dim=-1, axes (batch, feature,
+spatial 0)), which mixes information across spatial positions, so outputs are not local. Work
+along a channel axis instead, or permute so the channels are where it expects them.
+  at model.py:14: return y - y.mean(-1, keepdim=True)
+```
+
+"Unknown" errors suggest `@cmpool.local` and `strict=False`; known-invalid errors suggest a fix
+to the body. Messages don't cite decision IDs.
 
 Static analysis is **sound only for allowlisted ops**. It's the guarantee layer. Known gap: tensor
 factories called with no input-derived arguments (e.g. `torch.randn(3, 1)`) run once at trace time
@@ -91,17 +109,21 @@ and look like constants to the analysis; the determinism probe covers them.
 
 ## 3. Layer 2: empirical probes
 
-Black-box checks that run on the body's real weights, with several seeds. Inputs are crops of the
-first real batch plus continuous random perturbations; using real crops means integer/token inputs
-get valid values without a separate input spec. They're evidence, not proof: data-dependent control
-flow can pass the probes and still fail on real data.
+Black-box checks that run on the body's real weights (`cmpool.validation.probe`). Inputs are the
+first two samples of a real batch, cropped to 6 outputs per dim (a single sample is paired with
+a shifted copy); perturbations copy values from other positions, so integer/token inputs stay
+valid without a separate input spec. Several random trials, outside autocast, tolerance 1e-3 of
+the largest output (D45). They're evidence, not proof: data-dependent control flow can pass the
+probes and still fail on real data.
+
+- **Shape** (catches: Wrong geometry, padding): Output size matches the geometry
 
 - **Receptive field** (catches: Wrong geometry, non-locality): Perturb a single input position and
   see which outputs change; compare with declared/inferred R, S. Use multiple trials, because dead
   ReLUs and zero weights can make the field look smaller than it is.
-- **Tiling equivalence** (catches: Any crop-commutation failure): Full vs tiled-with-halo outputs
-  over several tile sizes
-- **Shift equivariance** (catches: Positional dependence): Shift input by `S` -> output shifts by 1
+- **Tiling equivalence** (catches: Any crop-commutation failure, incl. positional dependence):
+  A random sub-window of the input gives the matching slice of the full output. This also covers
+  shift equivariance, so there is no separate shift probe
 - **Batch independence** (catches: Cross-sample stats): Changing sample j leaves sample i unchanged
 - **Determinism** (catches: Dropout, train-mode randomness): Two identical calls -> identical output
 

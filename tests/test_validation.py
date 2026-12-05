@@ -188,3 +188,25 @@ def test_non_strict_still_rejects_known_invalid_ops() -> None:
     body = nn.Sequential(nn.Conv1d(2, 2, 3), nn.GroupNorm(1, 2))
     with pytest.raises(ValueError, match="GroupNorm"):
         MaxPool(body, geometry=Geometry(3), strict=False)
+
+
+class _SplitChannels(nn.Module):
+    """
+    Valid body whose reshape passes the spatial size (view over channels only).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = _body()
+
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.body(x)
+        return y.view(y.shape[0], 3, 1, y.shape[-1]).sum(dim=2)
+
+
+def test_non_strict_accepts_reshape_that_uses_the_size() -> None:
+    with pytest.raises(ValueError, match="reshapes"):
+        MaxPool(_SplitChannels())
+    with pytest.warns(UserWarning, match="reshapes") as record:
+        MaxPool(_SplitChannels(), geometry=_GEOMETRY, strict=False)
+    assert "strict=False and geometry=" not in str(record[0].message)

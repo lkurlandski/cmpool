@@ -121,8 +121,13 @@ _ANALYSES: weakref.WeakKeyDictionary[nn.Module, dict[int | None, Analysis | _Unp
 class _Unproven(ValueError):
     """
     The body uses something static analysis cannot follow (as opposed to
-    something known to be invalid). `strict=False` turns it into a warning.
+    something known to be invalid). `strict=False` turns it into a warning,
+    which states only `problem` (the fix offers strict=False).
     """
+
+    def __init__(self, message: str, problem: str) -> None:
+        super().__init__(message)
+        self.problem = problem
 
 
 def analyze(
@@ -156,7 +161,7 @@ def analyze(
             layer and a fix, or if `geometry` does not match.
     """
     if not isinstance(body, nn.Module):
-        raise TypeError(f"body must be an nn.Module (D20), got {type(body).__name__}.")
+        raise TypeError(f"body must be an nn.Module, got {type(body).__name__}.")
     if ndim is None and geometry is not None:
         ndim = geometry.ndim
     # Keyed by the requested ndim (None: inferred), so a cache hit never retraces.
@@ -166,11 +171,12 @@ def analyze(
         try:
             graph = _Tracer().trace(root)
         except Exception as error:
+            problem = f"torch.fx could not trace the body, so it cannot be analyzed: {error}"
             cached[ndim] = _Unproven(
-                f"torch.fx could not trace the body, so it cannot be analyzed: {error}\n"
-                f"Make its forward traceable (no Python control flow on tensor values or "
-                f"shapes), or wrap the untraceable part in a module declared with "
-                f"@cmpool.local, or pass strict=False and geometry= to rely on probes."
+                f"{problem}\nMake its forward traceable (no Python control flow on tensor values "
+                f"or shapes), or wrap the untraceable part in a module declared with "
+                f"@cmpool.local, or pass strict=False and geometry= to rely on probes.",
+                problem,
             )
         else:
             inferred = _infer_ndim(root, graph) if ndim is None else ndim
@@ -191,7 +197,7 @@ def analyze(
             )
         warnings.warn(
             f"Static analysis could not prove the body valid, so cmpool relies on empirical "
-            f"probes (strict=False). {analysis}",
+            f"probes (strict=False). {analysis.problem}",
             stacklevel=2,
         )
         modules = tuple(
@@ -270,7 +276,7 @@ def _infer_ndim(root: nn.Module, graph: fx.Graph) -> int:
         elif node.op == "call_function" and node.target in _FUNCTIONAL_NDIM:
             return _FUNCTIONAL_NDIM[node.target]
     raise ValueError(
-        "Can't tell how many spatial dims the body has: it has no conv or pooling layer. "
+        "Cannot tell how many spatial dims the body has: it has no conv or pooling layer. "
         "Pass geometry=cmpool.Geometry(...) explicitly."
     )
 
@@ -421,7 +427,7 @@ _NORM_FIX = (
     "Use LayerNorm over channels, or declare the block with @cmpool.local if you know it's local."
 )
 _PADDING_REASON = (
-    "pads its input or resamples it, and padded bodies are not supported yet (D13): tiles "
+    "pads its input or resamples it, and padded bodies are not supported yet: tiles "
     "would see padding at tile edges that are not the input's edges"
 )
 _PADDING_FIX = "Use padding=0 (ceil_mode=False) and pad the input yourself if you need borders."
@@ -516,8 +522,8 @@ class _Interpreter:
             got = _describe(out.axes) if isinstance(out, _Tensor) else type(out).__name__
             raise ValueError(
                 f"body must return one tensor of shape (B, C_out, *spatial) with "
-                f"{self.ndim} spatial dims in order, but it returns {got}. Permute or "
-                f"reshape the channels to channels-first before returning."
+                f"{self.ndim} spatial dims in order, but it returns {got}. Permute "
+                f"the channels to channels-first before returning."
             )
         return Analysis(out.geometry, tuple(self.mode_sensitive.values()))
 
@@ -528,11 +534,13 @@ class _Interpreter:
         else:
             where = node.meta.get("cmpool_path", "body")
             what = _target_name(node)
-        message = f"{where} ({what}) {reason}. {fix}"
-        error = _Unproven if fix in (_UNKNOWN_FIX, _RESHAPE_FIX) else ValueError
+        at = ""
         if node.op != "call_module" and "cmpool_source" in node.meta:
-            message += f"\n  at {node.meta['cmpool_source']}"
-        raise error(message)
+            at = f"\n  at {node.meta['cmpool_source']}"
+        message = f"{where} ({what}) {reason}. {fix}{at}"
+        if fix in (_UNKNOWN_FIX, _RESHAPE_FIX):
+            raise _Unproven(message, f"{where} ({what}) {reason}.{at}")
+        raise ValueError(message)
 
     # -- dispatch ---------------------------------------------------------------
 
@@ -559,6 +567,13 @@ class _Interpreter:
             return self._getattr(node, args[0], args[1])
         if not has_tensor:  # arithmetic on sizes
             return _Size(spatial_size)
+        if node.op == "call_method" and target in _RESHAPE_NAMES:
+            # Before the size check: reshapes often pass sizes, and strict=False may allow them.
+            self._fail(
+                node,
+                "reshapes, which cmpool cannot follow through spatial axes",
+                _RESHAPE_FIX,
+            )
         if spatial_size:
             self._fail(node, _SIZE_REASON, "Make the body independent of the input size.")
         if target is torch.where and len(args) + len(kwargs) == 1:
@@ -566,12 +581,6 @@ class _Interpreter:
                        "Use the three-argument torch.where.")  # fmt: skip
         if target in _REJECTED_FUNCTIONS:
             self._fail(node, *_REJECTED_FUNCTIONS[target])
-        if node.op == "call_method" and target in _RESHAPE_NAMES:
-            self._fail(
-                node,
-                "reshapes, which cmpool cannot follow through spatial axes",
-                _RESHAPE_FIX,
-            )
 
         if target in _POINTWISE_FUNCTIONS or (
             node.op == "call_method" and str(target).removesuffix("_") in _POINTWISE_NAMES
@@ -742,7 +751,7 @@ class _Interpreter:
                     node,
                     f"merges branches with different geometry ({geometry} and {t.geometry})",
                     "Give every branch the same receptive field and stride, e.g. crop the "
-                    "skip branch of a residual block with x[..., a:-b] (D24).",
+                    "skip branch of a residual block with x[..., a:-b].",
                 )
         constants = [v for v in leaves if isinstance(v, Tensor)]
         rank = max(len(t.axes) for t in tensors)
@@ -799,7 +808,7 @@ class _Interpreter:
                     f"joins tensors with different layouts or geometry ({_describe(first.axes)} "
                     f"{first.geometry} and {_describe(t.axes)} {t.geometry})",
                     "Give every branch the same receptive field and stride (crop with "
-                    "x[..., a:-b], D24).",
+                    "x[..., a:-b]).",
                 )
         if not stack:
             return first
@@ -967,7 +976,7 @@ class _Interpreter:
                         node,
                         f"indexes spatial axis {label} with {item!r}, which depends on the "
                         f"input size or position",
-                        "Only constant crops x[..., a:-b] are allowed on spatial axes (D24).",
+                        "Only constant crops x[..., a:-b] are allowed on spatial axes.",
                     )
                 left[label] += start or 0
                 right[label] += -stop if stop else 0

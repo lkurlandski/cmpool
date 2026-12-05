@@ -115,7 +115,7 @@ def _run_probes(body: nn.Module, geometry: Geometry, x: Tensor, generator: torch
     if differ(alone, y[:1]).any() or differ(with_other[:1], y[:1]).any():
         raise ValueError(
             "Probe failed (batch independence): a sample's outputs change with the other "
-            "samples in the batch. Use eval-mode BatchNorm or a per-sample norm."
+            "samples in the batch. Put BatchNorm in eval mode, or use LayerNorm over channels."
         )
 
     for _ in range(_PROBE_TRIALS):

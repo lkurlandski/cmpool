@@ -121,7 +121,7 @@ def max_pool(
             default.
         device: Compute device. Defaults to the device of the body's
             parameters, else that of `x`.
-        compile_options: How to compile the body (D42). The pool itself always
+        compile_options: How to compile the body. The pool itself always
             runs eagerly and a compiled caller graph-breaks at it. None:
             compile the body with default options when the caller is being
             compiled. A dict: always compile with these `torch.compile`
@@ -138,7 +138,7 @@ def max_pool(
         values: (B, C_out) on the compute device, in the body's output dtype.
             Carries gradients to the body's parameters and to `x`.
         indices: If `return_indices`, int64 output positions of shape
-            (B, C_out, ndim) on the compute device (D22). Map them to input
+            (B, C_out, ndim) on the compute device. Map them to input
             windows with `geometry.input_window`.
 
     Raises:

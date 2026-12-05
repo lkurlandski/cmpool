@@ -4,8 +4,8 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Current milestone: M2 (validation)
 
-M2 in progress. Plan: (1) static analysis [done], (2) probes, `strict=False`, `pool.check()`
-[done], (3) docs and error-message polish.
+M2 done, awaiting the maintainer's review. Plan: (1) static analysis, (2) probes, `strict=False`,
+`pool.check()`, (3) docs and error-message polish. All done.
 
 M2 so far:
 
@@ -33,6 +33,13 @@ functional, `check(x)` takes an input, proven bodies are not probed automaticall
 need explicit geometry.
 - Tests: hypothesis property test (random 1D/2D conv/pool/crop stacks: inferred geometry equals
   the composition and predicts real output sizes), accept/reject tables, caching, `@local`.
+- Polish (chunk 3): error messages reviewed by triggering each kind. No decision IDs in user-facing
+  text; `view`/`reshape` that pass the input's size are now "cannot follow" (so `strict=False`
+  accepts them, as D45 says) instead of a hard size-dependence error; the `strict=False` warning
+  states the problem without repeating "pass strict=False"; batch-independence advice no longer
+  suggests per-sample norms (GroupNorm is rejected). `body-validation.md` now matches the code
+  (full allow/reject tables, real message examples, probe details; the tiling probe covers shift
+  equivariance, so there is no separate shift probe).
 
 M1 (1D global max pool) done and approved by the maintainer.
 
@@ -96,7 +103,7 @@ Small API calls made (accepted):
   so nothing accepts an option it cannot honor. `geometry` is required until M2.
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
 
-Next: M2 chunk 3 (docs and error-message polish, then M2 review).
+Next: M2 review by the maintainer, then M3 (top-k + N-d).
 
 ## Open questions for the maintainer
 

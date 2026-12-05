@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
 from torch import nn
+from torch.nn.parallel import DistributedDataParallel
 
 from cmpool import Geometry
 from cmpool import MaxPool
@@ -39,3 +42,48 @@ def test_max_pool_module_state_dict_holds_only_body() -> None:
 def test_max_pool_module_requires_geometry() -> None:
     with pytest.raises(ValueError, match="geometry is required"):
         MaxPool(_body())
+
+
+################################################################################
+# DDP
+################################################################################
+
+
+class _Net(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pool = MaxPool(_body(), geometry=_GEOMETRY, tile_size=20)
+        torch.manual_seed(1)
+        self.head = nn.Linear(3, 1).double()
+
+    def forward(self, x: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        return self.head(self.pool(x, lengths=lengths)).mean()
+
+
+def _batch() -> tuple[torch.Tensor, torch.Tensor]:
+    torch.manual_seed(2)
+    return torch.randn(4, 2, 100, dtype=torch.float64), torch.tensor([100, 37, 80, 12])
+
+
+def _ddp_worker(rank: int, world_size: int, init_file: str, out_file: str) -> None:
+    dist.init_process_group(
+        "gloo", init_method=f"file://{init_file}", rank=rank, world_size=world_size
+    )
+    try:
+        model = DistributedDataParallel(_Net())
+        x, lengths = _batch()
+        shard = slice(2 * rank, 2 * rank + 2)
+        model(x[shard], lengths[shard]).backward()
+        if rank == 0:
+            torch.save([p.grad for p in model.parameters()], out_file)
+    finally:
+        dist.destroy_process_group()
+
+
+def test_ddp_gradients_match_single_process(tmp_path) -> None:
+    out_file = str(tmp_path / "grads.pt")
+    mp.spawn(_ddp_worker, args=(2, str(tmp_path / "init"), out_file), nprocs=2)
+    model = _Net()
+    model(*_batch()).backward()
+    for g, rg in zip(torch.load(out_file), [p.grad for p in model.parameters()], strict=True):
+        torch.testing.assert_close(g, rg)

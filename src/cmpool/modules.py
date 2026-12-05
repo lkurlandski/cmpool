@@ -22,7 +22,7 @@ __all__ = [
 
 class MaxPool(nn.Module):
     """
-    Constant-memory global max pooling over `body`. See `cmpool.functional.max_pool`.
+    Constant-memory global (top-k) max pooling over `body`. See `cmpool.functional.max_pool`.
 
     Args:
         body: Valid body (body-validation.md); registered as a submodule.
@@ -32,6 +32,8 @@ class MaxPool(nn.Module):
         strict: If False, allow operations static analysis cannot follow and
             check the body with empirical probes instead (see
             `cmpool.functional.max_pool`); `geometry` is then required.
+        k: None for global max pooling, or the number of largest values to
+            keep per channel (sorted descending).
         pad_value: Pad samples shorter than the receptive field with this
             value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
@@ -48,6 +50,7 @@ class MaxPool(nn.Module):
         *,
         geometry: Geometry | None = None,
         strict: bool = True,
+        k: int | None = None,
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
@@ -56,6 +59,7 @@ class MaxPool(nn.Module):
         self.body = body
         self.geometry = analyze(body, geometry=geometry, strict=strict).geometry
         self.strict = strict
+        self.k = k
         self.pad_value = pad_value
         self.tile_size = tile_size
         self.compile_options = compile_options
@@ -71,16 +75,19 @@ class MaxPool(nn.Module):
         Args:
             x: (B, C_in, *N) on any device.
             lengths: (B,) for 1D or (B, ndim) valid extents. None means full.
-            return_indices: Also return winner positions, (B, C_out, ndim) int64.
+            return_indices: Also return winner positions, (B, C_out, ndim), or
+                (B, C_out, k, ndim) for top-k, int64.
 
         Returns:
-            (B, C_out) values, plus indices if `return_indices`.
+            (B, C_out) values, or (B, C_out, k) for top-k, plus indices if
+            `return_indices`.
         """
         return functional.max_pool(
             self.body,
             x,
             geometry=self.geometry,
             strict=self.strict,
+            k=self.k,
             lengths=lengths,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
@@ -112,4 +119,7 @@ class MaxPool(nn.Module):
             )
 
     def extra_repr(self) -> str:
-        return f"geometry={self.geometry}, pad_value={self.pad_value}, tile_size={self.tile_size}"
+        return (
+            f"geometry={self.geometry}, k={self.k}, pad_value={self.pad_value}, "
+            f"tile_size={self.tile_size}"
+        )

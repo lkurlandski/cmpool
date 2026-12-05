@@ -33,6 +33,17 @@ def test_max_pool_module_matches_functional() -> None:
     assert torch.equal(v, rv)
 
 
+def test_max_pool_module_passes_k() -> None:
+    body = _body()
+    pool = MaxPool(body, k=3, tile_size=20)
+    x = torch.randn(2, 2, 100, dtype=torch.float64)
+    v, i = pool(x, return_indices=True)
+    rv, ri = max_pool(body, x, k=3, return_indices=True)
+    assert torch.equal(i, ri)
+    assert torch.equal(v, rv)
+    assert "k=3" in repr(pool)
+
+
 def test_max_pool_module_state_dict_holds_only_body() -> None:
     body = _body()
     pool = MaxPool(body, geometry=_GEOMETRY)

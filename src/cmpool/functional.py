@@ -2,8 +2,8 @@
 Constant-memory pooling over a local body: the functional core.
 
 Max pooling runs in two passes (design.md section 3). The search pass runs the
-body tile by tile under no_grad and keeps the running winner per (b, c). The
-recompute pass runs the body with grad enabled on just the winners' input
+body tile by tile under no_grad and keeps the running top-k winners per (b, c).
+The recompute pass runs the body with grad enabled on just the winners' input
 windows. Peak device memory is one tile plus the winner windows, independent of
 the input size.
 """
@@ -50,6 +50,7 @@ def max_pool(
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    k: int | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -66,6 +67,7 @@ def max_pool(
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    k: int | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -75,12 +77,30 @@ def max_pool(
 ) -> tuple[Tensor, Tensor]: ...
 
 
+@overload
 def max_pool(
     body: nn.Module,
     x: Tensor,
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    k: int | None = None,
+    lengths: Tensor | None = None,
+    pad_value: float | None = None,
+    tile_size: int | Sequence[int] | None = None,
+    device: torch.device | str | None = None,
+    compile_options: dict[str, Any] | bool | None = None,
+    return_indices: bool = False,
+) -> Tensor | tuple[Tensor, Tensor]: ...
+
+
+def max_pool(
+    body: nn.Module,
+    x: Tensor,
+    *,
+    geometry: Geometry | None = None,
+    strict: bool = True,
+    k: int | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -89,7 +109,7 @@ def max_pool(
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
     """
-    Global max pooling over `body(x)` in memory independent of the input size.
+    Global (top-k) max pooling over `body(x)` in memory independent of the input size.
 
     Matches the reference semantics (design.md section 2): each sample is pooled
     over its own valid extent, and ties go to the earliest position in raster
@@ -111,6 +131,9 @@ def max_pool(
             required, and empirical probes check the body on the first input
             at least as large as the receptive field (cached per body, geometry,
             dtype and device).
+        k: None for global max pooling. An int keeps the `k` largest values
+            per channel, sorted descending; the recompute pass then runs
+            B * C_out * k windows.
         lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
             the full extent. Output positions whose window crosses a sample's
             extent are ignored.
@@ -135,23 +158,25 @@ def max_pool(
         return_indices: Also return the winners' output positions.
 
     Returns:
-        values: (B, C_out) on the compute device, in the body's output dtype.
-            Carries gradients to the body's parameters and to `x`.
+        values: (B, C_out), or (B, C_out, k) for top-k, on the compute device,
+            in the body's output dtype. Carries gradients to the body's
+            parameters and to `x`.
         indices: If `return_indices`, int64 output positions of shape
-            (B, C_out, ndim) on the compute device. Map them to input
-            windows with `geometry.input_window`.
+            (B, C_out, ndim), or (B, C_out, k, ndim) for top-k, on the compute
+            device. Map them to input windows with `geometry.input_window`.
 
     Raises:
         ValueError: On bad arguments, a body that static analysis cannot prove
             valid (the message names the layer and a fix) or, with
             `strict=False`, that fails a probe, a too-short sample
-            without `pad_value`, train-mode BatchNorm or Dropout in `body`, or
+            without `pad_value`, a sample with fewer than `k` output
+            positions, train-mode BatchNorm or Dropout in `body`, or
             body output shapes that contradict the geometry.
     """
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
     return _max_pool(
-        body, x, geometry, strict, lengths, pad_value, tile_size, device, compile_options,
+        body, x, geometry, strict, k, lengths, pad_value, tile_size, device, compile_options,
         compiling, return_indices,
     )  # fmt: skip
 
@@ -162,6 +187,7 @@ def _max_pool(
     x: Tensor,
     geometry: Geometry | None,
     strict: bool,
+    k: int | None,
     lengths: Tensor | None,
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
@@ -176,6 +202,8 @@ def _max_pool(
             f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
             f"{tuple(x.shape)}."
         )
+    if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
+        raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
     analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry, strict=strict)
     geometry = analysis.geometry
     for path, module in analysis.mode_sensitive:
@@ -208,11 +236,21 @@ def _max_pool(
     if pad_value is not None and bool(short.any()):
         fill = (extents.to(device), pad_value)
         extents = torch.maximum(extents, receptive_field)
+    topk = 1 if k is None else k
+    for b, extent in enumerate(extents.tolist()):
+        count = math.prod(geometry.num_outputs(extent))
+        if count < topk:
+            raise ValueError(
+                f"Sample {b} (extent {extent}) has {count} output positions, but k={k}. "
+                f"Lower k, or drop or lengthen short samples."
+            )
 
     run = _body_runner(body, compile_options, compiling)
     with torch.no_grad():
-        winners = _search(run, body, x, geometry, extents, fill, tile_size, device)
+        winners = _search(run, body, x, geometry, extents, fill, tile_size, topk, device)
     values = _recompute(run, body, x, geometry, winners, fill, device)
+    if k is None:
+        values, winners = values.squeeze(2), winners.squeeze(2)
     if return_indices:
         return values, winners
     return values
@@ -290,11 +328,12 @@ def _search(
     extents: Tensor,
     fill: tuple[Tensor, float] | None,
     tile_size: int | Sequence[int] | None,
+    k: int,
     device: torch.device,
 ) -> Tensor:
     """
-    Run `body` tile by tile and return the winning output positions,
-    (B, C_out, ndim) int64 on `device`.
+    Run `body` tile by tile and return the `k` winning output positions per
+    channel, best first, (B, C_out, k, ndim) int64 on `device`.
     """
     B = x.shape[0]
     ndim = geometry.ndim
@@ -347,19 +386,30 @@ def _search(
         invalid = _beyond(starts, valid_outputs, per_tile)  # (B, *per_tile)
         y = y.masked_fill(invalid.unsqueeze(1), -math.inf)
 
+        # NOTE: within a tile, local raster order agrees with global raster
+        # order, so max (which returns the first maximum) and a stable sort
+        # break ties correctly. Across tiles it does not in N-d, so the merge
+        # compares positions explicitly.
+        y = y.flatten(2)  # (B, C_out, P)
+        if k == 1:
+            values, local = y.max(dim=2, keepdim=True)  # (B, C_out, 1)
+        else:
+            values, local = torch.sort(y, dim=2, descending=True, stable=True)
+            values, local = values[..., :k], local[..., :k]  # (B, C_out, k')
         # fmt: off
-        values, local = y.flatten(2).max(dim=2)                              # (B, C_out)
-        coords = torch.stack(torch.unravel_index(local, per_tile), dim=-1)  # (B, C_out, ndim)
-        flat = ((coords + starts.unsqueeze(1)) * raster).sum(-1)            # (B, C_out)
+        coords = torch.stack(torch.unravel_index(local, per_tile), dim=-1)  # (B, C_out, k', ndim)
+        flat = ((coords + starts.view(B, 1, 1, ndim)) * raster).sum(-1)     # (B, C_out, k')
         # fmt: on
         if best_values is None:
             best_values, best_flat = values, flat
         else:
-            # NOTE: tiles are not visited in global raster order in N-d, so ties
-            # compare positions explicitly. Within a tile, max returns the first.
-            better = (values > best_values) | ((values == best_values) & (flat < best_flat))
-            best_values = torch.where(better, values, best_values)
-            best_flat = torch.where(better, flat, best_flat)
+            # Order candidates by position, then stably by value: ties keep the earliest.
+            values = torch.cat([best_values, values], dim=2)
+            flat = torch.cat([best_flat, flat], dim=2)
+            order = flat.argsort(dim=2)
+            values, flat = values.gather(2, order), flat.gather(2, order)
+            order = values.argsort(dim=2, descending=True, stable=True)[..., :k]
+            best_values, best_flat = values.gather(2, order), flat.gather(2, order)
 
     assert best_values is not None
     return torch.stack(torch.unravel_index(best_flat, num_outputs), dim=-1).to(torch.int64)
@@ -380,34 +430,39 @@ def _recompute(
     device: torch.device,
 ) -> Tensor:
     """
-    Run `body` with grad on each winner's input window and return its value,
-    (B, C_out) on `device`.
+    Run `body` with grad on each winner's input window and return its value.
 
-    Every (b, c) gets its own window, so the body always sees B * C_out windows
-    (one fixed shape for compile, D31).
+    Args:
+        winners: (B, C_out, k, ndim) output positions on `device`.
+
+    Returns:
+        (B, C_out, k) values on `device`.
+
+    Every winner gets its own window, so the body always sees B * C_out * k
+    windows (one fixed shape for compile, D31).
     """
-    B, C_out, ndim = winners.shape
-    U = B * C_out
+    B, C_out, K, ndim = winners.shape
+    U = B * C_out * K
     spatial = x.shape[2:]
     receptive_field = geometry.receptive_field
-    starts = winners * torch.tensor(geometry.stride, device=device)  # (B, C_out, ndim)
+    starts = winners * torch.tensor(geometry.stride, device=device)  # (B, C_out, K, ndim)
 
     # Gather the windows where x lives, then move only them to the device.
     starts_x = starts.to(x.device)
-    batch = torch.arange(B, device=x.device).view(B, 1, *([1] * ndim))
+    batch = torch.arange(B, device=x.device).view(B, 1, 1, *([1] * ndim))
     index = []
     for d in range(ndim):
         view = [1] * ndim
         view[d] = receptive_field[d]
-        offsets = torch.arange(receptive_field[d], device=x.device).view(1, 1, *view)
-        pos = starts_x[..., d].view(B, C_out, *([1] * ndim)) + offsets
+        offsets = torch.arange(receptive_field[d], device=x.device).view(1, 1, 1, *view)
+        pos = starts_x[..., d].view(B, C_out, K, *([1] * ndim)) + offsets
         index.append(pos.clamp(max=spatial[d] - 1))  # past the end only when padding
     # fmt: off
-    windows = x.movedim(1, -1)[(batch, *index)]  # (B, C_out, *R, C_in)
-    windows = windows.movedim(-1, 2).reshape(U, -1, *receptive_field).to(device)  # (U, C_in, *R)
+    windows = x.movedim(1, -1)[(batch, *index)]  # (B, C_out, K, *R, C_in)
+    windows = windows.movedim(-1, 3).reshape(U, -1, *receptive_field).to(device)  # (U, C_in, *R)
     # fmt: on
     if fill is not None:
-        limits = fill[0].unsqueeze(1).expand(B, C_out, ndim).reshape(U, ndim)
+        limits = fill[0].view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
         beyond = _beyond(starts.reshape(U, ndim), limits, receptive_field)
         windows = windows.masked_fill(beyond.unsqueeze(1), fill[1])
 
@@ -417,4 +472,5 @@ def _recompute(
             f"body mapped winner windows of shape {tuple(windows.shape)} to {tuple(y.shape)}, "
             f"but {geometry} predicts ({U}, {C_out}, *{[1] * ndim}). Check the geometry."
         )
-    return torch.diagonal(y.view(B, C_out, C_out), dim1=1, dim2=2)  # (B, C_out)
+    # Window (b, c, j) contributes channel c.
+    return torch.diagonal(y.view(B, C_out, K, C_out), dim1=1, dim2=3).mT  # (B, C_out, K)

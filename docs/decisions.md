@@ -164,3 +164,12 @@ review.
   under no_grad, on the first two samples cropped to 6 outputs per dim, with tolerance 1e-3 of
   the largest output. *Why:* reject rather than guess (no geometry from probes); no surprise
   extra body calls for proven bodies; one cached check otherwise.
+- **D46** (Proposed): Top-k API (M3). `k=None` (default) is global max with output `(B, C_out)`
+  and indices `(B, C_out, ndim)`; an int `k` (including 1) adds a `k` axis: `(B, C_out, k)` and
+  `(B, C_out, k, ndim)`, sorted descending. The search pass uses `max` when `k == 1` and a stable
+  sort of each tile otherwise, then merges with the running top-k by position, then stably by
+  value. A sample with fewer than `k` output positions raises before the search. *Why:* the output
+  rank follows the argument's type, not its value (like `torch.max(x)` vs `torch.topk(x, 1)`), and
+  it matches the reference, which already used `k=None`. The design draft had `k=1` as the
+  default, which would make `k=1` and `k=2` differ in rank. Sorting a whole tile costs more than
+  `torch.topk` but gets ties right; revisit in M8.

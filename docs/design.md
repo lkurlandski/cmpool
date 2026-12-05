@@ -69,10 +69,11 @@ A sample with no valid output position (shorter than `R`) raises an error, unles
 
 ## 4. Pooling variants
 
-- **Global max (`k=1`)**, output `(B, C_out)`: The paper's case. M1.
-- **Top-k max**, output `(B, C_out, k)`, sorted descending: Merge running top-k with tile top-k.
-  `torch.topk` does not guarantee earliest-wins on ties, so the merge breaks ties by position
-  explicitly.
+- **Global max (`k=None`)**, output `(B, C_out)`: The paper's case. M1.
+- **Top-k max** (`k=int`), output `(B, C_out, k)` even for `k=1`, sorted descending: Merge running
+  top-k with tile top-k. `torch.topk` does not guarantee earliest-wins on ties, so each tile is
+  sorted stably (local raster order agrees with global raster order within a tile) and the merge
+  breaks ties by position explicitly (D46).
 - **Adaptive max grid**, output `(B, C_out, *G)`: Bins follow PyTorch's adaptive pooling:
   `start=floor(i*n/G)`, `end=ceil((i+1)*n/G)` over output positions `n`. Bins depend on each
   sample's length, and tiles can straddle bins.
@@ -113,7 +114,7 @@ values = cmpool.functional.max_pool(
     *,
     geometry=None,               # cmpool.Geometry; inferred by static analysis if None
     strict=True,                 # False: allow ops static analysis can't follow; probes check
-    k=1,                         # top-k
+    k=None,                      # None: global max; int: top-k (adds a k axis)
     output_size=None,            # adaptive grid; None -> global
     lengths=None,                # (B,) or (B, ndim)
     pad_value=None,              # pad too-short samples to R; None -> error
@@ -126,7 +127,7 @@ values = cmpool.functional.max_pool(
 cmpool.functional.reduce(body, x, *, op="mean", ...)   # dense reductions
 
 # Modules
-pool = cmpool.MaxPool(body, k=1, output_size=None, tile_size=..., strict=True, geometry=None,
+pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, geometry=None,
                       compile_options=None)
 values, idx = pool(x, lengths=lengths, return_indices=True)
 pool.geometry          # cmpool.Geometry

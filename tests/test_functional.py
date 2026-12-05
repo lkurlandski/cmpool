@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 
 import numpy as np
 import pytest
@@ -49,6 +50,14 @@ def _grads(body: nn.Module, x: Tensor, values: Tensor) -> list[Tensor]:
     return list(torch.autograd.grad((values * weights).sum(), params))
 
 
+def _draw_k(data, geometry: Geometry, lengths: list) -> int | None:
+    """
+    None (global max) or a k that every sample has enough output positions for.
+    """
+    fewest = min(math.prod(geometry.num_outputs(n)) for n in lengths)
+    return data.draw(st.none() | st.integers(1, min(fewest, 6)), label="k")
+
+
 def _assert_matches_reference(body: nn.Module, x: Tensor, geometry: Geometry, **kwargs) -> None:
     tile_size = kwargs.pop("tile_size", None)
     x = x.detach().requires_grad_()
@@ -81,7 +90,10 @@ def test_matches_reference_1d(layers, batch, extra, tile_size, seed, data) -> No
     body = _body(layers, 2, seed)
     torch.manual_seed(seed)
     x = torch.randn(batch, 2, n, dtype=torch.float64)
-    _assert_matches_reference(body, x, geometry, lengths=torch.tensor(lengths), tile_size=tile_size)
+    k = _draw_k(data, geometry, lengths)
+    _assert_matches_reference(
+        body, x, geometry, k=k, lengths=torch.tensor(lengths), tile_size=tile_size
+    )
 
 
 @given(
@@ -101,7 +113,10 @@ def test_matches_reference_2d(layers, extra, tile_size, seed, data) -> None:
     body = _body(layers, 2, seed, ndim=2)
     torch.manual_seed(seed)
     x = torch.randn(2, 2, *size, dtype=torch.float64)
-    _assert_matches_reference(body, x, geometry, lengths=torch.tensor(lengths), tile_size=tile_size)
+    k = _draw_k(data, geometry, lengths)
+    _assert_matches_reference(
+        body, x, geometry, k=k, lengths=torch.tensor(lengths), tile_size=tile_size
+    )
 
 
 @pytest.mark.parametrize("tile_size", [1, 7, 9, 10, 23, 64, 1000, None])
@@ -113,6 +128,42 @@ def test_tile_size_does_not_change_results(tile_size) -> None:
     tv, ti = max_pool(body, x, geometry=_geometry(layers), tile_size=tile_size, return_indices=True)
     assert torch.equal(ti, i)
     assert torch.equal(tv, v)
+
+
+@pytest.mark.parametrize("tile_size", [1, 7, 23, 1000])
+def test_top_k_tile_size_does_not_change_results(tile_size) -> None:
+    layers = [(5, 2, 1), (3, 1, 2)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(2, 2, 101, dtype=torch.float64)
+    v, i = max_pool(body, x, k=5, return_indices=True)
+    tv, ti = max_pool(body, x, k=5, tile_size=tile_size, return_indices=True)
+    assert torch.equal(ti, i)
+    assert torch.equal(tv, v)
+
+
+def test_top_k_shapes() -> None:
+    layers = [(3, 1, 1)]
+    x = torch.randn(2, 2, 20).double()
+    v, i = max_pool(_body(layers, 2, 0), x, k=4, return_indices=True)
+    assert v.shape == (2, 3, 4)
+    assert i.shape == (2, 3, 4, 1)
+    v1, i1 = max_pool(_body(layers, 2, 0), x, k=1, return_indices=True)
+    assert v1.shape == (2, 3, 1)
+    assert i1.shape == (2, 3, 1, 1)
+
+
+@pytest.mark.parametrize("k", [0, -1, 2.0, True])
+def test_bad_k_raises(k) -> None:
+    layers = [(3, 1, 1)]
+    with pytest.raises(ValueError, match="k must be"):
+        max_pool(_body(layers, 2, 0), torch.randn(1, 2, 20).double(), k=k)
+
+
+def test_too_few_positions_for_k_raises() -> None:
+    layers = [(5, 2, 1)]  # 30 -> 13 outputs, 10 -> 3 outputs
+    x = torch.randn(2, 2, 30, dtype=torch.float64)
+    with pytest.raises(ValueError, match=r"Sample 1 .* 3 output positions, but k=4"):
+        max_pool(_body(layers, 2, 0), x, k=4, lengths=torch.tensor([30, 10]))
 
 
 def test_returns_values_only_by_default() -> None:
@@ -153,6 +204,22 @@ def test_ties_follow_raster_order_in_2d() -> None:
         _identity_body(2), x, geometry=Geometry((1, 1)), tile_size=4, return_indices=True
     )
     assert i.tolist() == [[[0, 5]]]
+
+
+def test_top_k_ties_keep_raster_order_across_tiles_in_2d() -> None:
+    # Five equal maxima. With 4x4 tiles, (0, 5) and (0, 7) sit in tile (0, 1),
+    # visited after (1, 0) and (3, 3) in tile (0, 0), yet come first in raster order.
+    x = torch.zeros(1, 1, 8, 8, dtype=torch.float64)
+    for p in [(1, 0), (3, 3), (0, 5), (0, 7), (6, 6)]:
+        x[(0, 0, *p)] = 1.0
+    x[0, 0, 7, 7] = 2.0
+    for tile_size in [1, 3, 4, 8]:
+        v, i = max_pool(
+            _identity_body(2), x, geometry=Geometry((1, 1)), k=5, tile_size=tile_size,
+            return_indices=True,
+        )  # fmt: skip
+        assert v.tolist() == [[[2.0, 1.0, 1.0, 1.0, 1.0]]]
+        assert i.tolist() == [[[[7, 7], [0, 5], [0, 7], [1, 0], [3, 3]]]]
 
 
 ################################################################################

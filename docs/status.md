@@ -4,7 +4,17 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Current milestone: M3 (top-k + N-d)
 
-M3 not started. First step: read the M3 parts of `docs/design.md` and plan the chunks.
+Plan: (1) top-k in `max_pool`, `MaxPool`, `verify`; (2) N-d: 3D coverage (tiling with halos
+already works in N-d since M1; add 3D equivalence tests and check analysis on 3D layers); (3) 2D
+demo in `demos/image2d/` (synthetic gigapixel-style task).
+
+M3 so far:
+
+- Chunk 1 (top-k) done. `k=None | int` on `max_pool` and `MaxPool` (D46, Proposed: `k=None` is
+  global max without a k axis; an int adds one). Running top-k merge with explicit tie-breaking,
+  recompute over `B*C_out*k` windows, early error for samples with fewer than `k` positions,
+  `verify` compares top-k. Tests: hypothesis equivalence now draws `k` (1D and 2D), tile
+  invariance, 2D cross-tile ties, shapes, bad `k`, module and verify.
 
 ## M2 (validation): done and approved by the maintainer
 
@@ -111,7 +121,8 @@ Next: M3 (top-k + N-d).
 
 ## Open questions for the maintainer
 
-- None.
+- D46: `k=None` default instead of the draft's `k=1` (so the output rank depends on whether `k`
+  is given, not on its value). Review at the end of M3.
 
 ## Known issues
 

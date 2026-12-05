@@ -171,7 +171,7 @@ class VerifyReport:
     Attributes:
         ok: Values and gradients are within tolerance and all winners agree.
         max_value_err: Largest absolute difference of the pooled values.
-        index_mismatches: Number of (b, c) whose winner position differs.
+        index_mismatches: Number of winners (b, c[, j]) whose position differs.
         max_grad_err: Largest absolute difference over all compared gradients.
     """
 
@@ -212,7 +212,7 @@ def verify(
     """
     values, indices = pool(x, lengths=lengths, return_indices=True)
     ref_values, ref_indices = reference_max_pool(
-        pool.body, x, lengths=lengths, pad_value=pool.pad_value, geometry=pool.geometry
+        pool.body, x, k=pool.k, lengths=lengths, pad_value=pool.pad_value, geometry=pool.geometry
     )
 
     inputs: list[Tensor] = [p for p in pool.body.parameters() if p.requires_grad]

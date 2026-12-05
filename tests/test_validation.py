@@ -48,6 +48,14 @@ def test_verify_accepts_valid_pool() -> None:
     assert report.max_value_err < 1e-12 and report.max_grad_err < 1e-12
 
 
+def test_verify_accepts_top_k_pool() -> None:
+    pool = MaxPool(_body(), k=4, tile_size=20)
+    x = torch.randn(3, 2, 120, dtype=torch.float64, requires_grad=True)
+    report = verify(pool, x, lengths=torch.tensor([120, 50, 17]))
+    assert report.ok
+    assert report.max_value_err < 1e-12 and report.max_grad_err < 1e-12
+
+
 def test_verify_reports_non_local_body() -> None:
     pool = MaxPool(_GlobalMean(), geometry=_GEOMETRY, tile_size=20)
     report = verify(pool, torch.randn(2, 2, 120, dtype=torch.float64))

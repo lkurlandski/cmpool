@@ -20,10 +20,29 @@ M0 delivered:
   body compiled internally, `compile_options` (D42); autocast is a core requirement (D41); keep
   ruff format (D40).
 
+M1 done so far:
+
+- `cmpool.functional.max_pool` and `cmpool.MaxPool` (global max, k=1): explicit geometry, lengths,
+  `pad_value`, `tile_size`, `device`, `return_indices`, off-device input (CPU, pinned, memmap),
+  fixed-shape recompute (`B*C_out` windows), train/eval check (module walk for BatchNorm/Dropout
+  until static analysis in M2), shape checks that reject a wrong geometry. N-d throughout; ties
+  compare positions explicitly (tiles are not visited in global raster order in N-d).
+- Tests: hypothesis equivalence vs the reference in 1D and 2D (values, indices, grads for params
+  and `x`), tiling invariance, ties (incl. 2D raster order across tiles), padding, memmap, host
+  input with GPU body.
+
+Small API calls made (review at milestone end):
+
+- `k`, `output_size`, `strict` are left out of the signatures until their milestones (M3/M7/M2),
+  so nothing accepts an option it cannot honor. `geometry` is required until M2.
+- `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
+- Inputs smaller than one tile get a smaller tile instead of padding up to the default tile.
+
 Next (M1, see `docs/scope-and-roadmap.md`; compile/autocast design in design.md section 10, D42):
-1. Functional `max_pool` + `MaxPool` (1D, explicit geometry) with the equivalence tests.
-2. Carry-over from M0: compile tests must check that CUDA graphs are actually captured under
-   `mode="reduce-overhead"` (not verified in the experiment).
+1. `compile_options` + compile tests (correctness, bounded recompiles); carry-over from M0: check
+   that CUDA graphs are actually captured under `mode="reduce-overhead"`.
+2. Autocast tests (fp16/bf16, eager and compiled).
+3. `verify`, GPU constant-memory test, 2-process gloo DDP test, start the 1D demo.
 
 ## Open questions for the maintainer
 
@@ -31,4 +50,6 @@ Next (M1, see `docs/scope-and-roadmap.md`; compile/autocast design in design.md 
 
 ## Known issues
 
-- None.
+- A body output of exactly `-inf` at a valid position can tie with masked (invalid) positions,
+  and in N-d a masked position can come first in raster order. Unlikely in practice; fix if it
+  matters (track validity alongside the value).

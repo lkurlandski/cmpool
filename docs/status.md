@@ -2,7 +2,9 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M1 (1D global max pool), complete; review follow-up (D43) done
+## Current milestone: M2 (validation)
+
+M1 (1D global max pool) done and approved by the maintainer.
 
 M0 (scaffolding) done and approved by the maintainer.
 
@@ -64,8 +66,8 @@ Small API calls made (accepted):
   so nothing accepts an option it cannot honor. `geometry` is required until M2.
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
 
-Next: maintainer OK to close M1, then M2 (validation: static analysis,
-geometry inference, probes, strict mode).
+Next: M2 (validation: static analysis, geometry inference, probes, strict mode); see
+`docs/scope-and-roadmap.md` and `docs/body-validation.md`.
 
 ## Open questions for the maintainer
 

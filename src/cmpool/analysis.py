@@ -16,6 +16,7 @@ import builtins
 import operator
 import os
 import traceback
+import warnings
 import weakref
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -100,21 +101,36 @@ class Analysis:
     Attributes:
         geometry: Receptive field and stride of the body.
         mode_sensitive: (path, module) of every BatchNorm and Dropout the body
-            calls. They must be in eval mode whenever the body is pooled.
+            calls (all of them in the body if not `proven`). They must be in
+            eval mode whenever the body is pooled.
+        proven: Static analysis proved the body valid. If False (only with
+            `strict=False`), the geometry is the user's and probes must check it.
     """
 
     geometry: Geometry
     mode_sensitive: tuple[tuple[str, nn.Module], ...]
+    proven: bool = True
 
 
 # body -> requested ndim (None: inferred) -> analysis. Weak keys: an entry dies with its body.
-_ANALYSES: weakref.WeakKeyDictionary[nn.Module, dict[int | None, Analysis]] = (
+_ANALYSES: weakref.WeakKeyDictionary[nn.Module, dict[int | None, Analysis | _Unproven]] = (
     weakref.WeakKeyDictionary()
 )
 
 
+class _Unproven(ValueError):
+    """
+    The body uses something static analysis cannot follow (as opposed to
+    something known to be invalid). `strict=False` turns it into a warning.
+    """
+
+
 def analyze(
-    body: nn.Module, *, ndim: int | None = None, geometry: Geometry | None = None
+    body: nn.Module,
+    *,
+    ndim: int | None = None,
+    geometry: Geometry | None = None,
+    strict: bool = True,
 ) -> Analysis:
     """
     Prove that `body` is a valid body and infer its geometry.
@@ -127,6 +143,10 @@ def analyze(
         ndim: Number of spatial dims. None infers it from the body's conv and
             pooling layers (or from `geometry`).
         geometry: Expected geometry. If given, it must match the inferred one.
+        strict: If False, a body that uses operations the analysis cannot
+            follow is accepted with a warning (but bodies with known-invalid
+            operations are still rejected). `geometry` is then required, and
+            the result is not `proven`.
 
     Returns:
         An `Analysis`.
@@ -146,17 +166,40 @@ def analyze(
         try:
             graph = _Tracer().trace(root)
         except Exception as error:
-            raise ValueError(
+            cached[ndim] = _Unproven(
                 f"torch.fx could not trace the body, so it cannot be analyzed: {error}\n"
                 f"Make its forward traceable (no Python control flow on tensor values or "
                 f"shapes), or wrap the untraceable part in a module declared with "
-                f"@cmpool.local."
-            ) from error
-        inferred = _infer_ndim(root, graph) if ndim is None else ndim
-        if inferred not in cached:
-            cached[inferred] = _Interpreter(root, inferred).run(graph)
-        cached[ndim] = cached[inferred]
+                f"@cmpool.local, or pass strict=False and geometry= to rely on probes."
+            )
+        else:
+            inferred = _infer_ndim(root, graph) if ndim is None else ndim
+            if inferred not in cached:
+                try:
+                    cached[inferred] = _Interpreter(root, inferred).run(graph)
+                except _Unproven as error:
+                    cached[inferred] = error
+            cached[ndim] = cached[inferred]
     analysis = cached[ndim]
+    if isinstance(analysis, _Unproven):
+        if strict:
+            raise ValueError(str(analysis))
+        if geometry is None:
+            raise ValueError(
+                f"{analysis}\nWith strict=False, pass geometry= as well: static analysis "
+                f"could not infer it."
+            )
+        warnings.warn(
+            f"Static analysis could not prove the body valid, so cmpool relies on empirical "
+            f"probes (strict=False). {analysis}",
+            stacklevel=2,
+        )
+        modules = tuple(
+            (f"body.{name}" if name else "body", module)
+            for name, module in body.named_modules()
+            if isinstance(module, (batchnorm._BatchNorm, dropout._DropoutNd))
+        )
+        return Analysis(geometry, modules, proven=False)
     if geometry is not None and geometry != analysis.geometry:
         raise ValueError(
             f"geometry={geometry} does not match {analysis.geometry}, which static analysis "
@@ -388,7 +431,8 @@ _SIZE_REASON = (
 )
 _UNKNOWN_FIX = (
     "If it is local, position-independent and deterministic, wrap it in a module declared "
-    "with @cmpool.local(receptive_field=..., stride=...)."
+    "with @cmpool.local(receptive_field=..., stride=...), or pass strict=False and geometry= "
+    "to rely on empirical probes instead."
 )
 # fmt: off
 _REJECTED_MODULES: tuple[tuple[tuple[type, ...], str, str], ...] = (
@@ -426,6 +470,10 @@ _REJECTED_FUNCTIONS: dict[Any, tuple[str, str]] = {
     F.adaptive_avg_pool3d: (_GLOBAL_REASON, _GLOBAL_FIX),
 }
 _RESHAPE_NAMES = {"view", "reshape"}
+_RESHAPE_FIX = (
+    "Use permute/transpose, or flatten/unflatten over feature axes only, or pass "
+    "strict=False and geometry= to rely on empirical probes instead."
+)
 # fmt: on
 
 
@@ -481,9 +529,10 @@ class _Interpreter:
             where = node.meta.get("cmpool_path", "body")
             what = _target_name(node)
         message = f"{where} ({what}) {reason}. {fix}"
+        error = _Unproven if fix in (_UNKNOWN_FIX, _RESHAPE_FIX) else ValueError
         if node.op != "call_module" and "cmpool_source" in node.meta:
             message += f"\n  at {node.meta['cmpool_source']}"
-        raise ValueError(message)
+        raise error(message)
 
     # -- dispatch ---------------------------------------------------------------
 
@@ -521,7 +570,7 @@ class _Interpreter:
             self._fail(
                 node,
                 "reshapes, which cmpool cannot follow through spatial axes",
-                "Use permute/transpose, or flatten/unflatten over feature axes only.",
+                _RESHAPE_FIX,
             )
 
         if target in _POINTWISE_FUNCTIONS or (

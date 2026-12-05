@@ -4,8 +4,8 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Current milestone: M2 (validation)
 
-M2 in progress. Plan: (1) static analysis [done], (2) probes, `strict=False`, `pool.check()`,
-(3) docs and error-message polish.
+M2 in progress. Plan: (1) static analysis [done], (2) probes, `strict=False`, `pool.check()`
+[done], (3) docs and error-message polish.
 
 M2 so far:
 
@@ -22,6 +22,15 @@ M2 so far:
 - `geometry` is now optional in `max_pool` and `MaxPool`; if given it must match the inference.
   `MaxPool` analyzes at construction. The per-forward train/eval check uses the recorded modules.
 - The demo uses inferred geometry.
+- Probes (`cmpool.validation.probe`, D45): shape, determinism, batch independence, receptive
+  field (single-position perturbation), tiling (sub-window vs full crop). `strict=False` on
+  `max_pool` and `MaxPool` allows ops static analysis can't follow (with a warning, explicit
+  geometry required) and probes the body on first use; `MaxPool.check(x)` runs them on demand.
+  Tests: each probe catches a falsely declared body; strict=False end to end.
+
+Calls for review at the end of M2 (D44, D45 are Proposed): `strict` also on the functional;
+`check(x)` takes an input (spec had `check()`); proven bodies are not probed automatically;
+unproven bodies need explicit geometry.
 - Tests: hypothesis property test (random 1D/2D conv/pool/crop stacks: inferred geometry equals
   the composition and predicts real output sizes), accept/reject tables, caching, `@local`.
 
@@ -87,7 +96,7 @@ Small API calls made (accepted):
   so nothing accepts an option it cannot honor. `geometry` is required until M2.
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
 
-Next: M2 chunk 2 (probes, `strict=False`, `pool.check()`); see `docs/body-validation.md`.
+Next: M2 chunk 3 (docs and error-message polish, then M2 review).
 
 ## Open questions for the maintainer
 

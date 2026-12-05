@@ -1,7 +1,8 @@
-"""Tests for body validation (verify)."""
+"""Tests for body validation (probes, strict=False, verify)."""
 
 from __future__ import annotations
 
+import pytest
 import torch
 from torch import Tensor
 from torch import nn
@@ -10,6 +11,9 @@ import cmpool
 from cmpool import Geometry
 from cmpool import MaxPool
 from cmpool import verify
+from cmpool._reference import reference_max_pool
+from cmpool.functional import max_pool
+from cmpool.validation import probe
 
 _GEOMETRY = Geometry(9, 2)
 
@@ -55,3 +59,132 @@ def test_verify_leaves_grads_untouched() -> None:
     body = _body()
     verify(MaxPool(body, geometry=_GEOMETRY), torch.randn(2, 2, 50, dtype=torch.float64))
     assert all(p.grad is None for p in body.parameters())
+
+
+################################################################################
+# Probes
+################################################################################
+
+
+def _declared(forward, geometry: Geometry = _GEOMETRY) -> nn.Module:
+    """
+    A body that wraps `_body()` with `forward(self, x)` and is (perhaps
+    falsely) declared local with `geometry`.
+    """
+    cls = type("Declared", (nn.Module,), {"forward": forward})
+    cls = cmpool.local(receptive_field=geometry.receptive_field, stride=geometry.stride)(cls)
+    module = cls()
+    module.body = _body()
+    return module
+
+
+_CPU = torch.device("cpu")
+
+
+def test_probes_pass_on_valid_body_and_are_cached() -> None:
+    body = _body()
+    x = torch.randn(2, 2, 200, dtype=torch.float64)
+    assert probe(body, _GEOMETRY, x, device=_CPU)
+    calls = []
+    body.register_forward_hook(lambda *_: calls.append(1))
+    assert probe(body, _GEOMETRY, x, device=_CPU)
+    assert not calls
+
+
+def test_probes_skip_input_smaller_than_receptive_field() -> None:
+    assert not probe(_body(), _GEOMETRY, torch.randn(1, 2, 8, dtype=torch.float64), device=_CPU)
+
+
+@pytest.mark.parametrize(
+    ("forward", "geometry", "match"),
+    [
+        (lambda s, x: s.body(x), Geometry(9, 1), r"\(shape\)"),
+        (lambda s, x: s.body(x) + 0.1 * torch.randn_like(s.body(x)), _GEOMETRY, "determinism"),
+        (lambda s, x: s.body(x) - s.body(x).mean(dim=0), _GEOMETRY, "batch independence"),
+        (lambda s, x: s.body(x).cumsum(dim=2), _GEOMETRY, "receptive field|tiling"),
+        (lambda s, x: s.body(x) * torch.arange(s.body(x).shape[-1]), _GEOMETRY, "tiling"),
+        (
+            lambda s, x: s.body(x) + s.body(x).mean(dim=2, keepdim=True),
+            _GEOMETRY,
+            "receptive field",
+        ),
+    ],
+    ids=["shape", "determinism", "batch", "receptive_field", "positional", "global_mean"],
+)
+def test_probe_catches_invalid_body(forward, geometry, match) -> None:
+    body = _declared(forward, geometry)
+    with pytest.raises(ValueError, match=f"Probe failed .*({match})"):
+        probe(body, geometry, torch.randn(2, 2, 200, dtype=torch.float64), device=_CPU)
+
+
+def test_probe_perturbs_token_inputs_with_valid_tokens() -> None:
+    class Tokens(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.embed = nn.Embedding(10, 4)
+            self.conv = nn.Conv1d(4, 3, 3)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.conv(self.embed(x.squeeze(1)).mT)
+
+    x = torch.randint(10, (1, 1, 100))
+    assert probe(Tokens(), Geometry(3), x, device=_CPU)
+
+
+def test_max_pool_module_check_runs_probes() -> None:
+    pool = MaxPool(_body())
+    pool.check(torch.randn(1, 2, 100, dtype=torch.float64))
+    with pytest.raises(ValueError, match="too small to probe"):
+        pool.check(torch.randn(1, 2, 5, dtype=torch.float64))
+    bad = MaxPool(_GlobalMean())
+    with pytest.raises(ValueError, match="Probe failed"):
+        bad.check(torch.randn(2, 2, 100, dtype=torch.float64))
+
+
+################################################################################
+# strict=False
+################################################################################
+
+
+class _Flip(nn.Module):
+    """
+    Valid body with an op static analysis does not know (flip along `dim`).
+    """
+
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.body = _body()
+        self.dim = dim
+
+    def forward(self, x: Tensor) -> Tensor:
+        return torch.flip(self.body(x), dims=[self.dim])
+
+
+def test_unknown_op_is_rejected_in_strict_mode_with_a_hint() -> None:
+    with pytest.raises(ValueError, match=r"not on the static-analysis allowlist.*strict=False"):
+        MaxPool(_Flip(1))
+
+
+def test_non_strict_requires_geometry_for_unproven_body() -> None:
+    with pytest.raises(ValueError, match="pass geometry= as well"):
+        MaxPool(_Flip(1), strict=False)
+
+
+def test_non_strict_runs_probes_and_matches_reference() -> None:
+    body = _Flip(1)
+    x = torch.randn(2, 2, 150, dtype=torch.float64)
+    with pytest.warns(UserWarning, match="relies on empirical probes"):
+        values = max_pool(body, x, geometry=_GEOMETRY, strict=False, tile_size=30)
+    reference, _ = reference_max_pool(body, x, geometry=_GEOMETRY)
+    torch.testing.assert_close(values, reference)
+
+
+def test_non_strict_probes_reject_invalid_unknown_op() -> None:
+    with pytest.raises(ValueError, match="Probe failed"), pytest.warns(UserWarning):
+        max_pool(_Flip(2), torch.randn(2, 2, 150).double(), geometry=_GEOMETRY, strict=False)
+
+
+def test_non_strict_still_rejects_known_invalid_ops() -> None:
+    body = nn.Sequential(nn.Conv1d(2, 2, 3), nn.GroupNorm(1, 2))
+    with pytest.raises(ValueError, match="GroupNorm"):
+        MaxPool(body, geometry=Geometry(3), strict=False)

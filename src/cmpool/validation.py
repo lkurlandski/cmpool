@@ -1,21 +1,166 @@
 """
-Body validation (body-validation.md). For now: the end-to-end `verify` check.
+Body validation (body-validation.md) beyond static analysis: empirical probes
+and the end-to-end `verify` check.
 """
 
 from __future__ import annotations
 
+import itertools
+import weakref
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor
+from torch import nn
 
+from cmpool._geometry import Geometry
 from cmpool._reference import reference_max_pool
-from cmpool.modules import MaxPool
+
+if TYPE_CHECKING:
+    from cmpool.modules import MaxPool
 
 __all__ = [
     "VerifyReport",
+    "probe",
     "verify",
 ]
+
+
+################################################################################
+# Probes
+################################################################################
+
+# Output positions per spatial dim in the crop the probes run on.
+_PROBE_OUTPUTS = 6
+_PROBE_TRIALS = 3
+# Differences up to this fraction of the largest output count as equal (TF32, reordering).
+_PROBE_RTOL = 1e-3
+
+# body -> (geometry, input dtype, device) combinations that passed the probes.
+_PROBED: weakref.WeakKeyDictionary[nn.Module, set[tuple]] = weakref.WeakKeyDictionary()
+
+
+def probe(body: nn.Module, geometry: Geometry, x: Tensor, *, device: torch.device) -> bool:
+    """
+    Run the empirical probes (body-validation.md section 3) on crops of `x`.
+
+    Checks, on the first two samples cropped to a few output positions per
+    dim: output shapes match `geometry`; repeated calls agree (determinism);
+    a sample's outputs don't depend on the other samples (batch
+    independence); changing one input position changes only the outputs
+    whose window contains it (receptive field); and running a sub-window
+    gives the same outputs as the full crop (tiling, shift equivariance).
+    Perturbations copy values from other positions, so token inputs stay
+    valid. Probes are evidence, not proof: data-dependent behavior can pass
+    them. Passing results are cached per (body, geometry, dtype, device).
+
+    Args:
+        body: The body, in the mode it will be pooled in.
+        geometry: The geometry to check.
+        x: (B, C_in, *N) real input on any device.
+        device: Device to run the body on.
+
+    Returns:
+        True if the probes ran (or passed before), False if `x` is smaller
+        than the receptive field in some dim, so nothing was checked.
+
+    Raises:
+        ValueError: If a probe fails, naming the probe and what it saw.
+    """
+    receptive_field = geometry.receptive_field
+    spatial = tuple(x.shape[2:])
+    if len(spatial) != geometry.ndim or any(
+        n < r for n, r in zip(spatial, receptive_field, strict=True)
+    ):
+        return False
+    key = (geometry, x.dtype, device)
+    passed = _PROBED.setdefault(body, set())
+    if key in passed:
+        return True
+    want = geometry.input_extent((_PROBE_OUTPUTS,) * geometry.ndim)
+    size = tuple(min(w, n) for w, n in zip(want, spatial, strict=True))
+    crop = x[(slice(0, 2), slice(None), *(slice(0, n) for n in size))].to(device)
+    if crop.shape[0] == 1:
+        crop = torch.cat([crop, _shifted(crop)])
+    generator = torch.Generator().manual_seed(0)
+    with torch.no_grad(), torch.autocast(device.type, enabled=False):
+        _run_probes(body, geometry, crop, generator)
+    passed.add(key)
+    return True
+
+
+def _run_probes(body: nn.Module, geometry: Geometry, x: Tensor, generator: torch.Generator) -> None:
+    size = tuple(x.shape[2:])
+    num_outputs = geometry.num_outputs(size)
+    y = body(x)
+    if tuple(y.shape[2:]) != num_outputs or y.shape[0] != x.shape[0]:
+        raise ValueError(
+            f"Probe failed (shape): body mapped {tuple(x.shape)} to {tuple(y.shape)}, but "
+            f"{geometry} predicts (B, C_out, *{list(num_outputs)}). Fix the geometry; the body "
+            f"must be unpadded and keep the batch dim."
+        )
+    tolerance = _PROBE_RTOL * float(y.abs().max()) + 1e-12
+
+    def differ(a: Tensor, b: Tensor) -> Tensor:
+        return (a.double() - b.double()).abs() > tolerance
+
+    if differ(body(x), y).any():
+        raise ValueError(
+            "Probe failed (determinism): two calls on the same input disagree. Remove "
+            "randomness from the body (Dropout must be in eval mode)."
+        )
+    alone = body(x[:1])
+    with_other = body(torch.cat([x[:1], _shifted(x[1:])]))
+    if differ(alone, y[:1]).any() or differ(with_other[:1], y[:1]).any():
+        raise ValueError(
+            "Probe failed (batch independence): a sample's outputs change with the other "
+            "samples in the batch. Use eval-mode BatchNorm or a per-sample norm."
+        )
+
+    for _ in range(_PROBE_TRIALS):
+        # Receptive field: change one input position (copy values from another).
+        position = [int(torch.randint(n, (), generator=generator)) for n in size]
+        source = [int(torch.randint(n, (), generator=generator)) for n in size]
+        perturbed = x.clone()
+        perturbed[(..., *position)] = x[(..., *source)]
+        changed = differ(body(perturbed), y).flatten(0, 1).any(dim=0)  # (*num_outputs)
+        for p in itertools.product(*(range(n) for n in num_outputs)):
+            window = geometry.input_window(p)
+            inside = all(w.start <= j < w.stop for w, j in zip(window, position, strict=True))
+            if bool(changed[p]) and not inside:
+                raise ValueError(
+                    f"Probe failed (receptive field): output position {list(p)} changed when "
+                    f"input position {position} changed, which lies outside its window "
+                    f"{[(w.start, w.stop) for w in window]} under {geometry}. The body is not "
+                    f"local, or the receptive field or stride is wrong."
+                )
+
+        # Tiling: a sub-window of the input gives the matching slice of the output.
+        start = [int(torch.randint(n, (), generator=generator)) for n in num_outputs]
+        stop = [int(torch.randint(a + 1, n + 1, (), generator=generator))
+                for a, n in zip(start, num_outputs, strict=True)]  # fmt: skip
+        ranges = geometry.input_range(start, stop)
+        tile = body(x[(..., *(slice(a, b) for a, b in ranges))])
+        expected = y[(..., *(slice(a, b) for a, b in zip(start, stop, strict=True)))]
+        if tile.shape != expected.shape or differ(tile, expected).any():
+            raise ValueError(
+                f"Probe failed (tiling): running the body on input {ranges} does not give "
+                f"outputs {list(zip(start, stop, strict=True))} of the full input. The body "
+                f"pads, depends on position or on the input size, or the geometry is wrong."
+            )
+
+
+def _shifted(x: Tensor) -> Tensor:
+    """
+    A different but valid input: `x` rolled by one position in every spatial dim.
+    """
+    return x.roll(shifts=(1,) * (x.dim() - 2), dims=tuple(range(2, x.dim())))
+
+
+################################################################################
+# Verify
+################################################################################
 
 
 @dataclass(frozen=True)

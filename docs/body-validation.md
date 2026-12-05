@@ -113,14 +113,17 @@ moderate-size input. It's meant for user test suites and returns a report rather
 
 ## 5. When checks run
 
-- **Construction**: static analysis, which is cheap, runs once.
+- **Construction** (`MaxPool`) or first call (`max_pool`): static analysis runs once per body
+  and is cached.
   - `strict=True` (default): anything not proven valid -> `ValueError`.
-  - `strict=False`: unknown ops are allowed if the probes pass, with a warning.
+  - `strict=False`: unknown ops (not on the allowlist, untraceable, reshapes) are allowed with a
+    warning; known-invalid ops are still rejected. `geometry=` is then required (D45).
   - It also records the **mode-sensitive** submodules (BatchNorm, Dropout).
 - **Every forward** (D23): check only the train/eval flags of the recorded mode-sensitive
   submodules. Train-mode BatchNorm or Dropout -> `ValueError`, naming the module. This catches
   `.train()` called after construction while allowing frozen (eval-mode) BatchNorm during training.
   Under `torch.compile` the flags become graph guards, so the check costs nothing.
-- **First forward, or explicit `pool.check()`**: probes run, and the result is cached per (body
-  identity, geometry, dtype, device).
+- **First forward of a body not proven valid** (only with `strict=False`), **or explicit
+  `pool.check(x)`**: probes run on crops of the input; passing results are cached per (body,
+  geometry, input dtype, device). A proven body is not probed automatically (D45).
 - **`verify`**: only when called.

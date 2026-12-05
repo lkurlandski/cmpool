@@ -13,6 +13,7 @@ from torch import nn
 from cmpool import functional
 from cmpool._geometry import Geometry
 from cmpool.analysis import analyze
+from cmpool.validation import probe
 
 __all__ = [
     "MaxPool",
@@ -28,6 +29,9 @@ class MaxPool(nn.Module):
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis, which runs here and raises if the body cannot be
             proven valid. If given, they must match the inferred ones.
+        strict: If False, allow operations static analysis cannot follow and
+            check the body with empirical probes instead (see
+            `cmpool.functional.max_pool`); `geometry` is then required.
         pad_value: Pad samples shorter than the receptive field with this
             value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
@@ -43,13 +47,15 @@ class MaxPool(nn.Module):
         body: nn.Module,
         *,
         geometry: Geometry | None = None,
+        strict: bool = True,
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
     ) -> None:
         super().__init__()
         self.body = body
-        self.geometry = analyze(body, geometry=geometry).geometry
+        self.geometry = analyze(body, geometry=geometry, strict=strict).geometry
+        self.strict = strict
         self.pad_value = pad_value
         self.tile_size = tile_size
         self.compile_options = compile_options
@@ -74,12 +80,36 @@ class MaxPool(nn.Module):
             self.body,
             x,
             geometry=self.geometry,
+            strict=self.strict,
             lengths=lengths,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
             compile_options=self.compile_options,
             return_indices=return_indices,
         )
+
+    def check(self, x: Tensor) -> None:
+        """
+        Run the empirical probes (body-validation.md section 3) on `x` now.
+
+        Useful in tests, or to check a body declared with `@cmpool.local`.
+        With `strict=False` the probes also run by themselves on the first
+        forward.
+
+        Args:
+            x: (B, C_in, *N) real input, at least the receptive field in every
+                spatial dim.
+
+        Raises:
+            ValueError: If a probe fails, or if `x` is too small to probe.
+        """
+        param = next(self.body.parameters(), None)
+        device = x.device if param is None else param.device
+        if not probe(self.body, self.geometry, x, device=device):
+            raise ValueError(
+                f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least "
+                f"{list(self.geometry.receptive_field)} positions per spatial dim."
+            )
 
     def extra_repr(self) -> str:
         return f"geometry={self.geometry}, pad_value={self.pad_value}, tile_size={self.tile_size}"

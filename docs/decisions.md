@@ -154,3 +154,13 @@ review.
   the bodies we target and the fallbacks add code paths that are hard to make sound. Known gap:
   tensor factories called without input-derived args (e.g. `torch.randn(3, 1)`) run once at
   trace time and look like constants; the determinism probe covers them.
+- **D45** (Proposed): `strict=False` and probes. (1) `strict` is on both `MaxPool` and
+  `max_pool`. (2) `strict=False` downgrades only "cannot follow" failures (unknown op, untraceable
+  body, reshape) to a warning; known-invalid ops are still rejected. (3) An unproven body needs an
+  explicit `geometry`; the probes check it but never infer it. (4) Probes run automatically only
+  for unproven bodies, on the first input at least as large as the receptive field; a body proven
+  by static analysis is not probed unless the user calls `pool.check(x)`. (5) `check` takes the
+  input explicitly (probes need real data, e.g. valid tokens). (6) Probes run outside autocast,
+  under no_grad, on the first two samples cropped to 6 outputs per dim, with tolerance 1e-3 of
+  the largest output. *Why:* reject rather than guess (no geometry from probes); no surprise
+  extra body calls for proven bodies; one cached check otherwise.

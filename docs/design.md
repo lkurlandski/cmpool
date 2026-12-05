@@ -112,6 +112,7 @@ values = cmpool.functional.max_pool(
     x,                           # (B, C_in, *N), any device
     *,
     geometry=None,               # cmpool.Geometry; inferred by static analysis if None
+    strict=True,                 # False: allow ops static analysis can't follow; probes check
     k=1,                         # top-k
     output_size=None,            # adaptive grid; None -> global
     lengths=None,                # (B,) or (B, ndim)
@@ -129,7 +130,10 @@ pool = cmpool.MaxPool(body, k=1, output_size=None, tile_size=..., strict=True, g
                       compile_options=None)
 values, idx = pool(x, lengths=lengths, return_indices=True)
 pool.geometry          # cmpool.Geometry
-pool.check()           # run empirical probes now (body-validation.md)
+pool.check(x)          # run empirical probes on input x now (body-validation.md)
+
+@cmpool.local(receptive_field=(7,), stride=(2,))   # declare an opaque block
+class Block(nn.Module): ...
 
 red = cmpool.Reduce(body, op="logsumexp" | "mean" | "sum" | cmpool.AttentionPool(C_out), ...)
 

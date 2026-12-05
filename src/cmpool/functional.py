@@ -28,6 +28,7 @@ from cmpool._geometry import Geometry
 from cmpool._geometry import TilePlan
 from cmpool._reference import normalize_lengths
 from cmpool.analysis import analyze
+from cmpool.validation import probe
 
 __all__ = [
     "max_pool",
@@ -48,6 +49,7 @@ def max_pool(
     x: Tensor,
     *,
     geometry: Geometry | None = None,
+    strict: bool = True,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -63,6 +65,7 @@ def max_pool(
     x: Tensor,
     *,
     geometry: Geometry | None = None,
+    strict: bool = True,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -77,6 +80,7 @@ def max_pool(
     x: Tensor,
     *,
     geometry: Geometry | None = None,
+    strict: bool = True,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -101,6 +105,12 @@ def max_pool(
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis (body-validation.md); if given, they must match the
             inferred ones. The analysis runs once per body and is cached.
+        strict: If True, the body must be proven valid by static analysis. If
+            False, operations the analysis cannot follow are allowed with a
+            warning (known-invalid ones are still rejected); `geometry` is then
+            required, and empirical probes check the body on the first input
+            at least as large as the receptive field (cached per body, geometry,
+            dtype and device).
         lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
             the full extent. Output positions whose window crosses a sample's
             extent are ignored.
@@ -133,15 +143,16 @@ def max_pool(
 
     Raises:
         ValueError: On bad arguments, a body that static analysis cannot prove
-            valid (the message names the layer and a fix), a too-short sample
+            valid (the message names the layer and a fix) or, with
+            `strict=False`, that fails a probe, a too-short sample
             without `pad_value`, train-mode BatchNorm or Dropout in `body`, or
             body output shapes that contradict the geometry.
     """
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
     return _max_pool(
-        body, x, geometry, lengths, pad_value, tile_size, device, compile_options, compiling,
-        return_indices,
+        body, x, geometry, strict, lengths, pad_value, tile_size, device, compile_options,
+        compiling, return_indices,
     )  # fmt: skip
 
 
@@ -150,6 +161,7 @@ def _max_pool(
     body: nn.Module,
     x: Tensor,
     geometry: Geometry | None,
+    strict: bool,
     lengths: Tensor | None,
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
@@ -164,7 +176,7 @@ def _max_pool(
             f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
             f"{tuple(x.shape)}."
         )
-    analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry)
+    analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry, strict=strict)
     geometry = analysis.geometry
     for path, module in analysis.mode_sensitive:
         if module.training:
@@ -177,6 +189,8 @@ def _max_pool(
         param = next(body.parameters(), None)
         device = x.device if param is None else param.device
     device = torch.device(device)
+    if not analysis.proven:
+        probe(body, geometry, x, device=device)
 
     extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
     receptive_field = torch.tensor(geometry.receptive_field, dtype=torch.int64)

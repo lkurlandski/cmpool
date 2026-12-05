@@ -4,6 +4,27 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Current milestone: M2 (validation)
 
+M2 in progress. Plan: (1) static analysis [done], (2) probes, `strict=False`, `pool.check()`,
+(3) docs and error-message polish.
+
+M2 so far:
+
+- `src/cmpool/analysis.py`: fx-based static analysis (D44). `analyze(body)` infers the geometry
+  and records the mode-sensitive modules, or raises a `ValueError` naming the module path (and
+  the user's source line for functions), the reason and a fix. Allowlist: conv/max/avg pools
+  (modules and functional, padding 0), pointwise ops and activations, Linear/LayerNorm/RMSNorm/
+  softmax/reductions over feature axes, Embedding, permute/transpose/squeeze/flatten/unflatten,
+  chunk/split/cat/stack along features, constant crops (D24), branch merges with equal
+  geometry. Rejects norms over space, global pools, attention, RNNs, padding/resampling,
+  positional constants, size-dependent code, reshape/view, functional dropout/batch norm,
+  randomness, and anything unknown.
+- `@cmpool.local(receptive_field=, stride=)` declares an opaque module (exact class only).
+- `geometry` is now optional in `max_pool` and `MaxPool`; if given it must match the inference.
+  `MaxPool` analyzes at construction. The per-forward train/eval check uses the recorded modules.
+- The demo uses inferred geometry.
+- Tests: hypothesis property test (random 1D/2D conv/pool/crop stacks: inferred geometry equals
+  the composition and predicts real output sizes), accept/reject tables, caching, `@local`.
+
 M1 (1D global max pool) done and approved by the maintainer.
 
 M0 (scaffolding) done and approved by the maintainer.
@@ -66,8 +87,7 @@ Small API calls made (accepted):
   so nothing accepts an option it cannot honor. `geometry` is required until M2.
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
 
-Next: M2 (validation: static analysis, geometry inference, probes, strict mode); see
-`docs/scope-and-roadmap.md` and `docs/body-validation.md`.
+Next: M2 chunk 2 (probes, `strict=False`, `pool.check()`); see `docs/body-validation.md`.
 
 ## Open questions for the maintainer
 

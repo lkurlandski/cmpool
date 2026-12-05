@@ -27,6 +27,7 @@ from torch.nn import functional as F
 from cmpool._geometry import Geometry
 from cmpool._geometry import TilePlan
 from cmpool._reference import normalize_lengths
+from cmpool.analysis import analyze
 
 __all__ = [
     "max_pool",
@@ -34,8 +35,6 @@ __all__ = [
 
 # Default tile volume in input elements per sample (D27). Tuned in M8.
 _DEFAULT_TILE_VOLUME = 2**16
-
-_MODE_SENSITIVE = (nn.modules.batchnorm._BatchNorm, nn.modules.dropout._DropoutNd)
 
 
 ################################################################################
@@ -99,8 +98,9 @@ def max_pool(
         x: Input of shape (B, C_in, *N) on any device (CPU, pinned and
             memory-mapped tensors included). Tiles and winner windows are
             moved to the compute device; `x` itself is never copied whole.
-        geometry: Receptive field and stride of `body`. Required for now
-            (inference arrives with static analysis in M2).
+        geometry: Receptive field and stride of `body`. None infers them by
+            static analysis (body-validation.md); if given, they must match the
+            inferred ones. The analysis runs once per body and is cached.
         lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
             the full extent. Output positions whose window crosses a sample's
             extent are ignored.
@@ -132,9 +132,10 @@ def max_pool(
             windows with `geometry.input_window`.
 
     Raises:
-        ValueError: On bad arguments, a too-short sample without `pad_value`,
-            train-mode BatchNorm or Dropout in `body`, or body output shapes
-            that contradict `geometry`.
+        ValueError: On bad arguments, a body that static analysis cannot prove
+            valid (the message names the layer and a fix), a too-short sample
+            without `pad_value`, train-mode BatchNorm or Dropout in `body`, or
+            body output shapes that contradict the geometry.
     """
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
@@ -157,17 +158,21 @@ def _max_pool(
     compiling: bool,
     return_indices: bool,
 ) -> Tensor | tuple[Tensor, Tensor]:
-    if geometry is None:
+    if x.dim() < 3 or (geometry is not None and x.dim() != geometry.ndim + 2):
+        dims = "at least 1" if geometry is None else f"{geometry.ndim}"
         raise ValueError(
-            "geometry is required for now: pass geometry=cmpool.Geometry(receptive_field, "
-            "stride). Inference from the body arrives with static analysis."
+            f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
+            f"{tuple(x.shape)}."
         )
-    if x.dim() != geometry.ndim + 2:
-        raise ValueError(
-            f"Expected input of shape (B, C_in, *spatial) with {geometry.ndim} spatial dims "
-            f"to match geometry, got {tuple(x.shape)}."
-        )
-    _check_modes(body)
+    analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry)
+    geometry = analysis.geometry
+    for path, module in analysis.mode_sensitive:
+        if module.training:
+            raise ValueError(
+                f"{path} ({type(module).__name__}) is in train mode, which makes outputs "
+                f"depend on the batch or on randomness, so the search and recompute passes "
+                f"would disagree. Call .eval() on it (frozen BatchNorm is fine), or remove it."
+            )
     if device is None:
         param = next(body.parameters(), None)
         device = x.device if param is None else param.device
@@ -234,17 +239,6 @@ def _body_runner(
         fresh = types.FunctionType(_call.__code__.replace(), _call.__globals__, _call.__name__)
         compiled[key] = torch.compile(fresh, **options)
     return compiled[key]
-
-
-def _check_modes(body: nn.Module) -> None:
-    for name, module in body.named_modules():
-        if isinstance(module, _MODE_SENSITIVE) and module.training:
-            kind = type(module).__name__
-            raise ValueError(
-                f"body.{name} ({kind}) is in train mode, which makes outputs depend on the "
-                f"batch or on randomness, so the search and recompute passes would disagree. "
-                f"Call .eval() on it (frozen BatchNorm is fine), or remove it."
-            )
 
 
 def _beyond(starts: Tensor, limits: Tensor, shape: Sequence[int]) -> Tensor:

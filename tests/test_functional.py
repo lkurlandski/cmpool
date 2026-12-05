@@ -13,6 +13,7 @@ from torch import Tensor
 from torch import nn
 from torch._dynamo.testing import CompileCounter
 
+import cmpool
 from cmpool import Geometry
 from cmpool import MaxPool
 from cmpool._reference import reference_max_pool
@@ -235,15 +236,38 @@ def test_host_input_with_gpu_body() -> None:
 ################################################################################
 
 
-def test_geometry_is_required() -> None:
-    with pytest.raises(ValueError, match="geometry is required"):
-        max_pool(nn.Identity(), torch.randn(1, 1, 10))
+def test_geometry_is_inferred_when_omitted() -> None:
+    layers = [(5, 2, 1), (3, 1, 2)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(2, 2, 60).double()
+    values, indices = max_pool(body, x, return_indices=True)
+    expected = max_pool(body, x, geometry=_geometry(layers), return_indices=True)
+    assert torch.equal(values, expected[0]) and torch.equal(indices, expected[1])
 
 
-def test_wrong_geometry_raises() -> None:
+def test_geometry_contradicting_the_body_raises() -> None:
     layers = [(5, 2, 1)]
-    with pytest.raises(ValueError, match="predicts"):
+    with pytest.raises(ValueError, match="does not match"):
         max_pool(_body(layers, 2, 0), torch.randn(1, 2, 50).double(), geometry=Geometry(5, 1))
+
+
+@cmpool.local(receptive_field=5, stride=1)
+class _WronglyDeclared(nn.Module):
+    """
+    Declared with stride 1, but the conv has stride 2.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(2, 3, 5, stride=2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.conv(x)
+
+
+def test_body_output_contradicting_the_geometry_raises() -> None:
+    with pytest.raises(ValueError, match="predicts"):
+        max_pool(_WronglyDeclared(), torch.randn(1, 2, 50))
 
 
 @pytest.mark.parametrize("module", [nn.BatchNorm1d(2), nn.Dropout(0.1)])
@@ -312,6 +336,8 @@ def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
     assert counter.frame_count == 2
 
 
+# Declared, so static analysis does not trace (and run) the recording forward.
+@cmpool.local(receptive_field=5, stride=2)
 class _ShapeRecorder(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -435,6 +461,7 @@ def test_reduce_overhead_captures_cuda_graphs_around_the_pool() -> None:
 ################################################################################
 
 
+@cmpool.local(receptive_field=5, stride=2)
 class _DtypeRecorder(nn.Module):
     """
     Conv body that records the dtype of its output on every call.

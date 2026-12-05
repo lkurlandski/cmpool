@@ -12,6 +12,7 @@ from torch import nn
 
 from cmpool import functional
 from cmpool._geometry import Geometry
+from cmpool.analysis import analyze
 
 __all__ = [
     "MaxPool",
@@ -24,7 +25,9 @@ class MaxPool(nn.Module):
 
     Args:
         body: Valid body (body-validation.md); registered as a submodule.
-        geometry: Receptive field and stride of `body`. Required for now.
+        geometry: Receptive field and stride of `body`. None infers them by
+            static analysis, which runs here and raises if the body cannot be
+            proven valid. If given, they must match the inferred ones.
         pad_value: Pad samples shorter than the receptive field with this
             value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
@@ -45,13 +48,8 @@ class MaxPool(nn.Module):
         compile_options: dict[str, Any] | bool | None = None,
     ) -> None:
         super().__init__()
-        if geometry is None:
-            raise ValueError(
-                "geometry is required for now: pass geometry=cmpool.Geometry(receptive_field, "
-                "stride). Inference from the body arrives with static analysis."
-            )
         self.body = body
-        self.geometry = geometry
+        self.geometry = analyze(body, geometry=geometry).geometry
         self.pad_value = pad_value
         self.tile_size = tile_size
         self.compile_options = compile_options

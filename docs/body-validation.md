@@ -33,9 +33,11 @@ Bodies must be `nn.Module`s (D20). Wrap a plain function in a small module.
 
 ## 2. Layer 1: static analysis
 
-Trace with `torch.fx` (fall back to `torch.export` or module-tree walking when fx fails). Track
-which tensor axes are spatial through permutes and transposes. Compose geometry per spatial dim,
-starting from `R=1, S=1`:
+Implemented in `src/cmpool/analysis.py` (D44). Trace with `torch.fx`; an untraceable body is
+rejected (wrap the untraceable part in a `@cmpool.local` module). Track which tensor axes are
+batch, feature or spatial through permutes, transposes, squeezes and flattens. Parameters and
+constants are evaluated for real, so a constant that varies along a spatial axis is caught as
+positional. Compose geometry per spatial dim, starting from `R=1, S=1`:
 
 ```
 conv / local pool (kernel k, stride s, dilation d, padding 0):
@@ -83,7 +85,9 @@ so outputs depend on the whole input. Use LayerNorm over channels, or
 declare the block with @cmpool.local if you know it's local.
 ```
 
-Static analysis is **sound only for allowlisted ops**. It's the guarantee layer.
+Static analysis is **sound only for allowlisted ops**. It's the guarantee layer. Known gap: tensor
+factories called with no input-derived arguments (e.g. `torch.randn(3, 1)`) run once at trace time
+and look like constants to the analysis; the determinism probe covers them.
 
 ## 3. Layer 2: empirical probes
 

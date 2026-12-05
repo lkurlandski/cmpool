@@ -39,9 +39,13 @@ def test_max_pool_module_state_dict_holds_only_body() -> None:
     assert set(pool.state_dict()) == {f"body.{k}" for k in body.state_dict()}
 
 
-def test_max_pool_module_requires_geometry() -> None:
-    with pytest.raises(ValueError, match="geometry is required"):
-        MaxPool(_body())
+def test_max_pool_module_infers_geometry() -> None:
+    assert MaxPool(_body()).geometry == _GEOMETRY
+
+
+def test_max_pool_module_rejects_invalid_body_at_construction() -> None:
+    with pytest.raises(ValueError, match=r"body\.1 \(GroupNorm\)"):
+        MaxPool(nn.Sequential(nn.Conv1d(2, 4, 3), nn.GroupNorm(2, 4)))
 
 
 ################################################################################

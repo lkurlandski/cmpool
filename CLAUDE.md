@@ -80,7 +80,8 @@ src/cmpool/
   reductions.py       # dense reductions (per-tile checkpointing)
   streaming.py        # streaming inference
   distributed.py      # multi-GPU helpers
-  validation/         # static analysis, probes, verify
+  analysis.py         # static analysis (fx), @cmpool.local
+  validation.py       # probes, verify
 tests/
 demos/
   seq1d/

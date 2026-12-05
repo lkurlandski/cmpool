@@ -44,7 +44,7 @@ class Classifier(nn.Module):
     def __init__(self, channels: int = 128) -> None:
         super().__init__()
         body = GatedConvBody(channels=channels)
-        self.pool = cmpool.MaxPool(body, geometry=cmpool.Geometry(512, 512), tile_size=2**18)
+        self.pool = cmpool.MaxPool(body, tile_size=2**18)  # geometry inferred: (512, 512)
         self.head = nn.Sequential(nn.Linear(channels, channels), nn.ReLU(), nn.Linear(channels, 1))
 
     def forward(self, x: Tensor, lengths: Tensor) -> Tensor:

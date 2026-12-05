@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 from torch import nn
 
+import cmpool
 from cmpool import Geometry
 from cmpool import MaxPool
 from cmpool import verify
@@ -18,9 +19,11 @@ def _body() -> nn.Module:
     return nn.Sequential(nn.Conv1d(2, 4, 5, stride=2), nn.Tanh(), nn.Conv1d(4, 3, 3)).double()
 
 
+@cmpool.local(receptive_field=9, stride=2)
 class _GlobalMean(nn.Module):
     """
-    Invalid body: adds the mean over all positions, so tiles see different values.
+    Invalid body, falsely declared local: adds the mean over all positions, so
+    tiles see different values.
     """
 
     def __init__(self) -> None:

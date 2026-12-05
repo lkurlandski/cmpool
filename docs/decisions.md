@@ -140,3 +140,17 @@ review.
   `dynamic=False`, and one shared compiled function made all pools share one budget (4 bodies of
   different architectures filled it, after which pools silently ran uncompiled). Padding a rare
   short input to one full tile costs at most one tile of compute.
+- **D44** (Proposed): Static analysis design (M2). (1) torch.fx only: no `torch.export` or
+  module-walk fallback; an untraceable body is rejected with a pointer to `@cmpool.local`.
+  (2) The graph is interpreted abstractly: each input-derived value carries axis labels (batch,
+  feature, spatial i) and its geometry; parameters and constants are evaluated for real so their
+  shapes can be checked where they meet the input (a constant varying along a spatial axis is
+  positional). (3) `ndim` comes from the input in `max_pool`, and from the first conv/pool layer
+  (or `@local` declaration) in `MaxPool`. (4) The result is cached per body (weakly); modifying a
+  body after first use is not detected. (5) An explicit `geometry` must equal the inferred one.
+  (6) `@cmpool.local` applies to the exact class, not subclasses. (7) Only BatchNorm/Dropout
+  modules the forward actually calls are recorded as mode-sensitive (D23). (8) Functional
+  dropout and batch norm are rejected (their mode is a traced constant). *Why:* fx is enough for
+  the bodies we target and the fallbacks add code paths that are hard to make sound. Known gap:
+  tensor factories called without input-derived args (e.g. `torch.randn(3, 1)`) run once at
+  trace time and look like constants; the determinism probe covers them.

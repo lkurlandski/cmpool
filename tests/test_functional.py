@@ -299,7 +299,7 @@ def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
     body = _body(layers, 2, 0).float()
     net = _Net(body, _geometry(layers), 4, tile_size=40, compile_options={"backend": counter})
     compiled = torch.compile(net, backend="eager")
-    # Short inputs get smaller tiles; long ones all share one tile shape.
+    # The input size never changes a compiled shape: one tile graph, one recompute graph.
     for n in [20, 30, 50, 100, 200, 333, 1000]:
         x = torch.randn(2, 2, n)
         y = compiled(x)
@@ -309,7 +309,48 @@ def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
         torch.testing.assert_close(y, ry)
         for g, rg in zip(grads, rgrads, strict=True):
             torch.testing.assert_close(g, rg)
-    assert counter.frame_count <= 3
+    assert counter.frame_count == 2
+
+
+class _ShapeRecorder(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(2, 3, 5, stride=2)
+        self.sizes: list[int] = []
+
+    def forward(self, x: Tensor) -> Tensor:
+        self.sizes.append(x.shape[-1])
+        return self.conv(x)
+
+
+def test_input_smaller_than_a_tile_runs_a_full_tile() -> None:
+    body = _ShapeRecorder()
+    geometry = Geometry(5, 2)
+    max_pool(body, torch.randn(2, 2, 20), geometry=geometry, tile_size=40)
+    tile = geometry.input_extent(geometry.outputs_per_tile(40))  # 39
+    assert body.sizes == [tile[0], 5]  # one padded tile, then the recompute windows
+
+
+@torch._dynamo.config.patch(recompile_limit=3, fail_on_recompile_limit_hit=True)
+def test_each_body_has_its_own_recompile_budget() -> None:
+    # Each body compiles 2 graphs (tile, recompute). With a shared compiled
+    # function, 4 bodies would need 8 versions of it and hit the limit of 3.
+    torch.compiler.reset()
+    counter = CompileCounter()
+    bodies = [
+        nn.Conv1d(2, 3, 5, stride=2),
+        nn.Sequential(nn.Conv1d(2, 4, 3), nn.Tanh(), nn.Conv1d(4, 3, 3, stride=2)),
+        nn.Sequential(nn.Conv1d(2, 4, 5, stride=2), nn.ReLU(), nn.Conv1d(4, 3, 1)),
+        nn.Sequential(nn.Conv1d(2, 3, 5, stride=2), nn.GELU()),
+    ]
+    pools = [
+        MaxPool(b, geometry=Geometry(5, 2), tile_size=40, compile_options={"backend": counter})
+        for b in bodies
+    ]
+    for n in [30, 100, 300]:
+        for pool in pools:
+            pool(torch.randn(2, 2, n)).sum().backward()
+    assert counter.frame_count == 8
 
 
 def test_compile_options_false_never_compiles() -> None:

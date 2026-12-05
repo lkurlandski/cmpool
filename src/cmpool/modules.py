@@ -31,7 +31,8 @@ class MaxPool(nn.Module):
             default.
         compile_options: None (compile the body when the caller is
             compiled), a dict of `torch.compile` options (always compile), or
-            False (never). See `cmpool.functional.max_pool`.
+            False (never). See `cmpool.functional.max_pool`, including the
+            note on batch sizes.
     """
 
     def __init__(

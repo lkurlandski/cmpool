@@ -129,3 +129,14 @@ review.
   `fullgraph=True`, CUDA graphs split at the pool, compile options given twice when non-default)
   were judged minor.
   Activation checkpointing around the pool re-runs the search; documented, not defended against.
+- **D43** (Accepted, amends D42): Compile shapes and budgets. (1) Every tile is padded to the full
+  tile shape, including for inputs smaller than one tile, so the input size never changes a
+  compiled shape. (2) Instead of a compiled body stored as a plain attribute, the body runs
+  through `_call(body, x)`, and each body gets its own copy of that function (fresh code object)
+  per `compile_options`, compiled and kept in a weak map keyed by the body. (3) Compiled shapes
+  depend on the batch size; users keep batch sizes fixed and run a ragged last batch uncompiled.
+  *Why:* dynamo caps compiled versions per code object (`recompile_limit`, default 8). Measured
+  in M1: shrinking tiles for short inputs recompiled per distinct length under
+  `dynamic=False`, and one shared compiled function made all pools share one budget (4 bodies of
+  different architectures filled it, after which pools silently ran uncompiled). Padding a rare
+  short input to one full tile costs at most one tile of compute.

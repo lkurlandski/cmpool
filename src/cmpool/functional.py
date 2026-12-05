@@ -11,6 +11,8 @@ the input size.
 from __future__ import annotations
 
 import math
+import types
+import weakref
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
@@ -115,7 +117,11 @@ def max_pool(
             compiled. A dict: always compile with these `torch.compile`
             options (needed for non-default options, or when the pool is
             nested where dynamo does not trace, e.g. under checkpoint). False:
-            never compile.
+            never compile. Compiled shapes depend on the batch size but not on
+            the input size: keep batches the same size, and run a ragged last
+            batch uncompiled (e.g. under `torch.compiler.set_stance("force_eager")`).
+            Each body has its own budget of `torch._dynamo.config.recompile_limit`
+            compiled versions.
         return_indices: Also return the winners' output positions.
 
     Returns:
@@ -184,7 +190,7 @@ def _max_pool(
         fill = (extents.to(device), pad_value)
         extents = torch.maximum(extents, receptive_field)
 
-    run = _body_runner(compile_options, compiling)
+    run = _body_runner(body, compile_options, compiling)
     with torch.no_grad():
         winners = _search(run, body, x, geometry, extents, fill, tile_size, device)
     values = _recompute(run, body, x, geometry, winners, fill, device)
@@ -197,19 +203,25 @@ def _call(body: nn.Module, x: Tensor) -> Tensor:
     return body(x)
 
 
-_COMPILED_CALLS: dict[str, Callable[[nn.Module, Tensor], Tensor]] = {}
+# body -> options key -> compiled copy of _call. Weak keys: an entry dies with its body.
+_COMPILED_CALLS: weakref.WeakKeyDictionary[nn.Module, dict[str, Callable]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _body_runner(
-    compile_options: dict[str, Any] | bool | None, compiling: bool
+    body: nn.Module, compile_options: dict[str, Any] | bool | None, compiling: bool
 ) -> Callable[[nn.Module, Tensor], Tensor]:
     """
     Function that runs a body, compiled or not.
 
-    The body is an argument of one compiled function per set of options, so no
-    compiled copy of it is stored anywhere (state_dict and deepcopy stay clean).
-    The body sees one tile shape and one recompute shape, so it compiles a
-    bounded number of times whatever the input sizes.
+    Each body gets its own copy of `_call` (a fresh code object) per set of
+    options, compiled with the body as an argument. dynamo caps compiled
+    versions per code object (`recompile_limit`), so a shared function would
+    make all pools in a process share one budget (D43). Nothing is stored on the
+    body, so state_dict and deepcopy stay clean. The body sees one tile shape
+    and one recompute shape per batch size, so it compiles a bounded number of
+    times whatever the input sizes.
     """
     if compile_options is True:
         raise TypeError("compile_options must be None, False or a dict of torch.compile options.")
@@ -217,9 +229,11 @@ def _body_runner(
         return _call
     options = compile_options or {}
     key = repr(sorted(options.items()))
-    if key not in _COMPILED_CALLS:
-        _COMPILED_CALLS[key] = torch.compile(_call, **options)
-    return _COMPILED_CALLS[key]
+    compiled = _COMPILED_CALLS.setdefault(body, {})
+    if key not in compiled:
+        fresh = types.FunctionType(_call.__code__.replace(), _call.__globals__, _call.__name__)
+        compiled[key] = torch.compile(fresh, **options)
+    return compiled[key]
 
 
 def _check_modes(body: nn.Module) -> None:
@@ -282,13 +296,11 @@ def _search(
     if tile_size is None:
         side = round(_DEFAULT_TILE_VOLUME ** (1 / ndim))
         tile_size = tuple(max(side, r) for r in geometry.receptive_field)
-    num_outputs = geometry.num_outputs(input_size)
-    # NOTE: inputs smaller than one tile get a smaller tile instead of a mostly
-    # padded one. Only small inputs change the tile shape, so compile sees few shapes.
-    per_tile = tuple(
-        min(t, n) for t, n in zip(geometry.outputs_per_tile(tile_size), num_outputs, strict=True)
-    )
-    plan = TilePlan(geometry, input_size, geometry.input_extent(per_tile))
+    # NOTE: every tile, even for an input smaller than one tile, is padded to the
+    # full tile shape, so the input size never changes a compiled shape (D43).
+    plan = TilePlan(geometry, input_size, tile_size)
+    num_outputs = plan.num_outputs
+    per_tile = plan.outputs_per_tile
     tile_extent = plan.tile_input_extent
 
     valid_outputs = torch.tensor(

@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M1 (1D global max pool), complete, awaiting review
+## Current milestone: M1 (1D global max pool), complete; review follow-up (D43) done
 
 M0 (scaffolding) done and approved by the maintainer.
 
@@ -20,7 +20,7 @@ M0 delivered:
   body compiled internally, `compile_options` (D42); autocast is a core requirement (D41); keep
   ruff format (D40).
 
-M1 done so far:
+M1 delivered:
 
 - `cmpool.functional.max_pool` and `cmpool.MaxPool` (global max, k=1): explicit geometry, lengths,
   `pad_value`, `tile_size`, `device`, `return_indices`, off-device input (CPU, pinned, memmap),
@@ -28,9 +28,10 @@ M1 done so far:
   until static analysis in M2), shape checks that reject a wrong geometry. N-d throughout; ties
   compare positions explicitly (tiles are not visited in global raster order in N-d).
 - `compile_options` (D42): the pool runs behind `torch.compiler.disable`; the body runs through
-  one compiled `_call(body, x)` function per options set, so no compiled copy is stored (clean
-  state_dict and deepcopy). Same-architecture bodies share graphs (12 pools -> 2 graphs).
-  Tests: dict options match eager with <= 3 graphs over 7 lengths; False never compiles; None
+  a per-body compiled copy of `_call(body, x)` (D43), so nothing is stored on the module (clean
+  state_dict and deepcopy) and each body has its own recompile budget.
+  Tests: dict options match eager with exactly 2 graphs over 7 lengths; 4 architectures under
+  `recompile_limit=3` never hit it; False never compiles; None
   compiles only under a compiled caller (slow test: CPU inductor); inductor on GPU matches eager;
   `reduce-overhead` still launches CUDA graphs around the pool (checked with the profiler,
   closing the M0 carry-over).
@@ -53,14 +54,17 @@ M1 done so far:
   and `x`), tiling invariance, ties (incl. 2D raster order across tiles), padding, memmap, host
   input with GPU body.
 
-Small API calls made (review at milestone end):
+Reviewed by the maintainer: the API calls below were accepted. Review follow-up (D43): full tiles
+always (no smaller tile for short inputs), one compiled `_call` copy per body so each body has
+its own dynamo recompile budget, batch sizes fixed under compile (ragged last batch uncompiled).
+
+Small API calls made (accepted):
 
 - `k`, `output_size`, `strict` are left out of the signatures until their milestones (M3/M7/M2),
   so nothing accepts an option it cannot honor. `geometry` is required until M2.
 - `pad_value` is a `MaxPool` constructor argument (design.md listed it only on the functional).
-- Inputs smaller than one tile get a smaller tile instead of padding up to the default tile.
 
-Next: **M1 milestone review by the maintainer.** After that, M2 (validation: static analysis,
+Next: maintainer OK to close M1, then M2 (validation: static analysis,
 geometry inference, probes, strict mode).
 
 ## Open questions for the maintainer

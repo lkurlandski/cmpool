@@ -194,9 +194,14 @@ D42):
 - Search and recompute run as ordinary eager code behind `torch.compiler.disable`. The caller's
   compiled graph breaks at the pool. Tracing the loop makes dynamo unroll it and recompile per
   input length; `while_loop` needs the whole input on device.
-- The body is compiled once and always sees one tile shape (last tile padded) and one recompute
-  shape (`U = B*C_out*k`): two graphs, no recompiles across lengths. The compiled callable is a
-  plain attribute; the plain body is the registered submodule (clean state_dict keys).
+- The body always sees one tile shape (every tile padded to full size, even for inputs smaller
+  than one tile) and one recompute shape (`U = B*C_out*k`): two graphs per batch size, no
+  recompiles across input sizes. Users keep batch sizes fixed and run a ragged last batch
+  uncompiled (e.g. `torch.compiler.set_stance("force_eager")`) (D43).
+- The body runs through a small function `_call(body, x)`. Each body gets its own copy of it (a
+  fresh code object) per options set, so each body has its own dynamo `recompile_limit` budget
+  instead of all pools sharing one. Copies live in a weak map keyed by the body; nothing is
+  stored on the module (clean state_dict, deepcopy-safe) (D43).
 - `compile_options` (on `max_pool` and the modules): `None` (default) compiles the body with
   default options when the caller is being compiled. The traced part of `forward` evaluates
   `torch.compiler.is_compiling()` (constant `True` under dynamo, `False` in eager) and passes it

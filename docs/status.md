@@ -22,8 +22,11 @@ M7 so far:
   is checked against `F.adaptive_max_pool{1,2,3}d`. Tests: hypothesis equivalence 1D/2D/3D now
   draws global / top-k / grid (thorough profile passes), grid of ones equals global, tile-size
   invariance, shapes, grids finer than the outputs, per-sample bins, cross-tile ties, bad args.
+- Chunk 2 done. `MaxPool(output_size=)`, `verify` checks grids, `MaxPool.stream()` raises for a
+  grid. Tests: module and verify with grids; compile (2 graphs over 7 lengths), autocast (CPU
+  bf16; GPU fp16/bf16, eager and inductor) and GPU constant memory are parametrized over a grid.
 
-Next: chunk 2.
+Next: chunk 3 (demo option, docs).
 
 ## M5 (streaming inference): done and approved by the maintainer
 

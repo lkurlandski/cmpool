@@ -484,18 +484,22 @@ class _Net(nn.Module):
         torch.manual_seed(1)
         self.stem = nn.Conv1d(2, 2, 1)
         self.pool = MaxPool(body, geometry=geometry, **pool_kwargs)
-        self.head = nn.Linear(c_out, 1)
+        cells = pool_kwargs.get("output_size") or 1  # 1D: an int grid
+        self.head = nn.Linear(c_out * cells, 1)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.head(self.pool(self.stem(x)))
+        return self.head(self.pool(self.stem(x)).flatten(1))
 
 
-def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
+@pytest.mark.parametrize("mode", [{}, {"output_size": 4}])
+def test_compile_options_dict_matches_eager_with_bounded_recompiles(mode) -> None:
     torch.compiler.reset()
     counter = CompileCounter()
     layers = [(5, 2, 1), (3, 1, 1)]
     body = _body(layers, 2, 0).float()
-    net = _Net(body, _geometry(layers), 4, tile_size=40, compile_options={"backend": counter})
+    net = _Net(
+        body, _geometry(layers), 4, tile_size=40, compile_options={"backend": counter}, **mode
+    )
     compiled = torch.compile(net, backend="eager")
     # The input size never changes a compiled shape: one tile graph, one recompute graph.
     for n in [20, 30, 50, 100, 200, 333, 1000]:
@@ -653,16 +657,19 @@ class _DtypeRecorder(nn.Module):
         return y
 
 
-def _check_autocast(device: str, dtype: torch.dtype, compile: bool) -> None:
+def _check_autocast(device: str, dtype: torch.dtype, compile: bool, **mode) -> None:
     torch.compiler.reset()
     body = _DtypeRecorder().to(device)
-    net = _Net(body, Geometry(5, 2), tile_size=40).to(device)
+    net = _Net(body, Geometry(5, 2), tile_size=40, **mode).to(device)
     forward = torch.compile(net) if compile else net
     x = torch.randn(2, 2, 300, device=device)
+    grid = mode.get("output_size")
     with torch.autocast(device, dtype):
         y = forward(x)
         values = net.pool(net.stem(x))
-        reference, _ = reference_max_pool(body, net.stem(x))
+        reference, _ = reference_max_pool(
+            body, net.stem(x), output_size=None if grid is None else (grid,)
+        )
     y.sum().backward()
     # Both passes (several search tiles, one recompute) ran in low precision.
     assert len(body.dtypes) >= 3 and set(body.dtypes) == {dtype}
@@ -673,15 +680,17 @@ def _check_autocast(device: str, dtype: torch.dtype, compile: bool) -> None:
         assert bool(p.grad.isfinite().all())
 
 
-def test_autocast_bf16_on_cpu() -> None:
-    _check_autocast("cpu", torch.bfloat16, compile=False)
+@pytest.mark.parametrize("mode", [{}, {"output_size": 6}])
+def test_autocast_bf16_on_cpu(mode) -> None:
+    _check_autocast("cpu", torch.bfloat16, compile=False, **mode)
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("compile", [False, True])
-def test_autocast_on_gpu(dtype, compile) -> None:
-    _check_autocast("cuda", dtype, compile)
+@pytest.mark.parametrize("mode", [{}, {"output_size": 6}])
+def test_autocast_on_gpu(dtype, compile, mode) -> None:
+    _check_autocast("cuda", dtype, compile, **mode)
 
 
 ################################################################################
@@ -690,7 +699,8 @@ def test_autocast_on_gpu(dtype, compile) -> None:
 
 
 @pytest.mark.gpu
-def test_peak_device_memory_is_independent_of_input_size() -> None:
+@pytest.mark.parametrize("mode", [{}, {"output_size": 8}])
+def test_peak_device_memory_is_independent_of_input_size(mode) -> None:
     torch.manual_seed(0)
     body = nn.Sequential(
         nn.Conv1d(4, 32, 8, stride=4), nn.ReLU(), nn.Conv1d(32, 64, 4, stride=2)
@@ -703,7 +713,7 @@ def test_peak_device_memory_is_independent_of_input_size() -> None:
         torch.cuda.synchronize()
         base = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
-        max_pool(body, x, geometry=geometry, tile_size=8192).sum().backward()
+        max_pool(body, x, geometry=geometry, tile_size=8192, **mode).sum().backward()
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - base
 

@@ -26,7 +26,9 @@ __all__ = [
 
 class MaxPool(nn.Module):
     """
-    Constant-memory global (top-k) max pooling over `body`. See `cmpool.functional.max_pool`.
+    Constant-memory global, top-k or adaptive-grid max pooling over `body`.
+
+    See `cmpool.functional.max_pool`.
 
     Args:
         body: Valid body (body-validation.md); registered as a submodule.
@@ -38,6 +40,8 @@ class MaxPool(nn.Module):
             `cmpool.functional.max_pool`); `geometry` is then required.
         k: None for global max pooling, or the number of largest values to
             keep per channel (sorted descending).
+        output_size: None for global pooling, or the adaptive grid size, an
+            int or one int per spatial dim. Cannot be combined with `k`.
         pad_value: Pad samples shorter than the receptive field with this
             value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
@@ -55,6 +59,7 @@ class MaxPool(nn.Module):
         geometry: Geometry | None = None,
         strict: bool = True,
         k: int | None = None,
+        output_size: int | Sequence[int] | None = None,
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
@@ -64,6 +69,7 @@ class MaxPool(nn.Module):
         self.geometry = analyze(body, geometry=geometry, strict=strict).geometry
         self.strict = strict
         self.k = k
+        self.output_size = output_size
         self.pad_value = pad_value
         self.tile_size = tile_size
         self.compile_options = compile_options
@@ -79,12 +85,13 @@ class MaxPool(nn.Module):
         Args:
             x: (B, C_in, *N) on any device.
             lengths: (B,) for 1D or (B, ndim) valid extents. None means full.
-            return_indices: Also return winner positions, (B, C_out, ndim), or
-                (B, C_out, k, ndim) for top-k, int64.
+            return_indices: Also return winner positions, (B, C_out, ndim),
+                (B, C_out, k, ndim) for top-k, or (B, C_out, *output_size, ndim)
+                for a grid, int64.
 
         Returns:
-            (B, C_out) values, or (B, C_out, k) for top-k, plus indices if
-            `return_indices`.
+            (B, C_out) values, (B, C_out, k) for top-k, or
+            (B, C_out, *output_size) for a grid, plus indices if `return_indices`.
         """
         return functional.max_pool(
             self.body,
@@ -92,6 +99,7 @@ class MaxPool(nn.Module):
             geometry=self.geometry,
             strict=self.strict,
             k=self.k,
+            output_size=self.output_size,
             lengths=lengths,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
@@ -107,7 +115,16 @@ class MaxPool(nn.Module):
             A `cmpool.streaming.Stream`: feed it with `stream.update(chunk)`,
             then `stream.result(return_indices=...)` gives what `forward`
             would on the concatenated chunks. Runs under no_grad.
+
+        Raises:
+            ValueError: For an adaptive grid, whose bins depend on the total
+                length, which a stream only knows at the end.
         """
+        if self.output_size is not None:
+            raise ValueError(
+                "Streaming does not support output_size: the grid bins depend on the total "
+                "length, known only at the end. Run the pool on the whole input instead."
+            )
         return Stream(
             self.body,
             geometry=self.geometry,
@@ -138,8 +155,8 @@ class MaxPool(nn.Module):
 
     def extra_repr(self) -> str:
         return (
-            f"geometry={self.geometry}, k={self.k}, pad_value={self.pad_value}, "
-            f"tile_size={self.tile_size}"
+            f"geometry={self.geometry}, k={self.k}, output_size={self.output_size}, "
+            f"pad_value={self.pad_value}, tile_size={self.tile_size}"
         )
 
 

@@ -175,6 +175,11 @@ def test_too_few_positions_for_k_raises() -> None:
         stream.result()
 
 
+def test_grid_pool_cannot_stream() -> None:
+    with pytest.raises(ValueError, match="output_size"):
+        cmpool.MaxPool(nn.Conv1d(1, 1, 3), output_size=4).stream()
+
+
 def test_return_indices_on_reduction_raises() -> None:
     stream = cmpool.Reduce(nn.Conv1d(1, 1, 3)).stream()
     stream.update(torch.randn(1, 1, 6))

@@ -47,6 +47,19 @@ def test_max_pool_module_passes_k() -> None:
     assert "k=3" in repr(pool)
 
 
+def test_max_pool_module_passes_output_size() -> None:
+    body = _body()
+    pool = MaxPool(body, output_size=5, tile_size=20)
+    x = torch.randn(2, 2, 100, dtype=torch.float64)
+    lengths = torch.tensor([100, 40])
+    v, i = pool(x, lengths=lengths, return_indices=True)
+    rv, ri = max_pool(body, x, output_size=5, lengths=lengths, return_indices=True)
+    assert v.shape == (2, 3, 5)
+    assert torch.equal(i, ri)
+    assert torch.equal(v, rv)
+    assert "output_size=5" in repr(pool)
+
+
 def test_max_pool_module_state_dict_holds_only_body() -> None:
     body = _body()
     pool = MaxPool(body, geometry=_GEOMETRY)

@@ -225,9 +225,10 @@ def verify(
         )  # fmt: skip
     else:
         values, indices = pool(x, lengths=lengths, return_indices=True)
+        grid = None if pool.output_size is None else tuple(values.shape[2:])
         ref_values, ref_indices = reference_max_pool(
-            pool.body, x, k=pool.k, lengths=lengths, pad_value=pool.pad_value,
-            geometry=pool.geometry,
+            pool.body, x, k=pool.k, output_size=grid, lengths=lengths,
+            pad_value=pool.pad_value, geometry=pool.geometry,
         )  # fmt: skip
         mismatches = int((indices.cpu() != ref_indices.cpu()).any(dim=-1).sum())
 

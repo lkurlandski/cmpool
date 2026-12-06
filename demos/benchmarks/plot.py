@@ -134,6 +134,7 @@ def plot_case(case: str, rows: dict, meta: dict, gpu_mib: float, out: Path) -> N
         time_ax.xaxis.set_major_locator(FixedLocator(sizes))
         time_ax.xaxis.set_minor_locator(NullLocator())
         time_ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: size_label(v, ndim)))
+        time_ax.tick_params(axis="x", labelrotation=30)
         time_ax.set_xlabel(xlabel, color=INK, fontsize=9)
     axes[0, 0].set_ylabel("peak device memory", color=INK, fontsize=9)
     axes[1, 0].set_ylabel("training step time", color=INK, fontsize=9)

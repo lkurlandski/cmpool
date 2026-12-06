@@ -1,0 +1,149 @@
+{
+  "meta": {
+    "args": {
+      "case": "image2d",
+      "op": "attention",
+      "methods": [
+        "cmpool",
+        "naive",
+        "checkpoint"
+      ],
+      "sizes": null,
+      "batch_size": 4,
+      "tile_sizes": null,
+      "fp32": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_idle_check": false,
+      "out": "/tmp/claude-1005/s/670896019550/scratchpad/full/image2d-attention.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.0.1",
+    "python": "3.13.9",
+    "busy_after": "GPU 0 is at 100% utilization"
+  },
+  "results": [
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.004709288943558931,
+      "peak_mib": 108.00390625,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.003485259134322405,
+      "peak_mib": 108.0,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.007210285868495703,
+      "peak_mib": 146.71630859375,
+      "oom": false
+    },
+    {
+      "size": 2048,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.04026738088577986,
+      "peak_mib": 108.1298828125,
+      "oom": false
+    },
+    {
+      "size": 2048,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.006104701664298773,
+      "peak_mib": 432.0,
+      "oom": false
+    },
+    {
+      "size": 2048,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.009519050363451242,
+      "peak_mib": 448.90966796875,
+      "oom": false
+    },
+    {
+      "size": 4096,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.08191796997562051,
+      "peak_mib": 108.1533203125,
+      "oom": false
+    },
+    {
+      "size": 4096,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.024771919939666986,
+      "peak_mib": 1728.0,
+      "oom": false
+    },
+    {
+      "size": 4096,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.026591002009809017,
+      "peak_mib": 1792.90966796875,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.2057132963091135,
+      "peak_mib": 108.2548828125,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.103477552998811,
+      "peak_mib": 6912.0,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.11075243819504976,
+      "peak_mib": 7168.90966796875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.8982947561889887,
+      "peak_mib": 108.6455078125,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.4323854190297425,
+      "peak_mib": 27648.0,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.4629538180306554,
+      "peak_mib": 27648.0,
+      "oom": false
+    }
+  ]
+}

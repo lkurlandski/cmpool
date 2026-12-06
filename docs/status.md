@@ -52,12 +52,17 @@ the full suite comes after the tile-size default.
   default tile 2^19 in 1D, 1024^2 in 2D, 256^3 in 3D, each side at least 4 halos and R. Old
   default was 2-250x slower than the best tile. Results in `docs/experiments/m8a-profile.md`.
 
-M8a is complete pending maintainer review: D52 (scope), D53 (cut last tile, eager), D54
-(default tile, Proposed).
+- Full benchmark run (D52 plus top-4): 1D/2D/3D x max/top-4/mean/attention vs naive and
+  per-layer checkpointing. Results, figures (stacked memory/time panels, log scales) and
+  findings in `demos/benchmarks/README.md`; raw JSON in `demos/benchmarks/results/`;
+  `plot.py` draws the figures. D55 (Accepted, supersedes D33): benchmarks need one free GPU.
 
-Next: maintainer review of M8a. Then build the full benchmark suite (D52: max, mean, attention
-in 1D/2D/3D vs naive and checkpointing, memory and time vs input size) and decide how to present
-the time cost; or M9 (padded bodies) per D50.
+M8a is complete pending maintainer review: D52 (scope), D53 (cut last tile, eager), D54
+(default tile, Proposed), D55 (one free GPU).
+
+Next: maintainer review of M8a and of the benchmark write-up (how to present the time cost:
+D52 left it open). Then M9 (padded bodies) per D50, or M8b (profile-driven optimizations:
+winner deduplication would cut 3D top-k memory; host staging limits 2D/3D).
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

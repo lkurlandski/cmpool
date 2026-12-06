@@ -1,0 +1,56 @@
+{
+  "meta": {
+    "args": {
+      "case": "volume3d",
+      "op": "topk",
+      "methods": [
+        "cmpool",
+        "naive",
+        "checkpoint"
+      ],
+      "sizes": [
+        1536
+      ],
+      "batch_size": 4,
+      "tile_sizes": null,
+      "fp32": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": null,
+      "skip_free_check": false,
+      "out": "/tmp/claude-1005/s/670896019550/scratchpad/full/volume3d-topk-big.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:3",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.0.1",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 1536,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 1.7885549976490438,
+      "peak_mib": 1899.3310546875,
+      "oom": false
+    },
+    {
+      "size": 1536,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": true
+    },
+    {
+      "size": 1536,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": true
+    }
+  ]
+}

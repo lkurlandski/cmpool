@@ -2,7 +2,12 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M3 (top-k + N-d), done, awaiting review
+## Current milestone: M4 (dense reductions)
+
+M4 not started. First step: read the M4 parts of `docs/design.md` (section 5, D19) and plan the
+chunks.
+
+## M3 (top-k + N-d): done and approved by the maintainer
 
 Plan: (1) top-k in `max_pool`, `MaxPool`, `verify`; (2) N-d: 3D coverage (tiling with halos
 already works in N-d since M1; add 3D equivalence tests and check analysis on 3D layers); (3) 2D
@@ -25,7 +30,7 @@ M3 so far:
   device memory 121 MiB eager, 153 MiB with `--compile`. About 2.9 s/step, of which ~2.3 s is
   generating the synthetic batch on the CPU.
 
-M3 complete; waiting for maintainer review (D46).
+M3 approved by the maintainer. D46 stays Proposed (see open questions).
 
 ## M2 (validation): done and approved by the maintainer
 

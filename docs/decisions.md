@@ -172,4 +172,9 @@ review.
   rank follows the argument's type, not its value (like `torch.max(x)` vs `torch.topk(x, 1)`), and
   it matches the reference, which already used `k=None`. The design draft had `k=1` as the
   default, which would make `k=1` and `k=2` differ in rank. Sorting a whole tile costs more than
-  `torch.topk` but gets ties right; revisit in M8.
+  `torch.topk` but gets ties right. Measured on GPU: about the same as `topk(4)` on a small tile
+  (4 x 64 x 3.7k scores: 44 vs 88 us), 12x slower on a large one (8 x 128 x 65k: 22 vs 1.9 ms).
+  Maintainer: keep the stable sort; if end-to-end profiling (M8) shows it is a bottleneck, add an
+  opt-in flag for native `torch.topk` with ties broken arbitrarily (indices and gradients may then
+  differ from the reference on ties). Packing value and position into a unique int64 key was
+  considered and rejected as too complicated for the gain.

@@ -390,6 +390,10 @@ def _search(
         # order, so max (which returns the first maximum) and a stable sort
         # break ties correctly. Across tiles it does not in N-d, so the merge
         # compares positions explicitly.
+        # NOTE: torch.topk does not promise which tied elements it returns or
+        # their order, hence the full stable sort for k > 1. It costs more than
+        # topk on large tiles; if profiling shows it matters, add an opt-in flag
+        # for native topk with ties broken arbitrarily (D46).
         y = y.flatten(2)  # (B, C_out, P)
         if k == 1:
             values, local = y.max(dim=2, keepdim=True)  # (B, C_out, 1)

@@ -53,7 +53,8 @@ Ordering is a suggestion. Each milestone ends with tests passing and docs update
 - **M6: Tile-parallel multi-GPU.**
 - **M7: Adaptive grid pooling.**
 - **M8: Performance.** Benchmarks in `demos/` first, then: prefetch with pinned memory and CUDA
-  streams, winner deduplication (D31), merging overlapping winner windows, optional fused Triton
-  conv + running-max kernel.
+  streams, winner deduplication (D31), merging overlapping winner windows, an opt-in native
+  `topk` if the stable sort shows up in profiles (D46), optional fused Triton conv + running-max
+  kernel.
 - **M9 (after core): Padded bodies** (D28).
 - **Release**: docs site, examples, PyPI.

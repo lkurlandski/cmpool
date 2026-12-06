@@ -132,8 +132,9 @@ Next: M3 (top-k + N-d).
 
 ## Open questions for the maintainer
 
-- D46: `k=None` default instead of the draft's `k=1` (so the output rank depends on whether `k`
-  is given, not on its value). Review at the end of M3.
+- D46: `k=None` default instead of the draft's `k=1`. Maintainer is unsure; kept for now, may
+  switch later. Stable sort for top-k ties agreed; opt-in native `topk` flag only if M8
+  profiling shows the sort matters.
 
 ## Known issues
 

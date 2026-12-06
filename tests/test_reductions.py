@@ -1,0 +1,412 @@
+"""Dense reductions: `functional.reduce` and `AttentionPool` vs the naive reference."""
+
+from __future__ import annotations
+
+from typing import cast
+
+import pytest
+import torch
+from hypothesis import given
+from hypothesis import strategies as st
+from torch import Tensor
+from torch import nn
+from torch._dynamo.testing import CompileCounter
+
+import cmpool
+from cmpool import AttentionPool
+from cmpool import Geometry
+from cmpool._reference import reference_reduce
+from cmpool.functional import reduce
+from cmpool.reductions import ReduceOp
+
+# Each layer: (kernel_size, stride, dilation).
+_layer = st.tuples(st.integers(1, 5), st.integers(1, 3), st.integers(1, 2))
+_op_name = st.sampled_from(["sum", "mean", "logsumexp", "attention"])
+
+
+def _body(layers: list[tuple[int, int, int]], c_in: int, seed: int, ndim: int = 1) -> nn.Module:
+    """
+    Unpadded conv stack with Tanh in between; C_out = 2 + len(layers).
+    """
+    conv = {1: nn.Conv1d, 2: nn.Conv2d, 3: nn.Conv3d}[ndim]
+    torch.manual_seed(seed)
+    modules: list[nn.Module] = []
+    channels = c_in
+    for i, (k, s, d) in enumerate(layers):
+        out = 3 + i
+        modules += [conv(channels, out, k, stride=s, dilation=d), nn.Tanh()]
+        channels = out
+    return nn.Sequential(*modules[:-1]).double()
+
+
+def _geometry(layers: list[tuple[int, int, int]], ndim: int = 1) -> Geometry:
+    return Geometry.chain([Geometry.conv(k, s, d, ndim=ndim) for k, s, d in layers])
+
+
+def _attention(channels: int, seed: int = 0) -> AttentionPool:
+    """
+    Double-precision AttentionPool with a random (non-zero) query.
+    """
+    op = AttentionPool(channels).double()
+    torch.manual_seed(seed)
+    with torch.no_grad():
+        op.query.normal_()
+    return op
+
+
+def _op(name: str, channels: int, seed: int = 0) -> ReduceOp:
+    return _attention(channels, seed) if name == "attention" else cast(ReduceOp, name)
+
+
+def _grads(body: nn.Module, op, x: Tensor, values: Tensor) -> list[Tensor]:
+    torch.manual_seed(123)
+    weights = torch.randn_like(values)
+    params = [x, *body.parameters()]
+    if isinstance(op, AttentionPool):
+        params.append(op.query)
+    return list(torch.autograd.grad((values * weights).sum(), params))
+
+
+def _assert_matches_reference(body: nn.Module, x: Tensor, op, **kwargs) -> None:
+    tile_size = kwargs.pop("tile_size", None)
+    x = x.detach().requires_grad_()
+    v = reduce(body, x, op=op, tile_size=tile_size, **kwargs)
+    rv = reference_reduce(body, x, op=op, **kwargs)
+    assert v.dtype == torch.float64
+    torch.testing.assert_close(v, rv, rtol=1e-10, atol=1e-12)
+    for g, rg in zip(_grads(body, op, x, v), _grads(body, op, x, rv), strict=True):
+        torch.testing.assert_close(g, rg, rtol=1e-10, atol=1e-12)
+
+
+################################################################################
+# Equivalence
+################################################################################
+
+
+@given(
+    layers=st.lists(_layer, min_size=1, max_size=3),
+    name=_op_name,
+    batch=st.integers(1, 3),
+    extra=st.integers(0, 60),
+    tile_size=st.integers(1, 80),
+    seed=st.integers(0, 2**16),
+    data=st.data(),
+)
+def test_matches_reference_1d(layers, name, batch, extra, tile_size, seed, data) -> None:
+    geometry = _geometry(layers)
+    r = geometry.receptive_field[0]
+    n = r + extra
+    lengths = data.draw(st.lists(st.integers(r, n), min_size=batch, max_size=batch))
+    body = _body(layers, 2, seed)
+    torch.manual_seed(seed)
+    x = torch.randn(batch, 2, n, dtype=torch.float64)
+    op = _op(name, 2 + len(layers), seed)
+    _assert_matches_reference(
+        body, x, op, geometry=geometry, lengths=torch.tensor(lengths), tile_size=tile_size
+    )
+
+
+@given(
+    layers=st.lists(_layer, min_size=1, max_size=2),
+    name=_op_name,
+    extra=st.tuples(st.integers(0, 12), st.integers(0, 12)),
+    tile_size=st.tuples(st.integers(1, 20), st.integers(1, 20)),
+    seed=st.integers(0, 2**16),
+    data=st.data(),
+)
+def test_matches_reference_2d(layers, name, extra, tile_size, seed, data) -> None:
+    geometry = _geometry(layers, ndim=2)
+    size = tuple(r + e for r, e in zip(geometry.receptive_field, extra, strict=True))
+    lengths = [
+        [data.draw(st.integers(r, s)) for r, s in zip(geometry.receptive_field, size, strict=True)]
+        for _ in range(2)
+    ]
+    body = _body(layers, 2, seed, ndim=2)
+    torch.manual_seed(seed)
+    x = torch.randn(2, 2, *size, dtype=torch.float64)
+    op = _op(name, 2 + len(layers), seed)
+    _assert_matches_reference(
+        body, x, op, geometry=geometry, lengths=torch.tensor(lengths), tile_size=tile_size
+    )
+
+
+@given(
+    layers=st.lists(_layer, min_size=1, max_size=2),
+    name=_op_name,
+    extra=st.tuples(st.integers(0, 5), st.integers(0, 5), st.integers(0, 5)),
+    tile_size=st.tuples(st.integers(1, 10), st.integers(1, 10), st.integers(1, 10)),
+    seed=st.integers(0, 2**16),
+    data=st.data(),
+)
+def test_matches_reference_3d(layers, name, extra, tile_size, seed, data) -> None:
+    geometry = _geometry(layers, ndim=3)
+    size = tuple(r + e for r, e in zip(geometry.receptive_field, extra, strict=True))
+    lengths = [
+        [data.draw(st.integers(r, s)) for r, s in zip(geometry.receptive_field, size, strict=True)]
+        for _ in range(2)
+    ]
+    body = _body(layers, 1, seed, ndim=3)
+    torch.manual_seed(seed)
+    x = torch.randn(2, 1, *size, dtype=torch.float64)
+    op = _op(name, 2 + len(layers), seed)
+    _assert_matches_reference(
+        body, x, op, geometry=geometry, lengths=torch.tensor(lengths), tile_size=tile_size
+    )
+
+
+@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", "attention"])
+@pytest.mark.parametrize("n", [3, 30])
+def test_pad_value_matches_reference(name, n) -> None:
+    layers = [(5, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(3, 2, n, dtype=torch.float64)
+    _assert_matches_reference(
+        body, x, _op(name, 4), geometry=_geometry(layers), lengths=torch.tensor([n, 2, 1]),
+        pad_value=0.5, tile_size=20,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["logsumexp", "attention"])
+def test_tiles_without_valid_positions_give_finite_gradients(name) -> None:
+    # Sample 1 is valid in the first tile only; all later tiles are masked for it.
+    layers = [(5, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(2, 2, 400, dtype=torch.float64, requires_grad=True)
+    op = _op(name, 4)
+    values = reduce(body, x, op=op, lengths=torch.tensor([400, 12]), tile_size=20)
+    values.sum().backward()
+    assert torch.isfinite(values).all()
+    grads = [p.grad for p in [x, *body.parameters()]]
+    assert all(g is not None and torch.isfinite(g).all() for g in grads)
+
+
+@pytest.mark.parametrize("tile_size", [1, 7, 23, 1000, None])
+def test_tile_size_does_not_change_results(tile_size) -> None:
+    layers = [(5, 2, 1), (3, 1, 2)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(2, 2, 300, dtype=torch.float64)
+    op = _attention(4)
+    full = reduce(body, x, op=op, tile_size=10_000)
+    torch.testing.assert_close(reduce(body, x, op=op, tile_size=tile_size), full)
+
+
+def test_without_grad_matches_with_grad() -> None:
+    body = _body([(5, 2, 1)], 2, 0)
+    x = torch.randn(2, 2, 100, dtype=torch.float64)
+    with torch.no_grad():
+        values = reduce(body, x, op="logsumexp", tile_size=20)
+    assert not values.requires_grad
+    torch.testing.assert_close(values, reduce(body, x, op="logsumexp", tile_size=20))
+
+
+def test_memory_mapped_input(tmp_path) -> None:
+    body = _body([(5, 2, 1)], 2, 0)
+    path = tmp_path / "x.npy"
+    x = torch.randn(2, 2, 200, dtype=torch.float64)
+    torch.save(x, path)
+    mapped = torch.load(path, mmap=True)
+    torch.testing.assert_close(
+        reduce(body, mapped, tile_size=30), reference_reduce(body, x, op="mean")
+    )
+
+
+@pytest.mark.gpu
+def test_host_input_with_gpu_body() -> None:
+    body = _body([(5, 2, 1), (3, 1, 1)], 2, 0).cuda()
+    op = _attention(4).cuda()
+    x = torch.randn(2, 2, 300, dtype=torch.float64).pin_memory().requires_grad_()
+    values = reduce(body, x, op=op, tile_size=40)
+    assert values.device.type == "cuda"
+    ref = reference_reduce(body, x, op=op)
+    torch.testing.assert_close(values, ref)
+    for g, rg in zip(_grads(body, op, x, values), _grads(body, op, x, ref), strict=True):
+        torch.testing.assert_close(g, rg)
+    assert x.grad is None  # _grads uses autograd.grad
+
+
+################################################################################
+# Backward recomputes tiles
+################################################################################
+
+
+@cmpool.local(receptive_field=5, stride=2)
+class _Counter(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(2, 3, 5, stride=2)
+        self.calls = 0
+
+    def forward(self, x: Tensor) -> Tensor:
+        self.calls += 1
+        return self.conv(x)
+
+
+def test_backward_runs_each_tile_once_more() -> None:
+    body = _Counter()
+    x = torch.randn(2, 2, 200)
+    values = reduce(body, x, tile_size=40)
+    tiles = body.calls
+    assert tiles > 1
+    values.sum().backward()
+    assert body.calls == 2 * tiles
+
+
+################################################################################
+# Arguments and errors
+################################################################################
+
+
+@pytest.mark.parametrize("op", ["max", None, 3, nn.Linear(2, 2)])
+def test_bad_op_raises(op) -> None:
+    with pytest.raises(ValueError, match="op must be one of"):
+        reduce(_body([(5, 2, 1)], 2, 0), torch.randn(1, 2, 20, dtype=torch.float64), op=op)
+
+
+def test_attention_pool_with_wrong_channels_raises() -> None:
+    body = _body([(5, 2, 1)], 2, 0)  # C_out = 3
+    with pytest.raises(ValueError, match=r"Use AttentionPool\(3\)"):
+        reduce(body, torch.randn(1, 2, 20, dtype=torch.float64), op=AttentionPool(5).double())
+
+
+@pytest.mark.parametrize("channels", [0, -1, 2.0, True])
+def test_attention_pool_rejects_bad_channels(channels) -> None:
+    with pytest.raises(ValueError, match="channels"):
+        AttentionPool(channels)
+
+
+def test_short_sample_raises_without_pad_value() -> None:
+    body = _body([(5, 2, 1)], 2, 0)
+    x = torch.randn(2, 2, 20, dtype=torch.float64)
+    with pytest.raises(ValueError, match=r"Sample 1 .* pad_value"):
+        reduce(body, x, lengths=torch.tensor([20, 4]))
+
+
+@pytest.mark.parametrize("module", [nn.BatchNorm1d(2), nn.Dropout(0.1)])
+def test_train_mode_module_raises(module) -> None:
+    body = nn.Sequential(module, nn.Conv1d(2, 3, 5))
+    with pytest.raises(ValueError, match="train mode"):
+        reduce(body, torch.randn(2, 2, 20))
+
+
+################################################################################
+# AttentionPool
+################################################################################
+
+
+def test_attention_pool_starts_as_mean() -> None:
+    y = torch.randn(2, 3, 4, 5)
+    torch.testing.assert_close(AttentionPool(3)(y), y.flatten(2).mean(dim=2))
+
+
+def test_attention_pool_follows_the_highest_score() -> None:
+    pool = AttentionPool(2)
+    with torch.no_grad():
+        pool.query.copy_(torch.tensor([100.0, 0.0]))
+    y = torch.tensor([[[0.0, 1.0, 0.5], [7.0, 8.0, 9.0]]])
+    torch.testing.assert_close(pool(y), torch.tensor([[1.0, 8.0]]))
+
+
+################################################################################
+# Compile and autocast
+################################################################################
+
+
+def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
+    torch.compiler.reset()
+    counter = CompileCounter()
+    layers = [(5, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0).float()
+    op = AttentionPool(4)
+    for n in [20, 50, 100, 333, 1000]:
+        x = torch.randn(2, 2, n)
+        params = [*body.parameters(), op.query]
+        y = reduce(body, x, op=op, tile_size=40, compile_options={"backend": counter})
+        grads = torch.autograd.grad(y.sum(), params)
+        ry = reduce(body, x, op=op, tile_size=40, compile_options=False)
+        rgrads = torch.autograd.grad(ry.sum(), params)
+        torch.testing.assert_close(y, ry)
+        for g, rg in zip(grads, rgrads, strict=True):
+            torch.testing.assert_close(g, rg)
+    # One tile shape, whatever the input size.
+    assert counter.frame_count == 1
+
+
+_DTYPES: list[torch.dtype] = []
+
+
+@torch.compiler.disable
+def _record(y: Tensor) -> None:
+    # NOTE: eager and global, so the list stays out of dynamo's guards. A guard
+    # on its length would recompile the body for the backward recompute, and
+    # the checkpoint rejects a recompute that saves different tensors.
+    _DTYPES.append(y.dtype)
+
+
+@cmpool.local(receptive_field=5, stride=2)
+class _DtypeRecorder(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(2, 4, 5, stride=2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.conv(x)
+        _record(y)
+        return y
+
+
+def _check_autocast(device: str, dtype: torch.dtype, compile: bool) -> None:
+    torch.manual_seed(0)
+    _DTYPES.clear()
+    body = _DtypeRecorder().to(device)
+    op = AttentionPool(4).to(device)
+    x = torch.randn(2, 2, 300, device=device)
+    options = {"backend": "inductor" if device == "cuda" else "eager"} if compile else False
+    with torch.autocast(device, dtype=dtype):
+        values = reduce(body, x, op=op, tile_size=40, compile_options=options)
+        values.sum().backward()
+        ref = reference_reduce(body, x, op=op)
+    assert set(_DTYPES) == {dtype}  # forward and backward recompute both under autocast
+    assert values.dtype == torch.float32
+    assert all(p.grad is not None and p.grad.dtype == torch.float32 for p in body.parameters())
+    torch.testing.assert_close(values, ref.float(), atol=2e-2, rtol=2e-2)
+
+
+def test_autocast_bf16_on_cpu() -> None:
+    _check_autocast("cpu", torch.bfloat16, compile=False)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("compile", [False, True])
+def test_autocast_on_gpu(dtype, compile) -> None:
+    _check_autocast("cuda", dtype, compile)
+
+
+################################################################################
+# Memory
+################################################################################
+
+
+@pytest.mark.gpu
+def test_peak_device_memory_is_independent_of_input_size() -> None:
+    torch.manual_seed(0)
+    body = nn.Sequential(
+        nn.Conv1d(4, 32, 8, stride=4), nn.ReLU(), nn.Conv1d(32, 64, 4, stride=2)
+    ).cuda()
+    op = AttentionPool(64).cuda()
+
+    def peak(n: int) -> int:
+        x = torch.randn(2, 4, n).pin_memory()  # stays on the host
+        body.zero_grad(set_to_none=True)
+        op.zero_grad(set_to_none=True)
+        torch.cuda.synchronize()
+        base = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        reduce(body, x, op=op, tile_size=8192).sum().backward()
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() - base
+
+    peak(100_000)  # warm up allocator and cuDNN
+    small = peak(200_000)
+    large = peak(1_600_000)
+    assert large / small < 1.1, (small, large)

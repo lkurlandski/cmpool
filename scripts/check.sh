@@ -5,6 +5,8 @@
 #   scripts/check.sh --all      + GPU and slow tests, thorough hypothesis profile
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Shared server: at most 16 CPU threads (docs/workflow.md).
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-16}"
 
 markers="not gpu and not slow"
 case "${1:-}" in

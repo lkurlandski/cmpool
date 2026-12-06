@@ -13,10 +13,13 @@ from torch import nn
 from cmpool import functional
 from cmpool._geometry import Geometry
 from cmpool.analysis import analyze
+from cmpool.reductions import ReduceOp
+from cmpool.reductions import check_op
 from cmpool.validation import probe
 
 __all__ = [
     "MaxPool",
+    "Reduce",
 ]
 
 
@@ -110,16 +113,88 @@ class MaxPool(nn.Module):
         Raises:
             ValueError: If a probe fails, or if `x` is too small to probe.
         """
-        param = next(self.body.parameters(), None)
-        device = x.device if param is None else param.device
-        if not probe(self.body, self.geometry, x, device=device):
-            raise ValueError(
-                f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least "
-                f"{list(self.geometry.receptive_field)} positions per spatial dim."
-            )
+        _check(self.body, self.geometry, x)
 
     def extra_repr(self) -> str:
         return (
             f"geometry={self.geometry}, k={self.k}, pad_value={self.pad_value}, "
             f"tile_size={self.tile_size}"
+        )
+
+
+class Reduce(nn.Module):
+    """
+    Dense reduction (sum, mean, logsumexp or attention pooling) over `body` in
+    near-constant memory. See `cmpool.functional.reduce`.
+
+    Args:
+        body: Valid body (body-validation.md); registered as a submodule.
+        op: "sum", "mean", "logsumexp", or a `cmpool.AttentionPool(C_out)`,
+            which is registered as a submodule.
+        geometry, strict, pad_value, tile_size, compile_options: As for
+            `cmpool.MaxPool`.
+    """
+
+    def __init__(
+        self,
+        body: nn.Module,
+        *,
+        op: ReduceOp = "mean",
+        geometry: Geometry | None = None,
+        strict: bool = True,
+        pad_value: float | None = None,
+        tile_size: int | Sequence[int] | None = None,
+        compile_options: dict[str, Any] | bool | None = None,
+    ) -> None:
+        super().__init__()
+        check_op(op)
+        self.body = body
+        self.op = op
+        self.geometry = analyze(body, geometry=geometry, strict=strict).geometry
+        self.strict = strict
+        self.pad_value = pad_value
+        self.tile_size = tile_size
+        self.compile_options = compile_options
+
+    def forward(self, x: Tensor, *, lengths: Tensor | None = None) -> Tensor:
+        """
+        Args:
+            x: (B, C_in, *N) on any device.
+            lengths: (B,) for 1D or (B, ndim) valid extents. None means full.
+
+        Returns:
+            (B, C_out), float32 (float64 for a float64 body).
+        """
+        return functional.reduce(
+            self.body,
+            x,
+            op=self.op,
+            geometry=self.geometry,
+            strict=self.strict,
+            lengths=lengths,
+            pad_value=self.pad_value,
+            tile_size=self.tile_size,
+            compile_options=self.compile_options,
+        )
+
+    def check(self, x: Tensor) -> None:
+        """
+        Run the empirical probes on `x` now. See `cmpool.MaxPool.check`.
+        """
+        _check(self.body, self.geometry, x)
+
+    def extra_repr(self) -> str:
+        op = f"op={self.op!r}, " if isinstance(self.op, str) else ""  # else a listed submodule
+        return (
+            f"{op}geometry={self.geometry}, pad_value={self.pad_value}, tile_size={self.tile_size}"
+        )
+
+
+def _check(body: nn.Module, geometry: Geometry, x: Tensor) -> None:
+    param = next(body.parameters(), None)
+    device = x.device if param is None else param.device
+    if not probe(body, geometry, x, device=device):
+        raise ValueError(
+            f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least "
+            f"{list(geometry.receptive_field)} positions per spatial dim."
         )

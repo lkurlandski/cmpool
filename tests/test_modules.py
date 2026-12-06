@@ -9,9 +9,12 @@ import torch.multiprocessing as mp
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
+from cmpool import AttentionPool
 from cmpool import Geometry
 from cmpool import MaxPool
+from cmpool import Reduce
 from cmpool.functional import max_pool
+from cmpool.functional import reduce
 
 
 def _body() -> nn.Module:
@@ -59,15 +62,47 @@ def test_max_pool_module_rejects_invalid_body_at_construction() -> None:
         MaxPool(nn.Sequential(nn.Conv1d(2, 4, 3), nn.GroupNorm(2, 4)))
 
 
+@pytest.mark.parametrize("op", ["sum", "mean", "logsumexp"])
+def test_reduce_module_matches_functional(op) -> None:
+    body = _body()
+    pool = Reduce(body, op=op, tile_size=20)
+    x = torch.randn(2, 2, 100, dtype=torch.float64)
+    lengths = torch.tensor([100, 40])
+    expected = reduce(body, x, op=op, lengths=lengths, tile_size=20)
+    assert torch.equal(pool(x, lengths=lengths), expected)
+    assert f"op='{op}'" in repr(pool)
+
+
+def test_reduce_module_registers_attention_pool() -> None:
+    pool = Reduce(_body(), op=AttentionPool(3))
+    assert pool.geometry == _GEOMETRY
+    assert set(pool.state_dict()) == {f"body.{k}" for k in _body().state_dict()} | {"op.query"}
+    assert "AttentionPool(channels=3)" in repr(pool)
+
+
+def test_reduce_module_rejects_bad_op_at_construction() -> None:
+    with pytest.raises(ValueError, match="op must be one of"):
+        Reduce(_body(), op="max")  # ty: ignore[invalid-argument-type]
+
+
+def test_reduce_module_check_runs_probes() -> None:
+    Reduce(_body(), tile_size=20).check(torch.randn(2, 2, 50, dtype=torch.float64))
+    with pytest.raises(ValueError, match="too small to probe"):
+        Reduce(_body()).check(torch.randn(2, 2, 5, dtype=torch.float64))
+
+
 ################################################################################
 # DDP
 ################################################################################
 
 
 class _Net(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, attention: bool) -> None:
         super().__init__()
-        self.pool = MaxPool(_body(), geometry=_GEOMETRY, tile_size=20)
+        if attention:
+            self.pool = Reduce(_body(), op=AttentionPool(3).double(), tile_size=20)
+        else:
+            self.pool = MaxPool(_body(), geometry=_GEOMETRY, tile_size=20)
         torch.manual_seed(1)
         self.head = nn.Linear(3, 1).double()
 
@@ -80,12 +115,12 @@ def _batch() -> tuple[torch.Tensor, torch.Tensor]:
     return torch.randn(4, 2, 100, dtype=torch.float64), torch.tensor([100, 37, 80, 12])
 
 
-def _ddp_worker(rank: int, world_size: int, init_file: str, out_file: str) -> None:
+def _ddp_worker(rank: int, world_size: int, init_file: str, out_file: str, attention: bool) -> None:
     dist.init_process_group(
         "gloo", init_method=f"file://{init_file}", rank=rank, world_size=world_size
     )
     try:
-        model = DistributedDataParallel(_Net())
+        model = DistributedDataParallel(_Net(attention))
         x, lengths = _batch()
         shard = slice(2 * rank, 2 * rank + 2)
         model(x[shard], lengths[shard]).backward()
@@ -95,10 +130,11 @@ def _ddp_worker(rank: int, world_size: int, init_file: str, out_file: str) -> No
         dist.destroy_process_group()
 
 
-def test_ddp_gradients_match_single_process(tmp_path) -> None:
+@pytest.mark.parametrize("attention", [False, True], ids=["max_pool", "attention_reduce"])
+def test_ddp_gradients_match_single_process(tmp_path, attention) -> None:
     out_file = str(tmp_path / "grads.pt")
-    mp.spawn(_ddp_worker, args=(2, str(tmp_path / "init"), out_file), nprocs=2)
-    model = _Net()
+    mp.spawn(_ddp_worker, args=(2, str(tmp_path / "init"), out_file, attention), nprocs=2)
+    model = _Net(attention)
     model(*_batch()).backward()
     for g, rg in zip(torch.load(out_file), [p.grad for p in model.parameters()], strict=True):
         torch.testing.assert_close(g, rg)

@@ -6,6 +6,10 @@ body tile by tile under no_grad and keeps the running top-k winners per (b, c).
 The recompute pass runs the body with grad enabled on just the winners' input
 windows. Peak device memory is one tile plus the winner windows, independent of
 the input size.
+
+Dense reductions (design.md section 5) reduce each tile to small partials under
+non-reentrant checkpointing, then combine the partials with plain autograd.
+Backward recomputes one tile at a time.
 """
 
 from __future__ import annotations
@@ -23,15 +27,22 @@ import torch
 from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 from cmpool._geometry import Geometry
+from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
 from cmpool._reference import normalize_lengths
 from cmpool.analysis import analyze
+from cmpool.reductions import ReduceOp
+from cmpool.reductions import check_op
+from cmpool.reductions import combine
+from cmpool.reductions import tile_partial
 from cmpool.validation import probe
 
 __all__ = [
     "max_pool",
+    "reduce",
 ]
 
 # Default tile volume in input elements per sample (D27). Tuned in M8.
@@ -196,46 +207,11 @@ def _max_pool(
     compiling: bool,
     return_indices: bool,
 ) -> Tensor | tuple[Tensor, Tensor]:
-    if x.dim() < 3 or (geometry is not None and x.dim() != geometry.ndim + 2):
-        dims = "at least 1" if geometry is None else f"{geometry.ndim}"
-        raise ValueError(
-            f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
-            f"{tuple(x.shape)}."
-        )
     if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
         raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
-    analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry, strict=strict)
-    geometry = analysis.geometry
-    for path, module in analysis.mode_sensitive:
-        if module.training:
-            raise ValueError(
-                f"{path} ({type(module).__name__}) is in train mode, which makes outputs "
-                f"depend on the batch or on randomness, so the search and recompute passes "
-                f"would disagree. Call .eval() on it (frozen BatchNorm is fine), or remove it."
-            )
-    if device is None:
-        param = next(body.parameters(), None)
-        device = x.device if param is None else param.device
-    device = torch.device(device)
-    if not analysis.proven:
-        probe(body, geometry, x, device=device)
-
-    extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
-    receptive_field = torch.tensor(geometry.receptive_field, dtype=torch.int64)
-    short = extents < receptive_field
-    if pad_value is None and bool(short.any()):
-        b = int(short.any(dim=1).nonzero()[0, 0])
-        raise ValueError(
-            f"Sample {b} (extent {extents[b].tolist()}) is shorter than the receptive field "
-            f"{list(geometry.receptive_field)}, so it has no output position. Pass pad_value "
-            f"to pad short samples."
-        )
-    # Short samples are padded up to R: their valid extent grows, and input
-    # beyond their true extent reads as pad_value.
-    fill = None
-    if pad_value is not None and bool(short.any()):
-        fill = (extents.to(device), pad_value)
-        extents = torch.maximum(extents, receptive_field)
+    geometry, device, extents, fill = _prepare(
+        body, x, geometry, strict, lengths, pad_value, device
+    )
     topk = 1 if k is None else k
     for b, extent in enumerate(extents.tolist()):
         count = math.prod(geometry.num_outputs(extent))
@@ -316,6 +292,229 @@ def _beyond(starts: Tensor, limits: Tensor, shape: Sequence[int]) -> Tensor:
 
 
 ################################################################################
+# Dense reductions
+################################################################################
+
+
+def reduce(
+    body: nn.Module,
+    x: Tensor,
+    *,
+    op: ReduceOp = "mean",
+    geometry: Geometry | None = None,
+    strict: bool = True,
+    lengths: Tensor | None = None,
+    pad_value: float | None = None,
+    tile_size: int | Sequence[int] | None = None,
+    device: torch.device | str | None = None,
+    compile_options: dict[str, Any] | bool | None = None,
+) -> Tensor:
+    """
+    Reduce `body(x)` over all valid output positions in near-constant memory.
+
+    Each tile is moved to the device, run through the body and reduced to
+    small partials under non-reentrant `torch.utils.checkpoint`, so autograd
+    keeps no tile activations; backward recomputes the tiles one at a time
+    (about 2x forward compute). Device memory is one tile's activations plus
+    a few (B, C_out) partials per tile.
+
+    Args:
+        body: Valid body (body-validation.md) mapping (B, C_in, *n) to
+            (B, C_out, *m), with BatchNorm and Dropout in eval mode.
+        x: Input of shape (B, C_in, *N) on any device; see
+            `cmpool.functional.max_pool`.
+        op: "sum", "mean" or "logsumexp" over each sample's valid output
+            positions, per channel, or a `cmpool.AttentionPool(C_out)` (its
+            query gets gradients).
+        geometry, strict, lengths, pad_value, tile_size, device,
+            compile_options: As for `cmpool.functional.max_pool`.
+
+    Returns:
+        (B, C_out) on the compute device, in float32, or float64 if the body
+        outputs float64 (the partials never use reduced precision). Carries
+        gradients to the body's parameters, to `x` and to the op's query.
+
+    Raises:
+        ValueError: On a bad `op`, an AttentionPool whose channels differ from
+            C_out, and as for `cmpool.functional.max_pool`.
+    """
+    # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
+    compiling = torch.compiler.is_compiling()
+    return _reduce(
+        body, x, op, geometry, strict, lengths, pad_value, tile_size, device, compile_options,
+        compiling,
+    )  # fmt: skip
+
+
+@torch.compiler.disable
+def _reduce(
+    body: nn.Module,
+    x: Tensor,
+    op: ReduceOp,
+    geometry: Geometry | None,
+    strict: bool,
+    lengths: Tensor | None,
+    pad_value: float | None,
+    tile_size: int | Sequence[int] | None,
+    device: torch.device | str | None,
+    compile_options: dict[str, Any] | bool | None,
+    compiling: bool,
+) -> Tensor:
+    check_op(op)
+    geometry, device, extents, fill = _prepare(
+        body, x, geometry, strict, lengths, pad_value, device
+    )
+    run = _body_runner(body, compile_options, compiling)
+    plan = _tile_plan(geometry, x, tile_size)
+    valid_outputs = _valid_outputs(geometry, extents, device)  # (B, ndim)
+    B = x.shape[0]
+
+    def partial(x: Tensor, tile: Tile) -> tuple[Tensor, ...]:
+        y = _run_tile(run, body, x, plan, tile, fill, device)
+        starts = torch.tensor(tile.out_start, device=device).expand(B, geometry.ndim)
+        invalid = _beyond(starts, valid_outputs, plan.outputs_per_tile)  # (B, *per_tile)
+        return tile_partial(op, y.flatten(2), invalid.flatten(1))
+
+    if torch.is_grad_enabled():
+        # NOTE: bodies hold no randomness (train-mode Dropout is rejected), so
+        # the RNG state need not be replayed. Replaying it also fails when
+        # compiling the body first touches the device inside the checkpoint.
+        partials = [
+            checkpoint(partial, x, tile, use_reentrant=False, preserve_rng_state=False)
+            for tile in plan
+        ]
+    else:
+        partials = [partial(x, tile) for tile in plan]
+    return combine(op, partials, valid_outputs.prod(dim=1))
+
+
+################################################################################
+# Setup and tiling (shared by max pooling and dense reductions)
+################################################################################
+
+
+def _prepare(
+    body: nn.Module,
+    x: Tensor,
+    geometry: Geometry | None,
+    strict: bool,
+    lengths: Tensor | None,
+    pad_value: float | None,
+    device: torch.device | str | None,
+) -> tuple[Geometry, torch.device, Tensor, tuple[Tensor, float] | None]:
+    """
+    Validate the arguments common to all pools and resolve them.
+
+    Returns:
+        geometry: The body's (inferred or checked) geometry.
+        device: The compute device.
+        extents: (B, ndim) int64 CPU valid extent per sample, padded up to the
+            receptive field for short samples when `pad_value` is given.
+        fill: None, or ((B, ndim) true extents on `device`, pad_value) when
+            some sample is padded: input beyond a true extent reads as pad_value.
+    """
+    if x.dim() < 3 or (geometry is not None and x.dim() != geometry.ndim + 2):
+        dims = "at least 1" if geometry is None else f"{geometry.ndim}"
+        raise ValueError(
+            f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
+            f"{tuple(x.shape)}."
+        )
+    analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry, strict=strict)
+    geometry = analysis.geometry
+    for path, module in analysis.mode_sensitive:
+        if module.training:
+            raise ValueError(
+                f"{path} ({type(module).__name__}) is in train mode, which makes outputs "
+                f"depend on the batch or on randomness, so tiles would disagree with the "
+                f"full input. Call .eval() on it (frozen BatchNorm is fine), or remove it."
+            )
+    if device is None:
+        param = next(body.parameters(), None)
+        device = x.device if param is None else param.device
+    device = torch.device(device)
+    if not analysis.proven:
+        probe(body, geometry, x, device=device)
+
+    extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
+    receptive_field = torch.tensor(geometry.receptive_field, dtype=torch.int64)
+    short = extents < receptive_field
+    if pad_value is None and bool(short.any()):
+        b = int(short.any(dim=1).nonzero()[0, 0])
+        raise ValueError(
+            f"Sample {b} (extent {extents[b].tolist()}) is shorter than the receptive field "
+            f"{list(geometry.receptive_field)}, so it has no output position. Pass pad_value "
+            f"to pad short samples."
+        )
+    # Short samples are padded up to R: their valid extent grows, and input
+    # beyond their true extent reads as pad_value.
+    fill = None
+    if pad_value is not None and bool(short.any()):
+        fill = (extents.to(device), pad_value)
+        extents = torch.maximum(extents, receptive_field)
+    return geometry, device, extents, fill
+
+
+def _tile_plan(geometry: Geometry, x: Tensor, tile_size: int | Sequence[int] | None) -> TilePlan:
+    # Padded short samples may read past the end of `x` (when all of x is shorter than R).
+    spatial = tuple(x.shape[2:])
+    input_size = tuple(max(n, r) for n, r in zip(spatial, geometry.receptive_field, strict=True))
+    if tile_size is None:
+        side = round(_DEFAULT_TILE_VOLUME ** (1 / geometry.ndim))
+        tile_size = tuple(max(side, r) for r in geometry.receptive_field)
+    return TilePlan(geometry, input_size, tile_size)
+
+
+def _valid_outputs(geometry: Geometry, extents: Tensor, device: torch.device) -> Tensor:
+    """
+    (B, ndim) int64 number of valid output positions per sample and dim, on `device`.
+    """
+    counts = [geometry.num_outputs(e) for e in extents.tolist()]
+    return torch.tensor(counts, dtype=torch.int64).to(device)
+
+
+def _run_tile(
+    run: Callable[[nn.Module, Tensor], Tensor],
+    body: nn.Module,
+    x: Tensor,
+    plan: TilePlan,
+    tile: Tile,
+    fill: tuple[Tensor, float] | None,
+    device: torch.device,
+) -> Tensor:
+    """
+    Move a tile's input to `device`, padded to the full tile shape, and run the body on it.
+
+    Returns:
+        (B, C_out, *plan.outputs_per_tile) body output.
+    """
+    # NOTE: every tile, even for an input smaller than one tile, is padded to the
+    # full tile shape, so the input size never changes a compiled shape (D43).
+    B = x.shape[0]
+    spatial = tuple(x.shape[2:])
+    tile_extent = plan.tile_input_extent
+    per_tile = plan.outputs_per_tile
+    stop = tuple(min(b, n) for b, n in zip(tile.in_stop, spatial, strict=True))
+    xt = x[(slice(None), slice(None), *map(slice, tile.in_start, stop))]
+    xt = xt.to(device, non_blocking=True)
+    pad = []
+    for a, b, e in zip(reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True):
+        pad += [0, e - (b - a)]
+    xt = F.pad(xt, pad)
+    if fill is not None:
+        starts = torch.tensor(tile.in_start, device=device).expand(B, plan.geometry.ndim)
+        xt = xt.masked_fill(_beyond(starts, fill[0], tile_extent).unsqueeze(1), fill[1])
+
+    y = run(body, xt)
+    if y.dim() != plan.geometry.ndim + 2 or y.shape[0] != B or tuple(y.shape[2:]) != per_tile:
+        raise ValueError(
+            f"body mapped a tile of shape {tuple(xt.shape)} to {tuple(y.shape)}, but "
+            f"{plan.geometry} predicts (B, C_out, *{list(per_tile)}). Check the geometry, and "
+            f"that the body is unpadded and keeps the batch dim."
+        )
+    return y
+
+
+################################################################################
 # Search pass
 ################################################################################
 
@@ -337,22 +536,10 @@ def _search(
     """
     B = x.shape[0]
     ndim = geometry.ndim
-    spatial = tuple(x.shape[2:])
-    # Padded short samples may read past the end of `x` (when all of x is shorter than R).
-    input_size = tuple(max(n, r) for n, r in zip(spatial, geometry.receptive_field, strict=True))
-    if tile_size is None:
-        side = round(_DEFAULT_TILE_VOLUME ** (1 / ndim))
-        tile_size = tuple(max(side, r) for r in geometry.receptive_field)
-    # NOTE: every tile, even for an input smaller than one tile, is padded to the
-    # full tile shape, so the input size never changes a compiled shape (D43).
-    plan = TilePlan(geometry, input_size, tile_size)
+    plan = _tile_plan(geometry, x, tile_size)
     num_outputs = plan.num_outputs
     per_tile = plan.outputs_per_tile
-    tile_extent = plan.tile_input_extent
-
-    valid_outputs = torch.tensor(
-        [geometry.num_outputs(e) for e in extents.tolist()], dtype=torch.int64
-    ).to(device)  # (B, ndim)
+    valid_outputs = _valid_outputs(geometry, extents, device)
     # Raster-order strides over the output grid, for tie-breaking across tiles.
     raster = [math.prod(num_outputs[d + 1 :]) for d in range(ndim)]
     raster = torch.tensor(raster, dtype=torch.int64, device=device)
@@ -360,28 +547,7 @@ def _search(
     best_values: Tensor | None = None
     best_flat = torch.empty(0)
     for tile in plan:
-        # Slice what exists of the tile's input, then pad to the full tile shape.
-        stop = tuple(min(b, n) for b, n in zip(tile.in_stop, spatial, strict=True))
-        xt = x[(slice(None), slice(None), *map(slice, tile.in_start, stop))]
-        xt = xt.to(device, non_blocking=True)
-        pad = []
-        for a, b, e in zip(
-            reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True
-        ):
-            pad += [0, e - (b - a)]
-        xt = F.pad(xt, pad)
-        if fill is not None:
-            starts = torch.tensor(tile.in_start, device=device).expand(B, ndim)
-            xt = xt.masked_fill(_beyond(starts, fill[0], tile_extent).unsqueeze(1), fill[1])
-
-        y = run(body, xt)
-        if y.dim() != ndim + 2 or y.shape[0] != B or tuple(y.shape[2:]) != per_tile:
-            raise ValueError(
-                f"body mapped a tile of shape {tuple(xt.shape)} to {tuple(y.shape)}, but "
-                f"{geometry} predicts (B, C_out, *{list(per_tile)}). Check the geometry, and "
-                f"that the body is unpadded and keeps the batch dim."
-            )
-
+        y = _run_tile(run, body, x, plan, tile, fill, device)
         starts = torch.tensor(tile.out_start, device=device).expand(B, ndim)
         invalid = _beyond(starts, valid_outputs, per_tile)  # (B, *per_tile)
         y = y.masked_fill(invalid.unsqueeze(1), -math.inf)

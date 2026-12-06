@@ -8,8 +8,10 @@ from torch import Tensor
 from torch import nn
 
 import cmpool
+from cmpool import AttentionPool
 from cmpool import Geometry
 from cmpool import MaxPool
+from cmpool import Reduce
 from cmpool import verify
 from cmpool._reference import reference_max_pool
 from cmpool.functional import max_pool
@@ -54,6 +56,27 @@ def test_verify_accepts_top_k_pool() -> None:
     report = verify(pool, x, lengths=torch.tensor([120, 50, 17]))
     assert report.ok
     assert report.max_value_err < 1e-12 and report.max_grad_err < 1e-12
+
+
+@pytest.mark.parametrize("op", ["sum", "mean", "logsumexp", "attention"])
+def test_verify_accepts_reduce(op) -> None:
+    if op == "attention":
+        op = AttentionPool(3).double()
+        with torch.no_grad():
+            op.query.normal_()
+    pool = Reduce(_body(), op=op, tile_size=20, pad_value=0.0)
+    x = torch.randn(3, 2, 120, dtype=torch.float64, requires_grad=True)
+    report = verify(pool, x, lengths=torch.tensor([120, 50, 4]))
+    assert report.ok
+    assert report.index_mismatches == 0
+    assert report.max_value_err < 1e-12 and report.max_grad_err < 1e-12
+
+
+def test_verify_reports_non_local_body_in_reduce() -> None:
+    pool = Reduce(_GlobalMean(), op="sum", geometry=_GEOMETRY, tile_size=20)
+    report = verify(pool, torch.randn(2, 2, 120, dtype=torch.float64))
+    assert not report.ok
+    assert report.max_value_err > 1e-3
 
 
 def test_verify_reports_non_local_body() -> None:

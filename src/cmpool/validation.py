@@ -16,9 +16,11 @@ from torch import nn
 
 from cmpool._geometry import Geometry
 from cmpool._reference import reference_max_pool
+from cmpool._reference import reference_reduce
 
 if TYPE_CHECKING:
     from cmpool.modules import MaxPool
+    from cmpool.modules import Reduce
 
 __all__ = [
     "VerifyReport",
@@ -171,7 +173,8 @@ class VerifyReport:
     Attributes:
         ok: Values and gradients are within tolerance and all winners agree.
         max_value_err: Largest absolute difference of the pooled values.
-        index_mismatches: Number of winners (b, c[, j]) whose position differs.
+        index_mismatches: Number of winners (b, c[, j]) whose position differs
+            (always 0 for a `Reduce`).
         max_grad_err: Largest absolute difference over all compared gradients.
     """
 
@@ -182,7 +185,7 @@ class VerifyReport:
 
 
 def verify(
-    pool: MaxPool,
+    pool: MaxPool | Reduce,
     x: Tensor,
     *,
     lengths: Tensor | None = None,
@@ -194,14 +197,15 @@ def verify(
 
     Runs the pool and the per-sample reference (which materializes each
     sample's full body output, so keep `x` moderate) and compares values,
-    winner indices and gradients of a random linear loss with respect to the
-    body's parameters, and to `x` if it requires grad. Use it in your test
-    suite; it reports rather than raises. Tolerances are elementwise,
-    `|a - b| <= atol + rtol * |b|`. With TF32 or reduced precision, loosen them
-    and expect a few index mismatches between near-equal values.
+    winner indices (for a `MaxPool`) and gradients of a random linear loss
+    with respect to the pool's parameters, and to `x` if it requires grad.
+    Use it in your test suite; it reports rather than raises. Tolerances are
+    elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
+    precision, loosen them and expect a few index mismatches between
+    near-equal values.
 
     Args:
-        pool: The pool to check.
+        pool: The pool to check, a `MaxPool` or a `Reduce`.
         x: Input of shape (B, C_in, *N).
         lengths: (B,) or (B, ndim) valid extents, as for the pool.
         atol: Absolute tolerance.
@@ -210,12 +214,24 @@ def verify(
     Returns:
         A `VerifyReport`. Does not touch any `.grad`.
     """
-    values, indices = pool(x, lengths=lengths, return_indices=True)
-    ref_values, ref_indices = reference_max_pool(
-        pool.body, x, k=pool.k, lengths=lengths, pad_value=pool.pad_value, geometry=pool.geometry
-    )
+    from cmpool.modules import Reduce  # NOTE: local, as modules imports this module.
 
-    inputs: list[Tensor] = [p for p in pool.body.parameters() if p.requires_grad]
+    mismatches = 0
+    if isinstance(pool, Reduce):
+        values = pool(x, lengths=lengths)
+        ref_values = reference_reduce(
+            pool.body, x, op=pool.op, lengths=lengths, pad_value=pool.pad_value,
+            geometry=pool.geometry,
+        )  # fmt: skip
+    else:
+        values, indices = pool(x, lengths=lengths, return_indices=True)
+        ref_values, ref_indices = reference_max_pool(
+            pool.body, x, k=pool.k, lengths=lengths, pad_value=pool.pad_value,
+            geometry=pool.geometry,
+        )  # fmt: skip
+        mismatches = int((indices.cpu() != ref_indices.cpu()).any(dim=-1).sum())
+
+    inputs: list[Tensor] = [p for p in pool.parameters() if p.requires_grad]
     if x.requires_grad:
         inputs.append(x)
     generator = torch.Generator().manual_seed(0)
@@ -229,7 +245,6 @@ def verify(
         close, err = _compare(g, rg, atol, rtol)
         grad_ok = grad_ok and close
         max_grad_err = max(max_grad_err, err)
-    mismatches = int((indices.cpu() != ref_indices.cpu()).any(dim=-1).sum())
     return VerifyReport(
         ok=value_ok and grad_ok and mismatches == 0,
         max_value_err=max_value_err,

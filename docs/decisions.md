@@ -178,3 +178,23 @@ review.
   opt-in flag for native `torch.topk` with ties broken arbitrarily (indices and gradients may then
   differ from the reference on ties). Packing value and position into a unique int64 key was
   considered and rejected as too complicated for the gain.
+- **D47** (Proposed): Dense reduction API (M4). `cmpool.functional.reduce(body, x, *, op="mean",
+  geometry, strict, lengths, pad_value, tile_size, device, compile_options)` and
+  `cmpool.Reduce(body, *, op=...)`, `op` one of `"sum"`, `"mean"`, `"logsumexp"` or a
+  `cmpool.AttentionPool(C_out)` module (registered as a submodule, its query gets gradients). Output
+  `(B, C_out)` in float32, or float64 for a float64 body: partials and their combination run outside
+  autocast in at least float32, since sums over millions of positions in bf16/fp16 lose too much.
+  `pad_value` is accepted (same meaning as for `max_pool`, shared code); `k`, `output_size` and
+  `return_indices` are not. `AttentionPool`: one learned query `q` of size C, score `q . h_p`,
+  softmax over the sample's valid positions; `q` starts at zero, so the pool starts as mean pooling
+  (no `1/sqrt(C)` scale, which a learned query makes redundant). It is also a plain layer on a
+  materialized `(B, C, *spatial)` tensor, which the reference uses. *Why:* one name per reduction,
+  extension point for learned reductions without a registry; float32 partials avoid silent
+  precision loss.
+- **D48** (Proposed): The per-tile checkpoints run with `preserve_rng_state=False`. *Why:* bodies
+  hold no randomness (train-mode Dropout is rejected), and replaying RNG state raises when compiling
+  the body first touches the device inside the checkpoint. Supporting Dropout later (design.md
+  section 5) means turning it back on. Related caveat, found in testing: if the body's compiled
+  guards fail between forward and the backward recompute (e.g. guards on Python state the body
+  mutates), the recompute runs a different graph and the checkpoint raises a metadata mismatch.
+  This is loud, not silent, and normal bodies do not mutate Python state.

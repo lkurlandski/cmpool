@@ -7,16 +7,21 @@ It is deliberately simple. Do not optimize it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import torch
 from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
 
 from cmpool._geometry import Geometry
+from cmpool.reductions import AttentionPool
+from cmpool.reductions import ReduceOp
 
 __all__ = [
     "normalize_lengths",
     "reference_max_pool",
+    "reference_reduce",
 ]
 
 
@@ -50,6 +55,47 @@ def normalize_lengths(lengths: Tensor | None, x: Tensor) -> Tensor:
     return lengths
 
 
+def _sample_outputs(
+    body: nn.Module,
+    x: Tensor,
+    lengths: Tensor | None,
+    pad_value: float | None,
+    geometry: Geometry | None,
+) -> Iterator[tuple[int, list[int], Tensor]]:
+    """
+    Yield (b, extent, body output (1, C_out, *m)) for each sample, cropped to
+    its extent and padded to the receptive field if needed.
+    """
+    if pad_value is not None and geometry is None:
+        raise ValueError("pad_value requires geometry.")
+    extents = normalize_lengths(lengths, x)
+    ndim = extents.shape[1]
+    device = next(body.parameters(), x).device
+    for b in range(x.shape[0]):
+        extent = extents[b].tolist()
+        xb = x[(slice(b, b + 1), slice(None), *(slice(0, n) for n in extent))].to(device)
+
+        if geometry is not None:
+            short = [max(0, r - n) for r, n in zip(geometry.receptive_field, extent, strict=True)]
+            if any(short) and pad_value is None:
+                raise ValueError(
+                    f"Sample {b} (extent {extent}) is shorter than the receptive field "
+                    f"{list(geometry.receptive_field)}. Pass pad_value to pad short samples."
+                )
+            if any(short):
+                pad = []
+                for s in reversed(short):  # F.pad starts from the last dim.
+                    pad += [0, s]
+                xb = F.pad(xb, pad, value=pad_value)
+
+        out = body(xb)  # (1, C_out, *m)
+        if out.dim() != ndim + 2 or out.shape[0] != 1:
+            raise ValueError(
+                f"Expected body output of shape (1, C_out, *spatial), got {tuple(out.shape)}."
+            )
+        yield b, extent, out
+
+
 def reference_max_pool(
     body: nn.Module,
     x: Tensor,
@@ -80,38 +126,11 @@ def reference_max_pool(
     """
     if k is not None and k < 1:
         raise ValueError(f"k must be >= 1, got {k}.")
-    if pad_value is not None and geometry is None:
-        raise ValueError("pad_value requires geometry.")
-
-    extents = normalize_lengths(lengths, x)
-    ndim = extents.shape[1]
     topk = 1 if k is None else k
-    device = next(body.parameters(), x).device
 
     values = []
     indices = []
-    for b in range(x.shape[0]):
-        extent = extents[b].tolist()
-        xb = x[(slice(b, b + 1), slice(None), *(slice(0, n) for n in extent))].to(device)
-
-        if geometry is not None:
-            short = [max(0, r - n) for r, n in zip(geometry.receptive_field, extent, strict=True)]
-            if any(short) and pad_value is None:
-                raise ValueError(
-                    f"Sample {b} (extent {extent}) is shorter than the receptive field "
-                    f"{list(geometry.receptive_field)}. Pass pad_value to pad short samples."
-                )
-            if any(short):
-                pad = []
-                for s in reversed(short):  # F.pad starts from the last dim.
-                    pad += [0, s]
-                xb = F.pad(xb, pad, value=pad_value)
-
-        out = body(xb)  # (1, C_out, *m)
-        if out.dim() != ndim + 2 or out.shape[0] != 1:
-            raise ValueError(
-                f"Expected body output of shape (1, C_out, *spatial), got {tuple(out.shape)}."
-            )
+    for b, extent, out in _sample_outputs(body, x, lengths, pad_value, geometry):
         spatial_out = tuple(out.shape[2:])
         flat = out[0].flatten(1)  # (C_out, P)
         if flat.shape[1] < topk:
@@ -132,3 +151,37 @@ def reference_max_pool(
     if k is None:
         return v.squeeze(2), i.squeeze(2)
     return v, i
+
+
+def reference_reduce(
+    body: nn.Module,
+    x: Tensor,
+    *,
+    op: ReduceOp,
+    lengths: Tensor | None = None,
+    pad_value: float | None = None,
+    geometry: Geometry | None = None,
+) -> Tensor:
+    """
+    Dense reduction over `body`, computed naively one sample at a time.
+
+    Args:
+        body, x, lengths, pad_value, geometry: As for `reference_max_pool`.
+        op: "sum", "mean", "logsumexp" or an `AttentionPool`.
+
+    Returns:
+        (B, C_out) in the body's output dtype. Carries gradients.
+    """
+    values = []
+    for _, _, out in _sample_outputs(body, x, lengths, pad_value, geometry):
+        flat = out[0].flatten(1)  # (C_out, P)
+        if op == "sum":
+            values.append(flat.sum(dim=1))
+        elif op == "mean":
+            values.append(flat.mean(dim=1))
+        elif op == "logsumexp":
+            values.append(flat.logsumexp(dim=1))
+        else:
+            assert isinstance(op, AttentionPool)
+            values.append(op(out)[0])
+    return torch.stack(values)

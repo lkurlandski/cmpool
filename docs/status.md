@@ -4,8 +4,25 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Current milestone: M4 (dense reductions)
 
-M4 not started. First step: read the M4 parts of `docs/design.md` (section 5, D19) and plan the
-chunks.
+Plan: (1) `functional.reduce` with sum/mean/logsumexp; (2) `AttentionPool` with online-softmax
+combine; (3) `Reduce` module, `verify`, memory/autocast/compile/DDP tests; (4) demo and docs.
+
+M4 so far:
+
+- Chunks 1-3 done (one commit). `functional.reduce` and `cmpool.Reduce` (D47, Proposed): each
+  tile runs (move, body, mask, partials) under non-reentrant checkpoint with
+  `preserve_rng_state=False` (D48, Proposed); partials combine with plain autograd. Ops: sum, mean,
+  logsumexp, `cmpool.AttentionPool(C)` (zero-init learned query; tile partials are (max, sumexp,
+  weighted sum) with a detached max). `src/cmpool/reductions.py` holds the ops; setup and tiling
+  in `functional.py` are now shared with `max_pool` (`_prepare`, `_tile_plan`, `_run_tile`).
+  `reference_reduce` in `_reference.py`; `verify` accepts a `Reduce`.
+  Tests (`tests/test_reductions.py`): hypothesis equivalence 1D/2D/3D (values, grads for x,
+  params, query; lengths; tile sizes; thorough profile passes), pad_value, finite grads for
+  tiles without valid positions, backward runs each tile once more, compile under checkpoint (1
+  graph over 5 input sizes), autocast CPU/GPU eager/compiled, host input with GPU body, constant
+  memory (GPU: 10.4 -> 10.5 MiB from 200k to 1.6M elements; naive 67 -> 539 MiB). Module, verify
+  and 2-process DDP tests (attention reduce) in their files.
+- `scripts/check.sh` now caps CPU threads at 16 (`OMP_NUM_THREADS`); torch used all 64 cores.
 
 ## M3 (top-k + N-d): done and approved by the maintainer
 

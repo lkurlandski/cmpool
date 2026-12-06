@@ -2,9 +2,19 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M5 (streaming inference)
+## Current milestone: M5 (streaming inference), awaiting maintainer review
 
-Plan: (1) refactor: running top-k merge as a helper, reduction `combine` split into `merge` +
+Milestone order from here (D50): M5 review -> M7 (adaptive grid) -> M8a (benchmarks, prefetch,
+tile-size default) -> M9 (padded bodies; design note first) -> M8b (profile-driven
+optimizations) -> reassess before release. M6 and the Triton kernel come after release.
+
+Next session: ask the maintainer to approve M5 (D49 is Proposed), then start M7: read design.md
+sections 4 and 6 (`output_size`) and plan the chunks. M7 reuses the top-k machinery (running
+winners per (b, c, region), recompute over B*C_out*regions windows); the new part is mapping
+output positions to regions across tiles. Leave top-k per region (k with output_size) out at
+first.
+
+M5 plan: (1) refactor: running top-k merge as a helper, reduction `combine` split into `merge` +
 `finish`; (2) `Stream` with `MaxPool.stream()` / `Reduce.stream()` and tests; (3) docs.
 
 M5 so far:
@@ -21,7 +31,6 @@ M5 so far:
 - Not done (say if wanted): a streaming example in the 1D demo; autocast has no dedicated stream
   test (the stream inherits ambient autocast like the pools).
 
-Next: maintainer review of M5 (D49), then M6 (tile-parallel multi-GPU).
 
 ## M4 (dense reductions): done and approved by the maintainer
 

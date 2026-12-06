@@ -56,7 +56,7 @@ Notes:
   second term includes every intermediate layer kept for backward, not just the `U * C_in * prod(R)`
   gathered input. Both terms are independent of T. The full input may stay on host (CPU / pinned /
   memory-mapped). When R >> S (deep 2D bodies), winner windows overlap heavily, so recomputing each
-  one separately repeats work. Merging overlapping windows is a post-benchmark optimization (M8).
+  one separately repeats work. Merging overlapping windows is a post-benchmark optimization (M8b).
 - All position arithmetic and indices are int64.
 
 ### Variable lengths
@@ -255,7 +255,7 @@ D42):
 
 ## 11. Open questions
 
-1. Tile-parallel API shape (decide at M6).
+1. Tile-parallel API shape (decide at M6, after release, D50).
 2. Exact support for internally padded bodies (deferred until the core is complete, D28).
 3. Dropout in max-pool bodies: rejected for now (D16); revisit if a sound approach turns up.
 4. Whether to keep winner deduplication (D31, after the compile experiment and benchmarks).

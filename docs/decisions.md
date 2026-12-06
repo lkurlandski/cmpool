@@ -207,3 +207,11 @@ review.
   tile; `result()` runs the last partial tile. Chunks are copied to the device with blocking
   copies. *Why:* one way to stream, mirroring the modules' forward; the batch size is redundant
   with the chunks; non-blocking copies from a pinned buffer that the caller refills would race.
+- **D50** (Accepted): Milestone order after M5: M7 (adaptive grid), M8a (benchmarks, prefetch,
+  tile-size default), M9 (padded bodies, starting with a design note), M8b (profile-driven
+  optimizations), then reassess before release. M6 (tile-parallel multi-GPU) and the fused Triton
+  kernel move after release; multi-GPU stays in scope (D7). Moves M9 ahead of release (refines
+  D28's "after the core is complete"). *Why:* M7 completes the pooling API and changes the code M8
+  optimizes; benchmarks decide whether M6 is worth building (one GPU may be transfer-bound) and
+  DDP already covers the common case; bodies with `padding="same"` are the likely biggest
+  adoption barrier.

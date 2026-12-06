@@ -12,7 +12,7 @@ Status: draft. Scope decisions are logged in `decisions.md`.
 - Streaming inference (1D).
 - Multi-GPU: DDP compatibility; tile-parallel search for single huge inputs.
 - `torch.compile` compatibility (first-class, tested from M1).
-- Later, after the core is complete: exact support for internally padded bodies (D28).
+- Exact support for internally padded bodies (D28), planned before release (D50).
 
 ## In the repo, not in the package (`demos/`)
 
@@ -32,7 +32,7 @@ Status: draft. Scope decisions are logged in `decisions.md`.
 
 ## Milestones
 
-Ordering is a suggestion. Each milestone ends with tests passing and docs updated.
+Each milestone ends with tests passing and docs updated. Order after M5 set by D50.
 
 - **M0: Scaffolding.** `git init`, `pyproject.toml` (uv, src layout, BSD-3), ruff, ty (D36),
   pytest markers + hypothesis profiles, one local check script (D32). `_geometry.py` with property
@@ -50,11 +50,16 @@ Ordering is a suggestion. Each milestone ends with tests passing and docs update
 - **M3: Top-k + N-d.** Top-k merging with explicit tie-breaking, 2D/3D tiling with halos, 2D demo.
 - **M4: Dense reductions.** Per-tile checkpointing; mean/sum/logsumexp/attention pooling.
 - **M5: Streaming inference.**
-- **M6: Tile-parallel multi-GPU.**
-- **M7: Adaptive grid pooling.**
-- **M8: Performance.** Benchmarks in `demos/` first, then: prefetch with pinned memory and CUDA
-  streams, winner deduplication (D31), merging overlapping winner windows, an opt-in native
-  `topk` if the stable sort shows up in profiles (D46), optional fused Triton conv + running-max
-  kernel.
-- **M9 (after core): Padded bodies** (D28).
+- **M7: Adaptive grid pooling.** Done before M8 because it changes the search and recompute.
+- **M8a: Performance, part 1.** Benchmarks in `demos/` (memory and time vs input size, against a
+  naive forward and plain gradient checkpointing), prefetch with pinned memory and CUDA streams,
+  default tile size.
+- **M9: Padded bodies** (D28). Starts with a short design note or experiment; if exact support
+  proves very hard, release without it and document the restriction.
+- **M8b: Performance, part 2.** Only what M8a's profiles justify: winner deduplication (D31),
+  merging overlapping winner windows, an opt-in native `topk` (D46).
+- **Reassess before release** (D50): scope, deferred items, open Proposed decisions.
 - **Release**: docs site, examples, PyPI.
+- **After release** (D50): **M6, tile-parallel multi-GPU** (one huge input across devices), if
+  M8a's benchmarks show one GPU is compute-bound rather than transfer-bound, or users ask for it;
+  an optional fused Triton conv + running-max kernel.

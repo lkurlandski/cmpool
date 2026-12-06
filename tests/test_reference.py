@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from cmpool import Geometry
 from cmpool._reference import normalize_lengths
@@ -39,6 +40,22 @@ def test_lengths_crop_each_sample() -> None:
         out = body(x[b : b + 1, :, :n])
         assert torch.equal(v[b], out[0].amax(dim=1))
         assert torch.equal(i[b, :, 0], out[0].argmax(dim=1))
+
+
+@pytest.mark.parametrize(
+    ("ndim", "output_size"), [(1, (1,)), (1, (7,)), (1, (40,)), (2, (3, 5)), (3, (2, 3, 4))]
+)
+def test_grid_matches_torch_adaptive_max_pool(ndim, output_size) -> None:
+    torch.manual_seed(0)
+    x = torch.randn(2, 3, *[11, 9, 7][:ndim], dtype=torch.float64)
+    pool = {1: F.adaptive_max_pool1d, 2: F.adaptive_max_pool2d, 3: F.adaptive_max_pool3d}[ndim]
+    v, i = reference_max_pool(nn.Identity(), x, output_size=output_size)
+    tv, ti = pool(x, output_size, return_indices=True)
+    assert torch.equal(v, tv)
+    flat = torch.zeros_like(ti)
+    for d, n in enumerate(x.shape[2:]):
+        flat = flat * n + i[..., d]
+    assert torch.equal(flat, ti)
 
 
 def test_short_sample_raises_unless_padded() -> None:

@@ -7,6 +7,7 @@ It is deliberately simple. Do not optimize it.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 
 import torch
@@ -101,12 +102,13 @@ def reference_max_pool(
     x: Tensor,
     *,
     k: int | None = None,
+    output_size: tuple[int, ...] | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     geometry: Geometry | None = None,
 ) -> tuple[Tensor, Tensor]:
     """
-    Global (top-k) max pooling over `body`, computed naively one sample at a time.
+    Global, top-k or adaptive-grid max pooling over `body`, computed naively one sample at a time.
 
     Ties go to the earliest position in raster order (D15).
 
@@ -115,17 +117,25 @@ def reference_max_pool(
         x: Input of shape (B, C_in, *N), any device. Samples are moved to the
             device of the body's parameters.
         k: None for global max, else top-k.
+        output_size: None, or one bin count per spatial dim for adaptive max
+            pooling (bins as in `torch.nn.AdaptiveMaxPool*d`). Excludes `k`.
         lengths: (B,) or (B, ndim) valid extents. None means full extent.
         pad_value: Pad samples shorter than the receptive field to it with this
             value (requires `geometry`). If None, short samples raise (D21).
         geometry: If given, short samples are detected before running the body.
 
     Returns:
-        values: (B, C_out), or (B, C_out, k) sorted descending. Carries gradients.
-        indices: int64 output positions, (B, C_out, ndim) or (B, C_out, k, ndim).
+        values: (B, C_out), (B, C_out, k) sorted descending, or
+            (B, C_out, *output_size). Carries gradients.
+        indices: int64 output positions, (B, C_out, ndim), (B, C_out, k, ndim)
+            or (B, C_out, *output_size, ndim).
     """
     if k is not None and k < 1:
         raise ValueError(f"k must be >= 1, got {k}.")
+    if output_size is not None:
+        if k is not None:
+            raise ValueError("Pass k or output_size, not both.")
+        return _reference_grid(body, x, output_size, lengths, pad_value, geometry)
     topk = 1 if k is None else k
 
     values = []
@@ -151,6 +161,39 @@ def reference_max_pool(
     if k is None:
         return v.squeeze(2), i.squeeze(2)
     return v, i
+
+
+def _reference_grid(
+    body: nn.Module,
+    x: Tensor,
+    output_size: tuple[int, ...],
+    lengths: Tensor | None,
+    pad_value: float | None,
+    geometry: Geometry | None,
+) -> tuple[Tensor, Tensor]:
+    """
+    Adaptive max pooling with explicit bins: bin i of n positions split into G
+    is [floor(i*n/G), ceil((i+1)*n/G)).
+    """
+    values = []
+    indices = []
+    for _, _, out in _sample_outputs(body, x, lengths, pad_value, geometry):
+        spatial_out = tuple(out.shape[2:])
+        vals = torch.empty((out.shape[1], *output_size), dtype=out.dtype, device=out.device)
+        idx = torch.empty((out.shape[1], *output_size, len(output_size)), dtype=torch.int64)
+        for cell in itertools.product(*map(range, output_size)):
+            starts = [i * n // g for i, n, g in zip(cell, spatial_out, output_size, strict=True)]
+            stops = [
+                -(-(i + 1) * n // g) for i, n, g in zip(cell, spatial_out, output_size, strict=True)
+            ]
+            box = out[(0, slice(None), *map(slice, starts, stops))]
+            v, local = box.flatten(1).max(dim=1)  # first maximum: earliest in raster order
+            coords = torch.stack(torch.unravel_index(local, box.shape[1:]), dim=-1)
+            vals[(slice(None), *cell)] = v
+            idx[(slice(None), *cell)] = coords.cpu() + torch.tensor(starts)
+        values.append(vals)
+        indices.append(idx)
+    return torch.stack(values), torch.stack(indices).to(next(iter(values)).device)
 
 
 def reference_reduce(

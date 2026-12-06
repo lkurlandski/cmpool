@@ -63,6 +63,7 @@ def max_pool(
     geometry: Geometry | None = None,
     strict: bool = True,
     k: int | None = None,
+    output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -80,6 +81,7 @@ def max_pool(
     geometry: Geometry | None = None,
     strict: bool = True,
     k: int | None = None,
+    output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -97,6 +99,7 @@ def max_pool(
     geometry: Geometry | None = None,
     strict: bool = True,
     k: int | None = None,
+    output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -113,6 +116,7 @@ def max_pool(
     geometry: Geometry | None = None,
     strict: bool = True,
     k: int | None = None,
+    output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -121,7 +125,7 @@ def max_pool(
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
     """
-    Global (top-k) max pooling over `body(x)` in memory independent of the input size.
+    Global, top-k or adaptive-grid max pooling over `body(x)` in constant memory.
 
     Matches the reference semantics (design.md section 2): each sample is pooled
     over its own valid extent, and ties go to the earliest position in raster
@@ -146,6 +150,11 @@ def max_pool(
         k: None for global max pooling. An int keeps the `k` largest values
             per channel, sorted descending; the recompute pass then runs
             B * C_out * k windows.
+        output_size: None for global pooling. An int (broadcast to all
+            spatial dims) or one int per dim gives adaptive max pooling over a
+            grid of that size: bins follow `torch.nn.AdaptiveMaxPool*d` over
+            each sample's valid output positions. The recompute pass then runs
+            B * C_out * prod(output_size) windows. Cannot be combined with `k`.
         lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
             the full extent. Output positions whose window crosses a sample's
             extent are ignored.
@@ -170,12 +179,13 @@ def max_pool(
         return_indices: Also return the winners' output positions.
 
     Returns:
-        values: (B, C_out), or (B, C_out, k) for top-k, on the compute device,
-            in the body's output dtype. Carries gradients to the body's
-            parameters and to `x`.
+        values: (B, C_out), (B, C_out, k) for top-k, or (B, C_out, *output_size)
+            for a grid, on the compute device, in the body's output dtype.
+            Carries gradients to the body's parameters and to `x`.
         indices: If `return_indices`, int64 output positions of shape
-            (B, C_out, ndim), or (B, C_out, k, ndim) for top-k, on the compute
-            device. Map them to input windows with `geometry.input_window`.
+            (B, C_out, ndim), (B, C_out, k, ndim) for top-k, or
+            (B, C_out, *output_size, ndim) for a grid, on the compute device.
+            Map them to input windows with `geometry.input_window`.
 
     Raises:
         ValueError: On bad arguments, a body that static analysis cannot prove
@@ -188,8 +198,8 @@ def max_pool(
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
     return _max_pool(
-        body, x, geometry, strict, k, lengths, pad_value, tile_size, device, compile_options,
-        compiling, return_indices,
+        body, x, geometry, strict, k, output_size, lengths, pad_value, tile_size, device,
+        compile_options, compiling, return_indices,
     )  # fmt: skip
 
 
@@ -200,6 +210,7 @@ def _max_pool(
     geometry: Geometry | None,
     strict: bool,
     k: int | None,
+    output_size: int | Sequence[int] | None,
     lengths: Tensor | None,
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
@@ -210,9 +221,12 @@ def _max_pool(
 ) -> Tensor | tuple[Tensor, Tensor]:
     if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
         raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
+    if k is not None and output_size is not None:
+        raise ValueError("Pass k or output_size, not both: top-k per grid bin is not supported.")
     geometry, device, extents, fill = _prepare(
         body, x, geometry, strict, lengths, pad_value, device
     )
+    grid = None if output_size is None else _grid(output_size, geometry.ndim)
     topk = 1 if k is None else k
     for b, extent in enumerate(extents.tolist()):
         count = math.prod(geometry.num_outputs(extent))
@@ -224,13 +238,36 @@ def _max_pool(
 
     run = _body_runner(body, compile_options, compiling)
     with torch.no_grad():
-        winners = _search(run, body, x, geometry, extents, fill, tile_size, topk, device)
+        winners = _search(run, body, x, geometry, extents, fill, tile_size, topk, grid, device)
     values = _recompute(run, body, x, geometry, winners, fill, device)
-    if k is None:
+    if grid is not None:
+        B, C_out = values.shape[:2]
+        values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, -1)
+    elif k is None:
         values, winners = values.squeeze(2), winners.squeeze(2)
     if return_indices:
         return values, winners
     return values
+
+
+def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
+    """
+    Validate `output_size` and return it as one int per spatial dim.
+    """
+    if isinstance(output_size, int):
+        grid = (output_size,) * ndim
+    elif isinstance(output_size, Sequence):
+        grid = tuple(output_size)
+    else:
+        grid = ()
+    if len(grid) != ndim or any(
+        isinstance(g, bool) or not isinstance(g, int) or g < 1 for g in grid
+    ):
+        raise ValueError(
+            f"output_size must be an int >= 1 or {ndim} such ints (one per spatial dim), got "
+            f"{output_size!r}."
+        )
+    return grid
 
 
 def _call(body: nn.Module, x: Tensor) -> Tensor:
@@ -552,11 +589,16 @@ def _search(
     fill: tuple[Tensor, float] | None,
     tile_size: int | Sequence[int] | None,
     k: int,
+    grid: tuple[int, ...] | None,
     device: torch.device,
 ) -> Tensor:
     """
-    Run `body` tile by tile and return the `k` winning output positions per
-    channel, best first, (B, C_out, k, ndim) int64 on `device`.
+    Run `body` tile by tile and return the winning output positions per channel.
+
+    Returns:
+        (B, C_out, K, ndim) int64 on `device`: the `k` winners best first
+        (K = k), or with a `grid`, the winner of each grid bin in raster order
+        (K = prod(grid)).
     """
     B = x.shape[0]
     ndim = geometry.ndim
@@ -567,13 +609,17 @@ def _search(
     # Raster-order strides over the output grid, for tie-breaking across tiles.
     raster = [math.prod(num_outputs[d + 1 :]) for d in range(ndim)]
     raster = torch.tensor(raster, dtype=torch.int64, device=device)
+    bins = None if grid is None else _adaptive_bins(valid_outputs, grid)
 
     best: tuple[Tensor, Tensor] | None = None
     for tile in plan:
         y = _run_tile(run, body, x, plan, tile, fill, device)
         starts = torch.tensor(tile.out_start, device=device).expand(B, ndim)
-        invalid = _beyond(starts, valid_outputs, per_tile)  # (B, *per_tile)
-        best = _merge_topk(best, y, starts, invalid, k, raster)
+        if bins is None:
+            invalid = _beyond(starts, valid_outputs, per_tile)  # (B, *per_tile)
+            best = _merge_topk(best, y, starts, invalid, k, raster)
+        else:
+            best = _merge_bins(best, y, tile.out_start, bins, raster)
 
     assert best is not None
     return torch.stack(torch.unravel_index(best[1], num_outputs), dim=-1).to(torch.int64)
@@ -634,6 +680,89 @@ def _merge_topk(
     values, flat = values.gather(2, order), flat.gather(2, order)
     order = values.argsort(dim=2, descending=True, stable=True)[..., :k]
     return values.gather(2, order), flat.gather(2, order)
+
+
+def _adaptive_bins(valid_outputs: Tensor, grid: tuple[int, ...]) -> list[tuple[Tensor, Tensor]]:
+    """
+    Adaptive pooling bins per sample and dim, as in `torch.nn.AdaptiveMaxPool*d`.
+
+    Bin i of n positions split into G bins is [floor(i*n/G), ceil((i+1)*n/G)).
+    Bins of neighbors overlap when G does not divide n, and repeat when n < G.
+
+    Args:
+        valid_outputs: (B, ndim) int64 valid output positions per sample.
+        grid: Number of bins per dim.
+
+    Returns:
+        Per dim d, (start, stop) of shape (B, grid[d]) int64, stop exclusive.
+    """
+    bins = []
+    for d, G in enumerate(grid):
+        n = valid_outputs[:, d : d + 1]  # (B, 1)
+        i = torch.arange(G, device=n.device)  # (G,)
+        bins.append(((i * n) // G, ((i + 1) * n + G - 1) // G))
+    return bins
+
+
+def _merge_bins(
+    best: tuple[Tensor, Tensor] | None,
+    y: Tensor,
+    out_start: tuple[int, ...],
+    bins: list[tuple[Tensor, Tensor]],
+    raster: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """
+    Merge one tile's outputs into the running winner of each adaptive grid bin.
+
+    Ties go to the earliest position in global raster order.
+
+    Args:
+        best: Running (values, flat positions), each (B, C_out, prod(grid)) in
+            raster order over the grid, or None before the first tile.
+        y: (B, C_out, *per_tile) body output of the tile.
+        out_start: Global output position of the tile's first element.
+        bins: Per dim, (start, stop) of shape (B, G_d); see `_adaptive_bins`.
+        raster: (ndim,) int64 raster-order strides over the global output grid.
+
+    Returns:
+        The updated running (values, flat positions). A bin that has met no
+        position yet holds -inf.
+    """
+    B = y.shape[0]
+    ndim = len(bins)
+    # Bins are boxes, so the max over a bin is a max over one dim at a time.
+    # Reduce the last dim first: max returns the first maximum, so each step
+    # keeps the earliest position along its dim among those tied, and the
+    # result is the earliest in raster order. Positions outside every bin
+    # (invalid ones included) are masked per dim.
+    # NOTE: the first step materializes G_last copies of the tile output.
+    values = y  # (B, C_out, *t_<d, t_d, *G_>d)
+    coords: Tensor | None = None  # (B, C_out, *t_<d, t_d, *G_>d, ndim - 1 - d) local coordinates
+    for d in reversed(range(ndim)):
+        start, stop = bins[d]  # (B, G_d)
+        G, t = start.shape[1], values.shape[2 + d]
+        pos = out_start[d] + torch.arange(t, device=y.device)  # (t_d,)
+        member = (start.unsqueeze(2) <= pos) & (pos < stop.unsqueeze(2))  # (B, G_d, t_d)
+        member = member.view(B, 1, *([1] * d), G, t, *([1] * (ndim - 1 - d)))
+        values = torch.where(member, values.unsqueeze(2 + d), -math.inf)  # G_d copies
+        values, arg = values.max(dim=3 + d)  # (B, C_out, *t_<d, G_d, *G_>d)
+        if coords is None:
+            coords = arg.unsqueeze(-1)
+        else:
+            shape = (*coords.shape[: 2 + d], G, *coords.shape[2 + d :])
+            index = (
+                arg.unsqueeze(3 + d).unsqueeze(-1).expand(*arg.shape[: 3 + d], 1, *shape[4 + d :])
+            )
+            found = coords.unsqueeze(2 + d).expand(shape).gather(3 + d, index).squeeze(3 + d)
+            coords = torch.cat([arg.unsqueeze(-1), found], dim=-1)
+    assert coords is not None
+    values, coords = values.flatten(2), coords.flatten(2, -2)  # (B, C_out, K), (B, C_out, K, ndim)
+    start = torch.tensor(out_start, device=y.device)
+    flat = ((coords + start) * raster).sum(-1)  # (B, C_out, K)
+    if best is None:
+        return values, flat
+    better = (values > best[0]) | ((values == best[0]) & (flat < best[1]))
+    return torch.where(better, values, best[0]), torch.where(better, flat, best[1])
 
 
 ################################################################################

@@ -2,16 +2,28 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M7 (adaptive grid), not started
+## Current milestone: M7 (adaptive grid)
 
 Milestone order from here (D50): M7 (adaptive grid) -> M8a (benchmarks, prefetch, tile-size
 default) -> M9 (padded bodies; design note first) -> M8b (profile-driven optimizations) ->
 reassess before release. M6 and the Triton kernel come after release.
 
-Next session: start M7: read design.md sections 4 and 6 (`output_size`) and plan the chunks. M7
-reuses the top-k machinery (running winners per (b, c, region), recompute over
-B*C_out*regions windows); the new part is mapping output positions to regions across tiles.
-Leave top-k per region (k with output_size) out at first.
+M7 plan (D51, Proposed): (1) `functional.max_pool(output_size=)` and the reference, with
+equivalence tests; (2) `MaxPool(output_size=)`, `verify`, streams reject a grid, compile,
+autocast and constant-memory tests; (3) demo option and docs (design sections 3, 4, 6).
+Top-k per bin stays out.
+
+M7 so far:
+
+- Chunk 1 done. `output_size` on `functional.max_pool`: per-sample adaptive bins
+  (`_adaptive_bins`), per-tile per-bin max one dim at a time with earliest-raster ties
+  (`_merge_bins`), elementwise merge across tiles, recompute reused with
+  `B*C_out*prod(output_size)` windows. `reference_max_pool(output_size=)` uses explicit bins and
+  is checked against `F.adaptive_max_pool{1,2,3}d`. Tests: hypothesis equivalence 1D/2D/3D now
+  draws global / top-k / grid (thorough profile passes), grid of ones equals global, tile-size
+  invariance, shapes, grids finer than the outputs, per-sample bins, cross-tile ties, bad args.
+
+Next: chunk 2.
 
 ## M5 (streaming inference): done and approved by the maintainer
 

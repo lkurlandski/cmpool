@@ -50,12 +50,15 @@ def _grads(body: nn.Module, x: Tensor, values: Tensor) -> list[Tensor]:
     return list(torch.autograd.grad((values * weights).sum(), params))
 
 
-def _draw_k(data, geometry: Geometry, lengths: list) -> int | None:
+def _draw_mode(data, geometry: Geometry, lengths: list) -> dict:
     """
-    None (global max) or a k that every sample has enough output positions for.
+    Keyword arguments for global max, top-k (a k that every sample has enough
+    output positions for) or an adaptive grid (possibly finer than the outputs).
     """
     fewest = min(math.prod(geometry.num_outputs(n)) for n in lengths)
-    return data.draw(st.none() | st.integers(1, min(fewest, 6)), label="k")
+    k = st.none() | st.integers(1, min(fewest, 6))
+    grid = st.tuples(*[st.integers(1, 6)] * geometry.ndim)
+    return data.draw(st.builds(dict, k=k) | st.builds(dict, output_size=grid), label="mode")
 
 
 def _assert_matches_reference(body: nn.Module, x: Tensor, geometry: Geometry, **kwargs) -> None:
@@ -90,9 +93,9 @@ def test_matches_reference_1d(layers, batch, extra, tile_size, seed, data) -> No
     body = _body(layers, 2, seed)
     torch.manual_seed(seed)
     x = torch.randn(batch, 2, n, dtype=torch.float64)
-    k = _draw_k(data, geometry, lengths)
+    mode = _draw_mode(data, geometry, lengths)
     _assert_matches_reference(
-        body, x, geometry, k=k, lengths=torch.tensor(lengths), tile_size=tile_size
+        body, x, geometry, **mode, lengths=torch.tensor(lengths), tile_size=tile_size
     )
 
 
@@ -113,9 +116,9 @@ def test_matches_reference_2d(layers, extra, tile_size, seed, data) -> None:
     body = _body(layers, 2, seed, ndim=2)
     torch.manual_seed(seed)
     x = torch.randn(2, 2, *size, dtype=torch.float64)
-    k = _draw_k(data, geometry, lengths)
+    mode = _draw_mode(data, geometry, lengths)
     _assert_matches_reference(
-        body, x, geometry, k=k, lengths=torch.tensor(lengths), tile_size=tile_size
+        body, x, geometry, **mode, lengths=torch.tensor(lengths), tile_size=tile_size
     )
 
 
@@ -137,9 +140,9 @@ def test_matches_reference_3d(layers, extra, tile_size, seed, data) -> None:
     body = _body(layers, 2, seed, ndim=3)
     torch.manual_seed(seed)
     x = torch.randn(2, 2, *size, dtype=torch.float64)
-    k = _draw_k(data, geometry, lengths)
+    mode = _draw_mode(data, geometry, lengths)
     _assert_matches_reference(
-        body, x, geometry, k=k, lengths=torch.tensor(lengths), tile_size=tile_size
+        body, x, geometry, **mode, lengths=torch.tensor(lengths), tile_size=tile_size
     )
 
 
@@ -198,6 +201,70 @@ def test_returns_values_only_by_default() -> None:
 
 
 ################################################################################
+# Adaptive grid
+################################################################################
+
+
+def test_grid_of_ones_equals_global_max() -> None:
+    layers = [(3, 2, 1)]
+    body = _body(layers, 2, 0, ndim=2)
+    x = torch.randn(2, 2, 17, 23, dtype=torch.float64)
+    v, i = max_pool(body, x, tile_size=6, return_indices=True)
+    gv, gi = max_pool(body, x, output_size=1, tile_size=6, return_indices=True)
+    assert torch.equal(gv, v[..., None, None])
+    assert torch.equal(gi, i[..., None, None, :])
+
+
+@pytest.mark.parametrize("tile_size", [1, 4, 7, 1000])
+def test_grid_tile_size_does_not_change_results(tile_size) -> None:
+    layers = [(3, 2, 1)]
+    body = _body(layers, 2, 0, ndim=2)
+    x = torch.randn(2, 2, 31, 19, dtype=torch.float64)
+    v, i = max_pool(body, x, output_size=(4, 3), return_indices=True)
+    tv, ti = max_pool(body, x, output_size=(4, 3), tile_size=tile_size, return_indices=True)
+    assert torch.equal(ti, i)
+    assert torch.equal(tv, v)
+
+
+def test_grid_shapes() -> None:
+    x = torch.randn(2, 2, 20, 30).double()
+    body = _body([(3, 1, 1)], 2, 0, ndim=2)
+    v, i = max_pool(body, x, output_size=(2, 5), return_indices=True)
+    assert v.shape == (2, 3, 2, 5)
+    assert i.shape == (2, 3, 2, 5, 2)
+    assert max_pool(body, x, output_size=4).shape == (2, 3, 4, 4)  # an int is broadcast
+
+
+def test_grid_finer_than_the_outputs_repeats_positions() -> None:
+    # 3 output positions into 6 bins: each position fills two bins, as in torch.
+    x = torch.tensor([[[1.0, 3.0, 2.0]]], dtype=torch.float64)
+    v, i = max_pool(_identity_body(1), x, output_size=6, return_indices=True)
+    assert v.tolist() == [[[1.0, 1.0, 3.0, 3.0, 2.0, 2.0]]]
+    assert i[..., 0].tolist() == [[[0, 0, 1, 1, 2, 2]]]
+
+
+def test_grid_bins_follow_each_samples_length() -> None:
+    x = torch.arange(12, dtype=torch.float64).view(1, 1, 12).repeat(2, 1, 1)
+    _, i = max_pool(
+        _identity_body(1), x, output_size=3, lengths=torch.tensor([12, 6]), return_indices=True
+    )
+    assert i[..., 0].tolist() == [[[3, 7, 11]], [[1, 3, 5]]]
+
+
+@pytest.mark.parametrize("output_size", [0, -1, 2.0, True, (2,), (2, 2, 2), (2, None)])
+def test_bad_output_size_raises(output_size) -> None:
+    x = torch.randn(1, 2, 20, 20).double()
+    with pytest.raises(ValueError, match="output_size must be"):
+        max_pool(_body([(3, 1, 1)], 2, 0, ndim=2), x, output_size=output_size)
+
+
+def test_k_with_output_size_raises() -> None:
+    x = torch.randn(1, 2, 20).double()
+    with pytest.raises(ValueError, match="k or output_size"):
+        max_pool(_body([(3, 1, 1)], 2, 0), x, k=2, output_size=2)
+
+
+################################################################################
 # Ties
 ################################################################################
 
@@ -244,6 +311,22 @@ def test_top_k_ties_keep_raster_order_across_tiles_in_2d() -> None:
         )  # fmt: skip
         assert v.tolist() == [[[2.0, 1.0, 1.0, 1.0, 1.0]]]
         assert i.tolist() == [[[[7, 7], [0, 5], [0, 7], [1, 0], [3, 3]]]]
+
+
+def test_grid_ties_keep_raster_order_within_bins_across_tiles_in_2d() -> None:
+    # 2x2 grid over 8x8: bin (0, 0) holds (1, 0) and (0, 3); with 2x2 tiles,
+    # (1, 0) is visited first but (0, 3) is earlier in raster order. Bin
+    # (1, 1) has two tied maxima in one tile.
+    x = torch.zeros(1, 1, 8, 8, dtype=torch.float64)
+    for p in [(1, 0), (0, 3), (6, 7), (7, 6)]:
+        x[(0, 0, *p)] = 1.0
+    for tile_size in [1, 2, 3, 8]:
+        _, i = max_pool(
+            _identity_body(2), x, geometry=Geometry((1, 1)), output_size=2, tile_size=tile_size,
+            return_indices=True,
+        )  # fmt: skip
+        assert i[0, 0, 0, 0].tolist() == [0, 3]
+        assert i[0, 0, 1, 1].tolist() == [6, 7]
 
 
 ################################################################################

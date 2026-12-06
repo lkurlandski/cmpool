@@ -2,13 +2,15 @@
 Dense reductions over output positions (design.md section 5): sum, mean,
 logsumexp and attention pooling.
 
-Each reduction splits into a per-tile partial and a combine step, so a pool
-can reduce one tile at a time and only keep small partials. `AttentionPool`
+Each reduction splits into a per-tile partial, a merge of partials and a
+finishing step, so a pool can reduce one tile at a time and only keep small
+partials (or, when streaming, one running partial). `AttentionPool`
 also works as a plain layer on a fully materialized output.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 import torch
@@ -110,24 +112,41 @@ def tile_partial(op: ReduceOp, y: Tensor, invalid: Tensor) -> tuple[Tensor, ...]
         return best, weights.sum(dim=1), torch.einsum("bcp,bp->bc", y, weights)
 
 
-def combine(op: ReduceOp, partials: list[tuple[Tensor, ...]], counts: Tensor) -> Tensor:
+def merge(op: ReduceOp, partials: Sequence[tuple[Tensor, ...]]) -> tuple[Tensor, ...]:
     """
-    Combine the partials of all tiles into the reduction.
+    Merge the partials of several tiles into one partial of the same form.
 
     Args:
-        partials: One `tile_partial` result per tile.
+        partials: `tile_partial` (or `merge`) results.
+
+    Returns:
+        One partial covering all their positions.
+    """
+    stacked = [torch.stack(parts) for parts in zip(*partials, strict=True)]  # (T, B, ...)
+    if op in ("sum", "mean"):
+        return (stacked[0].sum(dim=0),)
+    if op == "logsumexp":
+        return (stacked[0].logsumexp(dim=0),)
+    best, total, weighted = stacked  # (T, B), (T, B), (T, B, C)
+    top = best.amax(dim=0)  # (B,)
+    scale = (best - top).exp()  # (T, B)
+    return top, (scale * total).sum(dim=0), (scale.unsqueeze(2) * weighted).sum(dim=0)
+
+
+def finish(op: ReduceOp, partial: tuple[Tensor, ...], counts: Tensor) -> Tensor:
+    """
+    Turn the partial of all positions into the reduction.
+
+    Args:
+        partial: `merge` result over all tiles.
         counts: (B,) number of valid positions per sample (used by mean).
 
     Returns:
         (B, C).
     """
-    stacked = [torch.stack(parts) for parts in zip(*partials, strict=True)]  # (T, B, ...)
-    if op == "sum":
-        return stacked[0].sum(dim=0)
     if op == "mean":
-        return stacked[0].sum(dim=0) / counts.unsqueeze(1).to(stacked[0].dtype)
-    if op == "logsumexp":
-        return stacked[0].logsumexp(dim=0)
-    best, total, weighted = stacked  # (T, B), (T, B), (T, B, C)
-    scale = (best - best.amax(dim=0)).exp()  # (T, B)
-    return (scale.unsqueeze(2) * weighted).sum(dim=0) / (scale * total).sum(dim=0).unsqueeze(1)
+        return partial[0] / counts.unsqueeze(1).to(partial[0].dtype)
+    if isinstance(op, AttentionPool):
+        _, total, weighted = partial
+        return weighted / total.unsqueeze(1)
+    return partial[0]

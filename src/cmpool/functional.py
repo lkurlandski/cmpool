@@ -36,7 +36,8 @@ from cmpool._reference import normalize_lengths
 from cmpool.analysis import analyze
 from cmpool.reductions import ReduceOp
 from cmpool.reductions import check_op
-from cmpool.reductions import combine
+from cmpool.reductions import finish
+from cmpool.reductions import merge
 from cmpool.reductions import tile_partial
 from cmpool.validation import probe
 
@@ -385,7 +386,7 @@ def _reduce(
         ]
     else:
         partials = [partial(x, tile) for tile in plan]
-    return combine(op, partials, valid_outputs.prod(dim=1))
+    return finish(op, merge(op, partials), valid_outputs.prod(dim=1))
 
 
 ################################################################################
@@ -544,45 +545,72 @@ def _search(
     raster = [math.prod(num_outputs[d + 1 :]) for d in range(ndim)]
     raster = torch.tensor(raster, dtype=torch.int64, device=device)
 
-    best_values: Tensor | None = None
-    best_flat = torch.empty(0)
+    best: tuple[Tensor, Tensor] | None = None
     for tile in plan:
         y = _run_tile(run, body, x, plan, tile, fill, device)
         starts = torch.tensor(tile.out_start, device=device).expand(B, ndim)
         invalid = _beyond(starts, valid_outputs, per_tile)  # (B, *per_tile)
-        y = y.masked_fill(invalid.unsqueeze(1), -math.inf)
+        best = _merge_topk(best, y, starts, invalid, k, raster)
 
-        # NOTE: within a tile, local raster order agrees with global raster
-        # order, so max (which returns the first maximum) and a stable sort
-        # break ties correctly. Across tiles it does not in N-d, so the merge
-        # compares positions explicitly.
-        # NOTE: torch.topk does not promise which tied elements it returns or
-        # their order, hence the full stable sort for k > 1. It costs more than
-        # topk on large tiles; if profiling shows it matters, add an opt-in flag
-        # for native topk with ties broken arbitrarily (D46).
-        y = y.flatten(2)  # (B, C_out, P)
-        if k == 1:
-            values, local = y.max(dim=2, keepdim=True)  # (B, C_out, 1)
-        else:
-            values, local = torch.sort(y, dim=2, descending=True, stable=True)
-            values, local = values[..., :k], local[..., :k]  # (B, C_out, k')
-        # fmt: off
-        coords = torch.stack(torch.unravel_index(local, per_tile), dim=-1)  # (B, C_out, k', ndim)
-        flat = ((coords + starts.view(B, 1, 1, ndim)) * raster).sum(-1)     # (B, C_out, k')
-        # fmt: on
-        if best_values is None:
-            best_values, best_flat = values, flat
-        else:
-            # Order candidates by position, then stably by value: ties keep the earliest.
-            values = torch.cat([best_values, values], dim=2)
-            flat = torch.cat([best_flat, flat], dim=2)
-            order = flat.argsort(dim=2)
-            values, flat = values.gather(2, order), flat.gather(2, order)
-            order = values.argsort(dim=2, descending=True, stable=True)[..., :k]
-            best_values, best_flat = values.gather(2, order), flat.gather(2, order)
+    assert best is not None
+    return torch.stack(torch.unravel_index(best[1], num_outputs), dim=-1).to(torch.int64)
 
-    assert best_values is not None
-    return torch.stack(torch.unravel_index(best_flat, num_outputs), dim=-1).to(torch.int64)
+
+def _merge_topk(
+    best: tuple[Tensor, Tensor] | None,
+    y: Tensor,
+    starts: Tensor,
+    invalid: Tensor,
+    k: int,
+    raster: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """
+    Merge one tile's outputs into the running top-k per (b, c).
+
+    Ties go to the earliest position in global raster order.
+
+    Args:
+        best: Running (values (B, C_out, k'), flat positions (B, C_out, k'))
+            sorted best first, or None before the first tile.
+        y: (B, C_out, *per_tile) body output of the tile.
+        starts: (B, ndim) global output position of the tile's first element.
+        invalid: (B, *per_tile) bool, True at positions to leave out.
+        k: Number of winners to keep.
+        raster: (ndim,) int64 raster-order strides over the global output grid.
+
+    Returns:
+        The updated running (values, flat positions); only `k` are kept.
+    """
+    B, ndim = starts.shape
+    per_tile = tuple(y.shape[2:])
+    y = y.masked_fill(invalid.unsqueeze(1), -math.inf)
+    # NOTE: within a tile, local raster order agrees with global raster
+    # order, so max (which returns the first maximum) and a stable sort
+    # break ties correctly. Across tiles it does not in N-d, so the merge
+    # compares positions explicitly.
+    # NOTE: torch.topk does not promise which tied elements it returns or
+    # their order, hence the full stable sort for k > 1. It costs more than
+    # topk on large tiles; if profiling shows it matters, add an opt-in flag
+    # for native topk with ties broken arbitrarily (D46).
+    y = y.flatten(2)  # (B, C_out, P)
+    if k == 1:
+        values, local = y.max(dim=2, keepdim=True)  # (B, C_out, 1)
+    else:
+        values, local = torch.sort(y, dim=2, descending=True, stable=True)
+        values, local = values[..., :k], local[..., :k]  # (B, C_out, k')
+    # fmt: off
+    coords = torch.stack(torch.unravel_index(local, per_tile), dim=-1)  # (B, C_out, k', ndim)
+    flat = ((coords + starts.view(B, 1, 1, ndim)) * raster).sum(-1)     # (B, C_out, k')
+    # fmt: on
+    if best is None:
+        return values, flat
+    # Order candidates by position, then stably by value: ties keep the earliest.
+    values = torch.cat([best[0], values], dim=2)
+    flat = torch.cat([best[1], flat], dim=2)
+    order = flat.argsort(dim=2)
+    values, flat = values.gather(2, order), flat.gather(2, order)
+    order = values.argsort(dim=2, descending=True, stable=True)[..., :k]
+    return values.gather(2, order), flat.gather(2, order)
 
 
 ################################################################################

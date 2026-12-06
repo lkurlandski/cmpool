@@ -22,7 +22,7 @@ M5 plan: (1) refactor: running top-k merge as a helper, reduction `combine` spli
 
 M5 so far:
 
-- All three chunks done. `src/cmpool/streaming.py`: `Stream` (D49, Proposed) with
+- All three chunks done. `src/cmpool/streaming.py`: `Stream` (D49) with
   `update(chunk)`, `result(return_indices=)` (non-consuming, callable mid-stream) and `length`.
   It fills a one-tile device buffer and folds each full tile into the running top-k or reduction
   partial, so the body sees one shape. Design section 7 describes it.

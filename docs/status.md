@@ -42,9 +42,11 @@ M8a so far:
 Scope of the benchmarks (D52): max, mean and attention, each in 1D, 2D and 3D, memory and time;
 the full suite comes after the tile-size default.
 
-Next session: chunk 4, tile size. First measure whether a smaller last tile per dim (eager)
-helps enough to matter (maintainer: decide on compile workarounds only if it does); then a
-much larger, per-dim default tile bounded by memory.
+- Chunk 4 step 1 done (experiment, no code kept): a smaller last tile gives no gain in 1D/2D
+  and 5-10% (max) / 18-29% (mean) in 3D at 188^3 tiles (`docs/experiments/m8a-profile.md`).
+  Waiting for the maintainer: pursue it (and a compile workaround) or not.
+
+Next session: chunk 4 step 2: a much larger, per-dim default tile bounded by memory.
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

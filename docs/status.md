@@ -12,6 +12,21 @@ Next session: plan M8a. Roadmap: benchmarks in `demos/benchmarks/` (peak memory 
 size, against a naive forward and plain gradient checkpointing), prefetch with pinned memory and
 CUDA streams, a measured default tile size (D27). Benchmarks run only on idle GPUs (D33).
 
+M8a plan: (1) benchmark harness (memory and time vs input size; cmpool vs naive vs plain
+checkpointing; GPU idle check); (2) profile the baseline (host slicing, copies, body, merge,
+recompute): transfer- or compute-bound?; (3) prefetch: maintainer is unsure it is needed. Try it
+only if simple and reliable, and keep it only if the benchmark shows a gain; (4) default tile size
+from a sweep, docs.
+
+Next session: chunk 1. Sketch: `demos/benchmarks/bench.py`; bodies as `nn.Sequential` (1D:
+byte embedding + gated conv k=s=512 as in the demo, and a deeper strided 1D stack; 2D: the
+image2d demo body); ops max and mean; methods cmpool (`MaxPool`/`Reduce`), naive (whole input
+to device, body, amax/mean), `checkpoint_sequential` per layer; every method starts from pinned
+host input; training step time (median after warmup) and peak memory over the pre-step
+baseline; OOM recorded and larger sizes skipped; JSON out plus a printed table. Idle check
+(D33): refuse if any GPU is busy or the benchmark GPU holds memory (GPUs 2-3 often hold ~40 GB
+of other users' memory at 0% utilization; not counted as busy). Ask before long runs.
+
 ## M7 (adaptive grid): done and approved by the maintainer
 
 M7 plan (D51): (1) `functional.max_pool(output_size=)` and the reference, with

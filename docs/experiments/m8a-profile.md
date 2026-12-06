@@ -103,6 +103,35 @@ seq1d-gated 3M, max        2^20      8.2 ms       8.0 ms
 - The waste the last tile can save grows with the tile size relative to the input (up to almost
   one tile per dim), so a larger default tile (step 2) makes this matter more, mostly in 3D.
 
+## Chunk 4, step 2: tile-size sweep
+
+`demos/benchmarks/bench.py --tile-sizes ...`, idle GPUs (checked before and after each case),
+B=4, training step, median of 5 steps. Time in ms / peak memory in MiB. Eager bodies, so the last
+tile is cut (D53).
+
+```
+tile volume        2^16        2^18       2^19       2^20       2^22        2^24       naive
+1D gated, max      172/30      34/91      23/175     27/346     28/1372     40/5380    101/7189
+1D deep, max       206/55      59/101     45/201     67/401     75/1601     93/6272    294/11778
+1D gated, mean     295/32      97/116     94/229     128/652    114/1800    137/7189   100/7189
+1D deep, mean      451/48      215/186    252/370    307/738    340/2946    388/11778  296/11778
+2D, max            313/24      77/33      -          38/134     23/528      27/1917    25/1728
+2D, mean           1020/8      137/27     -          60/108     56/432      51/1725    24/1728
+```
+
+3D (512^3; sides 64, 101, 161, 176, 256, 352):
+
+```
+side               64          101        161        176        256         352        naive
+3D, max            14138/475   663/475    138/475    106/475    76/675      75/1704    54/4608
+3D, mean           37958/96    1672/28    259/131    253/176    151/551     132/1449   54/4608
+```
+
+Chosen default (D54): 2^19 in 1D, 1024^2 in 2D, 256^3 in 3D, each side at least 4 halos and R.
+At the default, against naive: 1D max 4-6.5x faster; 1D mean on par to 15% faster; 2D max
+1-1.5x slower (2D timings are noisy); 2D mean 2.5x slower; 3D max 1.4x and 3D mean 2.8x slower.
+Memory is 7-60x lower than naive at these sizes and stays flat as inputs grow.
+
 ## Consequences for M8a
 
 - Chunk 3 (prefetch): justified for 2D/3D by finding 7; measure whether a copy stream hides the

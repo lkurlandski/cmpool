@@ -247,3 +247,13 @@ review.
   for 3D mean, and more with larger tiles. Under compile, cut tiles would add shapes, and running
   them eagerly would leave inputs smaller than one tile (common with a large default tile) never
   compiled. The maintainer asked for the simplest choice and not to spend more on it now.
+- **D54** (Proposed; D27 left the default to measurement): Default tile size. A tile of 2^19
+  input elements per sample in 1D, 2^20 (1024^2) in 2D and 2^24 (256^3) in 3D and above;
+  each side is raised to at least `4 * (R - S)` (4 halos) and to `R`. *Why:* the M8a sweep
+  (`docs/experiments/m8a-profile.md`; B=4, three bodies, max and mean): the old 2^16 was 2-250x
+  slower than the best tile. The best volume grows with the dims because halos cost more in more
+  dims. The chosen sizes are within about 20% of the fastest tile measured for each case, at a
+  few hundred MiB for B=4, except 2D max (38 ms vs 23 ms at 2048^2, which takes 4x the memory;
+  2D timings at 1024^2 ranged 23-38 ms across runs). The halo floor guards bodies with large overlaps; it does not change
+  the measured bodies' tiles. Memory depends on the body's width, which the default cannot see:
+  users with wide bodies lower `tile_size`.

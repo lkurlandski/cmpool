@@ -48,7 +48,16 @@ the full suite comes after the tile-size default.
   bodies keep full padded tiles. Implemented in `_run_tile`; a verify test switched from sum to
   logsumexp (its invalid body only showed through padding).
 
-Next session: chunk 4 step 2: a much larger, per-dim default tile bounded by memory.
+- Chunk 4 step 2 done: tile-size sweep (idle GPUs; `bench.py --tile-sizes`). D54 (Proposed):
+  default tile 2^19 in 1D, 1024^2 in 2D, 256^3 in 3D, each side at least 4 halos and R. Old
+  default was 2-250x slower than the best tile. Results in `docs/experiments/m8a-profile.md`.
+
+M8a is complete pending maintainer review: D52 (scope), D53 (cut last tile, eager), D54
+(default tile, Proposed).
+
+Next: maintainer review of M8a. Then build the full benchmark suite (D52: max, mean, attention
+in 1D/2D/3D vs naive and checkpointing, memory and time vs input size) and decide how to present
+the time cost; or M9 (padded bodies) per D50.
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

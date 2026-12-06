@@ -47,8 +47,10 @@ __all__ = [
     "reduce",
 ]
 
-# Default tile volume in input elements per sample (D27). Tuned in M8.
-_DEFAULT_TILE_VOLUME = 2**16
+# Default tile volume in input elements per sample, by number of spatial dims
+# (D27, D54). Measured in M8a: the best volume grows with the dims, since halos
+# cost more in more dims.
+_DEFAULT_TILE_VOLUME = {1: 2**19, 2: 2**20, 3: 2**24}
 
 
 ################################################################################
@@ -508,8 +510,13 @@ def _tile_size(geometry: Geometry, tile_size: int | Sequence[int] | None) -> int
     """
     if tile_size is not None:
         return tile_size
-    side = round(_DEFAULT_TILE_VOLUME ** (1 / geometry.ndim))
-    return tuple(max(side, r) for r in geometry.receptive_field)
+    volume = _DEFAULT_TILE_VOLUME.get(geometry.ndim, _DEFAULT_TILE_VOLUME[3])
+    side = round(volume ** (1 / geometry.ndim))
+    # At least 4 halos per dim, so overlapping inputs stay a modest share of the tile.
+    return tuple(
+        max(side, 4 * (r - s), r)
+        for r, s in zip(geometry.receptive_field, geometry.stride, strict=True)
+    )
 
 
 def _valid_outputs(geometry: Geometry, extents: Tensor, device: torch.device) -> Tensor:

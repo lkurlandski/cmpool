@@ -30,6 +30,7 @@ import statistics
 import subprocess
 import time
 from collections.abc import Callable
+from typing import cast
 
 import torch
 from torch import Tensor
@@ -37,6 +38,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint_sequential
 
 import cmpool
+from cmpool.reductions import ReduceOp
 
 METHODS = ("cmpool", "naive", "checkpoint")
 
@@ -178,7 +180,7 @@ def make_forward(
     if method == "cmpool":
         if op == "max":
             return cmpool.MaxPool(body, tile_size=tile_size)
-        return cmpool.Reduce(body, op=op, tile_size=tile_size)
+        return cmpool.Reduce(body, op=cast(ReduceOp, op), tile_size=tile_size)
 
     def forward(x: Tensor) -> Tensor:
         x = x.to(device, non_blocking=True)
@@ -208,6 +210,7 @@ def measure(
 
     `model` holds every parameter the step trains, with the linear head as `model["head"]`.
     """
+    head = model.get_submodule("head")
     device = next(model.parameters()).device
     times = []
     peak = 0
@@ -218,7 +221,7 @@ def measure(
         torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
         with torch.autocast("cuda", torch.bfloat16, enabled=autocast):
-            loss = model["head"](forward(x)).float().sum()
+            loss = head(forward(x)).float().sum()
         loss.backward()
         torch.cuda.synchronize(device)
         if i >= warmup:
@@ -240,7 +243,9 @@ def main() -> None:
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--sizes", type=int, nargs="+", help="input length or side")
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--tile-size", type=int, help="cmpool tile size; default: cmpool's")
+    parser.add_argument(
+        "--tile-sizes", type=int, nargs="+", help="cmpool tile sizes per dim; default: cmpool's"
+    )
     parser.add_argument("--fp32", action="store_true", help="no bf16 autocast")
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=5)
@@ -264,18 +269,25 @@ def main() -> None:
     model.to(device)
     sizes = args.sizes or DEFAULT_SIZES[args.case]
 
+    runs = []  # (method, tile size)
+    for method in args.methods:
+        tiles = (args.tile_sizes or [None]) if method == "cmpool" else [None]
+        runs += [(method, tile) for tile in tiles]
     results = []
     failed = set()
-    print(f"{'size':>12} {'method':>10} {'time (s)':>10} {'peak (MiB)':>11}")
+    print(f"{'size':>12} {'method':>10} {'tile':>9} {'time (s)':>10} {'peak (MiB)':>11}")
     for size in sizes:
         shape = (args.batch_size, in_channels, *[size] * ndim)
         x = torch.empty(shape, dtype=torch.uint8).pin_memory().random_(0, 256)
-        for method in args.methods:
-            row = {"size": size, "method": method, "time_s": None, "peak_mib": None, "oom": False}
-            if method in failed:
+        for method, tile in runs:
+            row = {
+                "size": size, "method": method, "tile_size": tile,
+                "time_s": None, "peak_mib": None, "oom": False,
+            }  # fmt: skip
+            if (method, tile) in failed:
                 row["oom"] = None  # skipped after a smaller size ran out of memory
             else:
-                forward = make_forward(method, body, op, args.tile_size)
+                forward = make_forward(method, body, op, tile)
                 try:
                     row["time_s"], row["peak_mib"] = measure(
                         forward, model, x,
@@ -283,7 +295,7 @@ def main() -> None:
                     )  # fmt: skip
                 except torch.OutOfMemoryError:
                     row["oom"] = True
-                    failed.add(method)
+                    failed.add((method, tile))
                 model.zero_grad(set_to_none=True)
                 torch.cuda.empty_cache()
             results.append(row)
@@ -293,7 +305,8 @@ def main() -> None:
                 status = "OOM"
             else:
                 status = f"{row['time_s']:>10.3f} {row['peak_mib']:>11.1f}"
-            print(f"{size:>12,} {method:>10} {status}", flush=True)
+            tile_text = "default" if tile is None else str(tile)
+            print(f"{size:>12,} {method:>10} {tile_text:>9} {status}", flush=True)
         del x
 
     busy_after = None if args.skip_idle_check else gpu_busy(device, samples=1)

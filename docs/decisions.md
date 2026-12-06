@@ -257,3 +257,8 @@ review.
   2D timings at 1024^2 ranged 23-38 ms across runs). The halo floor guards bodies with large overlaps; it does not change
   the measured bodies' tiles. Memory depends on the body's width, which the default cannot see:
   users with wide bodies lower `tile_size`.
+- **D55** (Accepted, supersedes D33): Benchmarks need one free GPU, not idle GPUs. The benchmark
+  picks the first GPU with no other process and at most 5% utilization (or checks the one given
+  with `--gpu`), refuses to run if there is none, and records whether another process appeared
+  on it by the end. Other GPUs may be busy. *Why:* a benchmark uses one GPU; on the shared
+  server some GPU is nearly always busy, and waiting for all of them stalled the benchmarks.

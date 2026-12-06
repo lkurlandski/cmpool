@@ -15,8 +15,9 @@ Time is the median wall time of the measured steps after warmup; memory is the
 step's peak device memory above what was allocated before it. After an OOM a
 method skips the larger sizes.
 
-Benchmarks run only on idle GPUs: the script refuses to start if any GPU is
-busy, or if the benchmark GPU holds memory (other GPUs may hold idle memory).
+Benchmarks run on one free GPU (D55): no other process on it and no load. By
+default the script picks the first free GPU and refuses to run if there is none;
+other GPUs may be busy.
 
 Run: uv run python demos/benchmarks/bench.py --case seq1d-gated [--op max]
     [--sizes 1048576 4194304] [--batch-size 4] [--out results.json]
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import statistics
 import subprocess
@@ -139,38 +141,53 @@ DEFAULT_SIZES = {
 }
 
 ################################################################################
-# GPU idle check (D33)
+# Free GPU (D55)
 ################################################################################
 
 
-def gpu_busy(
-    device: torch.device, *, samples: int = 5, max_memory_mib: int = 1024, others_only: bool = False
-) -> str | None:
-    """
-    Returns why the GPUs are not idle, or None if they are.
+def _smi(query: str, kind: str = "gpu") -> list[list[str]]:
+    out = subprocess.run(
+        ["nvidia-smi", f"--query-{kind}={query}", "--format=csv,noheader,nounits"],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    return [[field.strip() for field in line.split(",")] for line in out.strip().splitlines()]
 
-    Busy means any GPU above 5% utilization in any of `samples` readings 0.5 s
-    apart, or the benchmark GPU holding more than `max_memory_mib` of memory.
-    With `others_only`, the benchmark GPU is not checked (after a run, it shows
-    the run's own work).
+
+def gpu_busy(device: torch.device, *, samples: int = 5) -> str | None:
+    """
+    Returns why GPU `device` is not free, or None if it is.
+
+    Free means no process of another user (or of another program of ours) on
+    it, and at most 5% utilization in each of `samples` readings 0.5 s apart.
     """
     uuid = f"GPU-{torch.cuda.get_device_properties(device).uuid}"
     for _ in range(samples):
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index,uuid,utilization.gpu,memory.used",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, check=True,
-        ).stdout  # fmt: skip
-        for line in out.strip().splitlines():
-            index, gpu_uuid, utilization, memory = (s.strip() for s in line.split(","))
-            if others_only and gpu_uuid == uuid:
-                continue
-            if int(utilization) > 5:
-                return f"GPU {index} is at {utilization}% utilization"
-            if gpu_uuid == uuid and int(memory) > max_memory_mib:
-                return f"benchmark GPU {index} holds {memory} MiB"
+        others = [
+            pid for gpu, pid in _smi("gpu_uuid,pid", "compute-apps")
+            if gpu == uuid and int(pid) != os.getpid()
+        ]  # fmt: skip
+        if others:
+            return f"process {', '.join(others)} runs on it"
+        for gpu, utilization in _smi("uuid,utilization.gpu"):
+            if gpu == uuid and int(utilization) > 5:
+                return f"it is at {utilization}% utilization"
         time.sleep(0.5)
     return None
+
+
+def pick_gpu(index: int | None) -> torch.device:
+    """
+    The GPU to benchmark on: `index` if it is free, else the first free GPU; exits if none.
+    """
+    candidates = [index] if index is not None else range(torch.cuda.device_count())
+    reasons = []
+    for i in candidates:
+        device = torch.device("cuda", i)
+        reason = gpu_busy(device)
+        if reason is None:
+            return device
+        reasons.append(f"GPU {i}: {reason}")
+    raise SystemExit("No free GPU (" + "; ".join(reasons) + "); not benchmarking")
 
 
 ################################################################################
@@ -262,14 +279,13 @@ def main() -> None:
     parser.add_argument("--fp32", action="store_true", help="no bf16 autocast")
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--gpu", type=int, default=0, help="CUDA device index")
-    parser.add_argument("--skip-idle-check", action="store_true", help="for smoke tests only")
+    parser.add_argument("--gpu", type=int, help="CUDA device index; default: the first free GPU")
+    parser.add_argument("--skip-free-check", action="store_true", help="for smoke tests only")
     parser.add_argument("--out", help="write results as JSON to this path")
     args = parser.parse_args()
 
-    device = torch.device("cuda", args.gpu)
-    if not args.skip_idle_check and (reason := gpu_busy(device)):
-        raise SystemExit(f"GPUs not idle ({reason}); not benchmarking")
+    device = torch.device("cuda", args.gpu or 0) if args.skip_free_check else pick_gpu(args.gpu)
+    print(f"benchmarking on {torch.cuda.get_device_name(device)} ({device})")
     torch.manual_seed(0)
     body, in_channels, out_channels, ndim = make_case(args.case)
     # A random query, so attention is not mean pooling at the start.
@@ -323,13 +339,19 @@ def main() -> None:
             print(f"{size:>12,} {method:>10} {tile_text:>9} {status}", flush=True)
         del x
 
-    busy_after = None if args.skip_idle_check else gpu_busy(device, samples=1, others_only=True)
+    # Only other processes count: utilization now reflects the run itself.
+    others = [] if args.skip_free_check else [
+        pid for gpu, pid in _smi("gpu_uuid,pid", "compute-apps")
+        if gpu == f"GPU-{torch.cuda.get_device_properties(device).uuid}" and int(pid) != os.getpid()
+    ]  # fmt: skip
+    busy_after = f"process {', '.join(others)} runs on it" if others else None
     if busy_after:
-        print(f"warning: GPUs were not idle at the end ({busy_after}); results may be skewed")
+        print(f"warning: GPU not free at the end ({busy_after}); results may be skewed")
     if args.out:
         meta = {
             "args": vars(args),
             "gpu": torch.cuda.get_device_name(device),
+            "device": str(device),
             "torch": torch.__version__,
             "cmpool": cmpool.__version__,
             "python": platform.python_version(),

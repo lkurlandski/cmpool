@@ -217,7 +217,7 @@ review.
   optimizes; benchmarks decide whether M6 is worth building (one GPU may be transfer-bound) and
   DDP already covers the common case; bodies with `padding="same"` are the likely biggest
   adoption barrier.
-- **D51** (Proposed): Adaptive grid API (M7). `output_size=int | Sequence[int] | None` on
+- **D51** (Accepted): Adaptive grid API (M7). `output_size=int | Sequence[int] | None` on
   `max_pool` (and `MaxPool`); an int is broadcast to all spatial dims, `None` entries (keep the
   input size, as torch allows) are rejected because they are not constant memory. Bins follow
   `torch.nn.AdaptiveMaxPool*d` over each sample's own valid output positions, so samples with
@@ -231,3 +231,4 @@ review.
   windows. *Why:* matches the torch semantics users know; per-sample bins keep the reference
   semantics (each sample pooled alone); the per-bin masked max is fixed-shape and simple, and the
   extra memory is a multiple of the body's final output only.
+  Accepted by the maintainer at the M7 review.

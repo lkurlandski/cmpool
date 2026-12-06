@@ -2,13 +2,19 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M7 (adaptive grid), done, awaiting review
+## Current milestone: M8a (benchmarks, prefetch, tile-size default), not started
 
-Milestone order from here (D50): M7 (adaptive grid) -> M8a (benchmarks, prefetch, tile-size
+Milestone order from here (D50): M8a (benchmarks, prefetch, tile-size
 default) -> M9 (padded bodies; design note first) -> M8b (profile-driven optimizations) ->
 reassess before release. M6 and the Triton kernel come after release.
 
-M7 plan (D51, Proposed): (1) `functional.max_pool(output_size=)` and the reference, with
+Next session: plan M8a. Roadmap: benchmarks in `demos/benchmarks/` (peak memory and time vs input
+size, against a naive forward and plain gradient checkpointing), prefetch with pinned memory and
+CUDA streams, a measured default tile size (D27). Benchmarks run only on idle GPUs (D33).
+
+## M7 (adaptive grid): done and approved by the maintainer
+
+M7 plan (D51): (1) `functional.max_pool(output_size=)` and the reference, with
 equivalence tests; (2) `MaxPool(output_size=)`, `verify`, streams reject a grid, compile,
 autocast and constant-memory tests; (3) demo option and docs (design sections 3, 4, 6).
 Top-k per bin stays out.
@@ -29,7 +35,7 @@ M7 so far:
   per image, adaptive to its size): 100% accuracy by step 80, peak device memory 111 MiB eager,
   57 MiB with `--compile`. `design.md` sections 3, 4, 6 and 7 describe grids.
 
-M7 done; waiting for the maintainer's review. D51 is Proposed.
+M7 approved by the maintainer; D51 Accepted.
 
 ## M5 (streaming inference): done and approved by the maintainer
 

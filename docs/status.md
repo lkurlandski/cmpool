@@ -2,7 +2,12 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M4 (dense reductions)
+## Current milestone: M5 (streaming inference)
+
+M5 not started. First step: read the M5 parts of `docs/design.md` (sections 6 and 7) and
+`docs/scope-and-roadmap.md`, then plan the chunks.
+
+## M4 (dense reductions): done and approved by the maintainer
 
 Plan: (1) `functional.reduce` with sum/mean/logsumexp; (2) `AttentionPool` with online-softmax
 combine; (3) `Reduce` module, `verify`, memory/autocast/compile/DDP tests; (4) demo and docs.
@@ -28,7 +33,7 @@ M4 so far:
   `--compile` (max pool: 187 MiB). `design.md` sections 5, 6 and 10 describe the API,
   precision, attention definition and the compile caveat.
 
-M4 done; awaiting maintainer review. D47 and D48 are Proposed. Next: M5 (streaming inference).
+M4 approved by the maintainer. D47 and D48 stay Proposed (not individually discussed).
 
 ## M3 (top-k + N-d): done and approved by the maintainer
 

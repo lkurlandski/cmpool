@@ -58,6 +58,12 @@ Notes:
   gathered input. Both terms are independent of T. The full input may stay on host (CPU / pinned /
   memory-mapped). When R >> S (deep 2D bodies), winner windows overlap heavily, so recomputing each
   one separately repeats work. Merging overlapping windows is a post-benchmark optimization (M8b).
+- Host input: tiles and winner windows are cut from `x` on the host, staged in pinned memory
+  (torch's caching host allocator) when they are not already pinned and contiguous, and copied
+  asynchronously. Where no autograd history is recorded (the search pass, and dense reductions
+  under `no_grad`), the next tile is copied on a side CUDA stream while the body runs on the
+  current one, so device memory holds two tile inputs. Dense reductions with grad do not
+  prefetch: the checkpoint would keep every prefetched input.
 - All position arithmetic and indices are int64.
 
 ### Variable lengths

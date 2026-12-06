@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import math
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -403,6 +405,46 @@ def test_host_input_with_gpu_body() -> None:
     (rgx,) = torch.autograd.grad(rv.sum(), x)
     assert gx.device.type == "cpu"
     torch.testing.assert_close(gx, rgx)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("pinned", [True, False])
+def test_host_input_2d_many_tiles_with_gpu_body(pinned: bool) -> None:
+    # Strided 2D tile slices, staged in pinned memory and prefetched on a side stream.
+    layers = [(3, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0, ndim=2).cuda()
+    x = torch.randn(3, 2, 61, 47, dtype=torch.float64)
+    x = x.pin_memory() if pinned else x
+    v, i = max_pool(body, x, geometry=_geometry(layers, 2), k=2, tile_size=13, return_indices=True)
+    rv, ri = reference_max_pool(body, x, k=2)
+    assert torch.equal(i, ri)
+    torch.testing.assert_close(v, rv)
+
+
+@pytest.mark.gpu
+def test_prefetch_passes_cuda_sanitizer() -> None:
+    # The sanitizer reports unsynchronized accesses across streams; it is
+    # process-global, hence the subprocess.
+    script = """
+import torch
+from torch import nn
+from torch.cuda._sanitizer import enable_cuda_sanitizer
+from cmpool.functional import max_pool
+from cmpool.functional import reduce
+enable_cuda_sanitizer()
+body = nn.Sequential(nn.Conv2d(2, 4, 3, stride=2), nn.Tanh(), nn.Conv2d(4, 4, 3)).cuda()
+x = torch.randn(2, 2, 200, 150).pin_memory()
+for _ in range(2):
+    max_pool(body, x, k=2, tile_size=31).sum().backward()
+    with torch.no_grad():
+        reduce(body, x, tile_size=31)
+torch.cuda.synchronize()
+print("ok")
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=300
+    )
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr[-3000:]
 
 
 ################################################################################

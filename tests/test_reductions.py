@@ -224,6 +224,17 @@ def test_host_input_with_gpu_body() -> None:
     assert x.grad is None  # _grads uses autograd.grad
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("op", ["mean", "logsumexp"])
+def test_host_input_without_grad_with_gpu_body(op: ReduceOp) -> None:
+    # Without grad, tile inputs are prefetched on a side stream.
+    body = _body([(3, 2, 1), (3, 1, 1)], 2, 0, ndim=2).cuda()
+    x = torch.randn(3, 2, 61, 47, dtype=torch.float64).pin_memory()
+    with torch.no_grad():
+        values = reduce(body, x, op=op, tile_size=13)
+    torch.testing.assert_close(values, reference_reduce(body, x, op=op))
+
+
 ################################################################################
 # Backward recomputes tiles
 ################################################################################

@@ -18,6 +18,7 @@ import math
 import types
 import weakref
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from typing import Any
 from typing import Literal
@@ -408,12 +409,14 @@ def _reduce(
     plan = _tile_plan(geometry, x, tile_size)
     valid_outputs = _valid_outputs(geometry, extents, device)  # (B, ndim)
 
-    def partial(x: Tensor, tile: Tile) -> tuple[Tensor, ...]:
-        y = _run_tile(run, body, x, plan, tile, fill, device)
+    def partial(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, ...]:
+        y = _run_tile(run, body, x, plan, tile, fill, device, moved)
         invalid = _beyond(tile.out_start, valid_outputs, plan.outputs_per_tile)  # (B, *per_tile)
         return tile_partial(op, y.flatten(2), invalid.flatten(1))
 
     if torch.is_grad_enabled():
+        # NOTE: no prefetch here: the checkpoint would save each prefetched
+        # tile input for the backward, so memory would grow with the input.
         # NOTE: bodies hold no randomness (train-mode Dropout is rejected), so
         # the RNG state need not be replayed. Replaying it also fails when
         # compiling the body first touches the device inside the checkpoint.
@@ -422,7 +425,7 @@ def _reduce(
             for tile in plan
         ]
     else:
-        partials = [partial(x, tile) for tile in plan]
+        partials = [partial(x, tile, moved) for tile, moved in _prefetch(x, plan, device)]
     return finish(op, merge(op, partials), valid_outputs.prod(dim=1))
 
 
@@ -525,21 +528,23 @@ def _run_tile(
     tile: Tile,
     fill: tuple[Tensor, float] | None,
     device: torch.device,
+    moved: Tensor | None = None,
 ) -> Tensor:
     """
     Move a tile's input to `device`, padded to the full tile shape, and run the body on it.
+
+    Args:
+        moved: The tile's input already on `device` (from `_prefetch`), or None.
 
     Returns:
         (B, C_out, *plan.outputs_per_tile) body output.
     """
     # NOTE: every tile, even for an input smaller than one tile, is padded to the
     # full tile shape, so the input size never changes a compiled shape (D43).
-    spatial = tuple(x.shape[2:])
     tile_extent = plan.tile_input_extent
     per_tile = plan.outputs_per_tile
-    stop = tuple(min(b, n) for b, n in zip(tile.in_stop, spatial, strict=True))
-    xt = x[(slice(None), slice(None), *map(slice, tile.in_start, stop))]
-    xt = _to_device(xt, device)
+    stop = _tile_stop(x, tile)
+    xt = _to_device(_tile_input(x, tile), device) if moved is None else moved
     pad = []
     for a, b, e in zip(reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True):
         pad += [0, e - (b - a)]
@@ -548,6 +553,49 @@ def _run_tile(
         xt = xt.masked_fill(_beyond(tile.in_start, fill[0], tile_extent).unsqueeze(1), fill[1])
 
     return _run_body(run, body, xt, plan.geometry, per_tile)
+
+
+def _tile_stop(x: Tensor, tile: Tile) -> tuple[int, ...]:
+    return tuple(min(b, n) for b, n in zip(tile.in_stop, x.shape[2:], strict=True))
+
+
+def _tile_input(x: Tensor, tile: Tile) -> Tensor:
+    """
+    The part of `x` a tile reads (cut at the end of `x`), as a view.
+    """
+    return x[(slice(None), slice(None), *map(slice, tile.in_start, _tile_stop(x, tile)))]
+
+
+def _prefetch(
+    x: Tensor, plan: TilePlan, device: torch.device
+) -> Iterator[tuple[Tile, Tensor | None]]:
+    """
+    Yield each tile of `plan` with its input already on `device`, or with None
+    when `x` is not on the host or `device` is not a CUDA device.
+
+    The next tile's input is copied on a side stream while the caller runs the
+    current tile. Only for code that does not record autograd history.
+    """
+    if device.type != "cuda" or x.device.type != "cpu":
+        for tile in plan:
+            yield tile, None
+        return
+    compute = torch.cuda.current_stream(device)
+    side = torch.cuda.Stream(device)
+
+    def start(tile: Tile) -> Tensor:
+        with torch.cuda.stream(side):
+            return _to_device(_tile_input(x, tile), device)
+
+    tiles = list(plan)
+    pending = start(tiles[0])
+    for i, tile in enumerate(tiles):
+        compute.wait_stream(side)  # the copy of tile i, enqueued before that of i + 1
+        moved = pending
+        moved.record_stream(compute)  # its memory comes from the side stream's pool
+        if i + 1 < len(tiles):
+            pending = start(tiles[i + 1])
+        yield tile, moved
 
 
 def _to_device(x: Tensor, device: torch.device) -> Tensor:
@@ -624,8 +672,8 @@ def _search(
     bins = None if grid is None else _adaptive_bins(valid_outputs, grid)
 
     best: tuple[Tensor, Tensor] | None = None
-    for tile in plan:
-        y = _run_tile(run, body, x, plan, tile, fill, device)
+    for tile, moved in _prefetch(x, plan, device):
+        y = _run_tile(run, body, x, plan, tile, fill, device, moved)
         if bins is None:
             invalid = _beyond(tile.out_start, valid_outputs, per_tile)  # (B, *per_tile)
             best = _merge_topk(best, y, tile.out_start, invalid, k, raster)

@@ -32,13 +32,19 @@ M8a so far:
   copies serialized with compute). The 2^16 default tile is far too small (3D: one output per
   tile).
 
+- Chunk 3 done (prefetch): `_prefetch` copies the next tile on a side CUDA stream in the search
+  pass and in dense reductions under `no_grad` (not with grad: the checkpoint would keep every
+  prefetched input). 3D max training 141 -> 111 ms, 3D mean inference 109 -> 70 ms; neutral in
+  1D/2D (host staging of strided slices is now the limit). Tests: 2D host input (pinned and
+  pageable) over many tiles, reductions under no_grad, and a CUDA sanitizer run (subprocess)
+  that fails if the stream wait is removed. Results in `docs/experiments/m8a-profile.md`.
+
 Scope of the benchmarks (D52): max, mean and attention, each in 1D, 2D and 3D, memory and time;
 the full suite comes after the tile-size default.
 
-Next session: chunk 3, prefetch: copy the next tile on a side stream while the body runs;
-keep it only if the 2D/3D cases gain (copies are 30-45% of GPU time there). Then chunk 4: a
-much larger, per-dim default tile bounded by memory; also try a smaller last tile in eager
-mode (conflicts with D43 under compile: needs a decision).
+Next session: chunk 4, tile size. First measure whether a smaller last tile per dim (eager)
+helps enough to matter (maintainer: decide on compile workarounds only if it does); then a
+much larger, per-dim default tile bounded by memory.
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

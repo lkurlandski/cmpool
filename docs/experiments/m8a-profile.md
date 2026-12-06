@@ -56,6 +56,24 @@ volume3d 512^3, attention     188      276 ms      ~54 ms  238 ms (copies 81)
 Max pooling beats naive by 3-4x in 1D (its backward only touches winner windows) and matches it
 in 2D; dense reductions and 3D are slower than naive, mostly from findings 5-7.
 
+## Chunk 3: prefetch
+
+The search pass (and dense reductions under `no_grad`) copies the next tile on a side stream
+while the body runs (`_prefetch`). Median of 10 steps, max pooling training step:
+
+```
+case (B=4)               no prefetch   prefetch
+seq1d-gated 16M          28.7 ms       26.8 ms
+image2d 4096^2           24-28 ms      23 ms
+volume3d 512^3           141 ms        111 ms
+```
+
+Mean pooling inference (`no_grad`): volume3d 109 -> 70 ms; image2d within noise (15-24 ms both
+ways). Copies now overlap with compute; what remains in 2D/3D is host time staging strided
+slices into pinned memory (3D: 1.7 GB per step at about 17 GB/s), so the device waits on the
+host. A CUDA sanitizer test (`torch.cuda._sanitizer`) checks the stream synchronization; it
+fails when the wait is removed. Kept: a clear gain in 3D, neutral elsewhere.
+
 ## Consequences for M8a
 
 - Chunk 3 (prefetch): justified for 2D/3D by finding 7; measure whether a copy stream hides the

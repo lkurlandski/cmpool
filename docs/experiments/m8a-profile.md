@@ -74,6 +74,35 @@ slices into pinned memory (3D: 1.7 GB per step at about 17 GB/s), so the device 
 host. A CUDA sanitizer test (`torch.cuda._sanitizer`) checks the stream synchronization; it
 fails when the wait is removed. Kept: a clear gain in 3D, neutral elsewhere.
 
+## Chunk 4, step 1: a smaller last tile
+
+Question: does letting the last tile in each dim shrink to the outputs it needs (instead of
+padding it to the full tile, D43) save enough time to matter? Experiment: an uncommitted switch
+in `_run_tile` (tile input extent from the tile's own outputs; masks from the body output's
+shape). All equivalence tests passed with it; only the compile and full-tile tests failed, as
+expected. Training step, B=4, best median of 3 interleaved runs of 10 steps:
+
+```
+case                       tile    full tiles   smaller last tile
+image2d 4096^2, max        1024     23.3 ms      23.5 ms
+image2d 3000^2, max        1024     17.0 ms      24.5 ms
+image2d 4096^2, mean       1024     69.1 ms      69.7 ms
+image2d 3000^2, mean       1024     55.2 ms      52.6 ms
+volume3d 512^3, max        188     109.2 ms     103.5 ms
+volume3d 400^3, max        188      66.5 ms      59.5 ms
+volume3d 512^3, mean       188     237.9 ms     194.0 ms
+volume3d 400^3, mean       188     116.0 ms      82.8 ms
+seq1d-gated 3M, max        2^20      8.2 ms       8.0 ms
+```
+
+- 1D and 2D: no gain. 2D wall time is bound by host work per tile (staging, launches), not by
+  device compute, so less device work does not show; 3000^2 got slower (its last tiles are
+  1024x60 strips; not investigated).
+- 3D: 5-10% for max, 18-29% for mean (dense reductions run each tile twice, so padding costs
+  twice).
+- The waste the last tile can save grows with the tile size relative to the input (up to almost
+  one tile per dim), so a larger default tile (step 2) makes this matter more, mostly in 3D.
+
 ## Consequences for M8a
 
 - Chunk 3 (prefetch): justified for 2D/3D by finding 7; measure whether a copy stream hides the

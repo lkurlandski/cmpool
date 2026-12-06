@@ -2,15 +2,11 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M8a (benchmarks, prefetch, tile-size default), not started
+## Current milestone: M8a (benchmarks, prefetch, tile-size default), in progress
 
 Milestone order from here (D50): M8a (benchmarks, prefetch, tile-size
 default) -> M9 (padded bodies; design note first) -> M8b (profile-driven optimizations) ->
 reassess before release. M6 and the Triton kernel come after release.
-
-Next session: plan M8a. Roadmap: benchmarks in `demos/benchmarks/` (peak memory and time vs input
-size, against a naive forward and plain gradient checkpointing), prefetch with pinned memory and
-CUDA streams, a measured default tile size (D27). Benchmarks run only on idle GPUs (D33).
 
 M8a plan: (1) benchmark harness (memory and time vs input size; cmpool vs naive vs plain
 checkpointing; GPU idle check); (2) profile the baseline (host slicing, copies, body, merge,
@@ -18,14 +14,23 @@ recompute): transfer- or compute-bound?; (3) prefetch: maintainer is unsure it i
 only if simple and reliable, and keep it only if the benchmark shows a gain; (4) default tile size
 from a sweep, docs.
 
-Next session: chunk 1. Sketch: `demos/benchmarks/bench.py`; bodies as `nn.Sequential` (1D:
-byte embedding + gated conv k=s=512 as in the demo, and a deeper strided 1D stack; 2D: the
-image2d demo body); ops max and mean; methods cmpool (`MaxPool`/`Reduce`), naive (whole input
-to device, body, amax/mean), `checkpoint_sequential` per layer; every method starts from pinned
-host input; training step time (median after warmup) and peak memory over the pre-step
-baseline; OOM recorded and larger sizes skipped; JSON out plus a printed table. Idle check
-(D33): refuse if any GPU is busy or the benchmark GPU holds memory (GPUs 2-3 often hold ~40 GB
-of other users' memory at 0% utilization; not counted as busy). Ask before long runs.
+M8a so far:
+
+- Chunk 1 done. `demos/benchmarks/bench.py`: cases `seq1d-gated` (demo body), `seq1d-deep`
+  (4 strided convs, R=1020, S=256), `image2d` (demo body); ops max/mean; methods cmpool, naive,
+  `checkpoint_sequential` per layer; pinned host input for all; median step time and peak memory
+  above the pre-step baseline; OOM recorded and larger sizes skipped; table plus `--out` JSON.
+  Idle check (D33) via `nvidia-smi`: refuses if any GPU is above 5% utilization or the
+  benchmark GPU holds > 1 GiB; re-checked at the end (warning, recorded in the JSON).
+  `--skip-idle-check` for smoke tests only.
+- Smoke-test numbers (GPU 0, not idle-checked, so indicative only; B=4, bf16): seq1d-gated at
+  1M: cmpool 15 ms / 30 MiB, naive 6 ms / 650 MiB, checkpoint 7 ms / 622 MiB (per-layer
+  checkpointing barely helps: the embedding output dominates). At 64M: cmpool 0.80 s / 30 MiB,
+  naive 0.69 s / 28.7 GiB; naive OOMs at 128M. image2d mean at 2048x2048: cmpool 244 ms vs
+  naive 6 ms with the default tile (256x256): many small tiles; first target for chunk 2.
+
+Next session: chunk 2, profile the baseline. Full benchmark runs need idle GPUs; ask before
+long runs.
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

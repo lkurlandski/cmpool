@@ -15,6 +15,7 @@ from cmpool._geometry import Geometry
 from cmpool.analysis import analyze
 from cmpool.reductions import ReduceOp
 from cmpool.reductions import check_op
+from cmpool.streaming import Stream
 from cmpool.validation import probe
 
 __all__ = [
@@ -98,6 +99,26 @@ class MaxPool(nn.Module):
             return_indices=return_indices,
         )
 
+    def stream(self) -> Stream:
+        """
+        Start streaming inference over a 1D input that arrives in chunks.
+
+        Returns:
+            A `cmpool.streaming.Stream`: feed it with `stream.update(chunk)`,
+            then `stream.result(return_indices=...)` gives what `forward`
+            would on the concatenated chunks. Runs under no_grad.
+        """
+        return Stream(
+            self.body,
+            geometry=self.geometry,
+            op="max",
+            k=self.k,
+            strict=self.strict,
+            pad_value=self.pad_value,
+            tile_size=self.tile_size,
+            compile_options=self.compile_options,
+        )
+
     def check(self, x: Tensor) -> None:
         """
         Run the empirical probes (body-validation.md section 3) on `x` now.
@@ -172,6 +193,21 @@ class Reduce(nn.Module):
             geometry=self.geometry,
             strict=self.strict,
             lengths=lengths,
+            pad_value=self.pad_value,
+            tile_size=self.tile_size,
+            compile_options=self.compile_options,
+        )
+
+    def stream(self) -> Stream:
+        """
+        Start streaming inference over a 1D input. See `cmpool.MaxPool.stream`.
+        """
+        return Stream(
+            self.body,
+            geometry=self.geometry,
+            op=self.op,
+            k=None,
+            strict=self.strict,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
             compile_options=self.compile_options,

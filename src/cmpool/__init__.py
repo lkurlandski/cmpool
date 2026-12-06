@@ -1,6 +1,7 @@
 """cmpool: constant-memory pooling over convolutional feature extractors."""
 
 from cmpool import functional
+from cmpool import streaming
 from cmpool._geometry import Geometry
 from cmpool.analysis import local
 from cmpool.modules import MaxPool
@@ -17,6 +18,7 @@ __all__ = [
     "VerifyReport",
     "functional",
     "local",
+    "streaming",
     "verify",
 ]
 __version__ = "0.0.1"

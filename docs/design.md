@@ -164,10 +164,10 @@ report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)   # pool: MaxP
 report.ok, report.max_value_err, report.index_mismatches, report.max_grad_err
 
 # Streaming inference (1D, inference only)
-stream = pool.stream(batch_size=1)
-for chunk in source:               # chunk: (B, C_in, t), arbitrary t
+stream = pool.stream()             # pool: MaxPool or Reduce
+for chunk in source:               # chunk: (B, C_in, t), arbitrary t, any device
     stream.update(chunk)
-values, idx = stream.result()      # idx are global offsets
+values, idx = stream.result(return_indices=True)   # as pool(x); idx are global positions
 ```
 
 **Indices** are int64 positions in output space, shape `(B, C_out[, k], ndim)`. The `ndim` axis is
@@ -176,11 +176,24 @@ to input ranges.
 
 ## 7. Streaming inference
 
-A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces). It
-carries over the trailing input needed by the next output positions (`R - S` elements of halo) and
-keeps running max / top-k / reduction state. It runs under `no_grad` only and supports 1D only
-(streams are inherently 1D). It must agree exactly with the non-streaming path, whatever the chunk
-boundaries are (property-test this).
+A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces),
+created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.streaming.Stream`, D49). It runs under
+`no_grad` only and supports 1D only (streams are inherently 1D).
+
+- `update(chunk)` copies the chunk into a device buffer of one full tile (blocking copies, so the
+  caller may reuse a pinned chunk buffer). Each time the buffer is full the body runs on it, the
+  outputs fold into a running state (top-k winners via the same merge as the search pass, or a
+  reduction partial via `reductions.merge`), and the tile's trailing input (`R - S` elements of
+  halo) moves to the front. With `S > R` the next tile starts past the received input and the gap
+  is skipped. The body sees one input shape, so a compiled body compiles once.
+- `result(return_indices=False)` runs the last, partial tile (padded, outputs past the end
+  masked) on a copy of the state, so it can be called mid-stream and the stream continues.
+  Max-pool values come from the search outputs; there is no recompute, since the input is gone.
+- All samples in a stream have the same length (no `lengths`); stream ragged inputs one per
+  stream. `pad_value` pads a stream shorter than `R` as in the pool.
+- Device memory is one tile plus the state, whatever the stream length (GPU test).
+- Agrees with the pool's forward on the concatenated input for any chunking: indices exactly,
+  values up to rounding (property test over bodies, ops, tile sizes and chunkings).
 
 ## 8. Multi-GPU
 

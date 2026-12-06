@@ -198,3 +198,12 @@ review.
   guards fail between forward and the backward recompute (e.g. guards on Python state the body
   mutates), the recompute runs a different graph and the checkpoint raises a metadata mismatch.
   This is loud, not silent, and normal bodies do not mutate Python state.
+- **D49** (Proposed): Streaming API (M5). `MaxPool.stream()` and `Reduce.stream()` return a
+  `cmpool.streaming.Stream` with `update(chunk)`, `result(*, return_indices=False)` and `length`.
+  Differences from the design draft: no `batch_size=` argument (B comes from the first chunk; later
+  chunks must match), and indices only with `return_indices=True`, as in `forward`. `result()`
+  does not consume the stream. No functional entry point and no `lengths` (one length per stream).
+  The stream runs only full tiles during `update`, so the body sees one shape and memory is one
+  tile; `result()` runs the last partial tile. Chunks are copied to the device with blocking
+  copies. *Why:* one way to stream, mirroring the modules' forward; the batch size is redundant
+  with the chunks; non-blocking copies from a pinned buffer that the caller refills would race.

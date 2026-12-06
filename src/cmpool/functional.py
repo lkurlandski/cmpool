@@ -459,10 +459,17 @@ def _tile_plan(geometry: Geometry, x: Tensor, tile_size: int | Sequence[int] | N
     # Padded short samples may read past the end of `x` (when all of x is shorter than R).
     spatial = tuple(x.shape[2:])
     input_size = tuple(max(n, r) for n, r in zip(spatial, geometry.receptive_field, strict=True))
-    if tile_size is None:
-        side = round(_DEFAULT_TILE_VOLUME ** (1 / geometry.ndim))
-        tile_size = tuple(max(side, r) for r in geometry.receptive_field)
-    return TilePlan(geometry, input_size, tile_size)
+    return TilePlan(geometry, input_size, _tile_size(geometry, tile_size))
+
+
+def _tile_size(geometry: Geometry, tile_size: int | Sequence[int] | None) -> int | Sequence[int]:
+    """
+    The tile size to use: `tile_size`, or the default if None.
+    """
+    if tile_size is not None:
+        return tile_size
+    side = round(_DEFAULT_TILE_VOLUME ** (1 / geometry.ndim))
+    return tuple(max(side, r) for r in geometry.receptive_field)
 
 
 def _valid_outputs(geometry: Geometry, extents: Tensor, device: torch.device) -> Tensor:
@@ -505,11 +512,27 @@ def _run_tile(
         starts = torch.tensor(tile.in_start, device=device).expand(B, plan.geometry.ndim)
         xt = xt.masked_fill(_beyond(starts, fill[0], tile_extent).unsqueeze(1), fill[1])
 
+    return _run_body(run, body, xt, plan.geometry, per_tile)
+
+
+def _run_body(
+    run: Callable[[nn.Module, Tensor], Tensor],
+    body: nn.Module,
+    xt: Tensor,
+    geometry: Geometry,
+    per_tile: tuple[int, ...],
+) -> Tensor:
+    """
+    Run the body on a full tile `xt` on the compute device and check the output shape.
+
+    Returns:
+        (B, C_out, *per_tile) body output.
+    """
     y = run(body, xt)
-    if y.dim() != plan.geometry.ndim + 2 or y.shape[0] != B or tuple(y.shape[2:]) != per_tile:
+    if y.dim() != geometry.ndim + 2 or y.shape[0] != xt.shape[0] or tuple(y.shape[2:]) != per_tile:
         raise ValueError(
             f"body mapped a tile of shape {tuple(xt.shape)} to {tuple(y.shape)}, but "
-            f"{plan.geometry} predicts (B, C_out, *{list(per_tile)}). Check the geometry, and "
+            f"{geometry} predicts (B, C_out, *{list(per_tile)}). Check the geometry, and "
             f"that the body is unpadded and keeps the batch dim."
         )
     return y

@@ -4,8 +4,24 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Current milestone: M5 (streaming inference)
 
-M5 not started. First step: read the M5 parts of `docs/design.md` (sections 6 and 7) and
-`docs/scope-and-roadmap.md`, then plan the chunks.
+Plan: (1) refactor: running top-k merge as a helper, reduction `combine` split into `merge` +
+`finish`; (2) `Stream` with `MaxPool.stream()` / `Reduce.stream()` and tests; (3) docs.
+
+M5 so far:
+
+- All three chunks done. `src/cmpool/streaming.py`: `Stream` (D49, Proposed) with
+  `update(chunk)`, `result(return_indices=)` (non-consuming, callable mid-stream) and `length`.
+  It fills a one-tile device buffer and folds each full tile into the running top-k or reduction
+  partial, so the body sees one shape. Design section 7 describes it.
+  Tests (`tests/test_streaming.py`): hypothesis equivalence with the pool's forward over random
+  bodies (incl. stride > receptive field), all ops incl. top-3, tile sizes and chunkings (empty
+  chunks included; thorough profile passes); mid-stream results; pad_value; ties; reused chunk
+  buffer; errors; compile (1 graph over 4 stream lengths); pinned host chunks with a GPU body;
+  constant memory (GPU, 200k vs 1.6M positions, ratio < 1.1).
+- Not done (say if wanted): a streaming example in the 1D demo; autocast has no dedicated stream
+  test (the stream inherits ambient autocast like the pools).
+
+Next: maintainer review of M5 (D49), then M6 (tile-parallel multi-GPU).
 
 ## M4 (dense reductions): done and approved by the maintainer
 

@@ -4,7 +4,8 @@ Benchmark: peak device memory and training-step time vs input size.
 Compares three ways to pool a body over a large input, all starting from the same
 uint8 input in pinned host memory:
 
-- cmpool: `cmpool.MaxPool` (op max) or `cmpool.Reduce` (op mean or attention).
+- cmpool: `cmpool.MaxPool` (op max, or topk: the top 4 per channel) or `cmpool.Reduce`
+  (op mean or attention).
 - naive: copy the whole input to the device, run the body, then pool.
 - checkpoint: as naive, but the body runs under `checkpoint_sequential` with
   one segment per layer.
@@ -41,6 +42,7 @@ import cmpool
 from cmpool.reductions import ReduceOp
 
 METHODS = ("cmpool", "naive", "checkpoint")
+TOP_K = 4
 
 ################################################################################
 # Bodies
@@ -174,12 +176,15 @@ def make_forward(
     method: str, body: nn.Sequential, op: str | cmpool.AttentionPool, tile_size: int | None
 ) -> Callable[[Tensor], Tensor]:
     """
-    Returns a function from pinned host input (B, C_in, *N) to pooled (B, C_out).
+    Returns a function from pinned host input (B, C_in, *N) to pooled (B, C_out), or
+    (B, C_out, k) for topk.
     """
     device = next(body.parameters()).device
     if method == "cmpool":
         if op == "max":
             return cmpool.MaxPool(body, tile_size=tile_size)
+        if op == "topk":
+            return cmpool.MaxPool(body, k=TOP_K, tile_size=tile_size)
         return cmpool.Reduce(body, op=cast(ReduceOp, op), tile_size=tile_size)
 
     def forward(x: Tensor) -> Tensor:
@@ -191,6 +196,8 @@ def make_forward(
         if isinstance(op, cmpool.AttentionPool):
             return op(y)
         y = y.flatten(2)  # (B, C_out, positions)
+        if op == "topk":
+            return y.topk(TOP_K, dim=-1).values  # (B, C_out, k)
         return y.amax(-1) if op == "max" else y.mean(-1)
 
     return forward
@@ -221,7 +228,7 @@ def measure(
         torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
         with torch.autocast("cuda", torch.bfloat16, enabled=autocast):
-            loss = head(forward(x)).float().sum()
+            loss = head(forward(x).flatten(1)).float().sum()
         loss.backward()
         torch.cuda.synchronize(device)
         if i >= warmup:
@@ -239,7 +246,7 @@ def measure(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--case", choices=sorted(DEFAULT_SIZES), default="seq1d-gated")
-    parser.add_argument("--op", choices=["max", "mean", "attention"], default="max")
+    parser.add_argument("--op", choices=["max", "topk", "mean", "attention"], default="max")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--sizes", type=int, nargs="+", help="input length or side")
     parser.add_argument("--batch-size", type=int, default=4)
@@ -263,7 +270,8 @@ def main() -> None:
     op = cmpool.AttentionPool(out_channels) if args.op == "attention" else args.op
     if isinstance(op, cmpool.AttentionPool):
         nn.init.normal_(op.query)
-    model = nn.ModuleDict({"body": body, "head": nn.Linear(out_channels, 1)})
+    features = out_channels * (TOP_K if args.op == "topk" else 1)
+    model = nn.ModuleDict({"body": body, "head": nn.Linear(features, 1)})
     if isinstance(op, nn.Module):
         model["op"] = op
     model.to(device)

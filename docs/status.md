@@ -2,17 +2,20 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M5 (streaming inference), awaiting maintainer review
+## Current milestone: M7 (adaptive grid), not started
 
-Milestone order from here (D50): M5 review -> M7 (adaptive grid) -> M8a (benchmarks, prefetch,
-tile-size default) -> M9 (padded bodies; design note first) -> M8b (profile-driven
-optimizations) -> reassess before release. M6 and the Triton kernel come after release.
+Milestone order from here (D50): M7 (adaptive grid) -> M8a (benchmarks, prefetch, tile-size
+default) -> M9 (padded bodies; design note first) -> M8b (profile-driven optimizations) ->
+reassess before release. M6 and the Triton kernel come after release.
 
-Next session: ask the maintainer to approve M5 (D49 is Proposed), then start M7: read design.md
-sections 4 and 6 (`output_size`) and plan the chunks. M7 reuses the top-k machinery (running
-winners per (b, c, region), recompute over B*C_out*regions windows); the new part is mapping
-output positions to regions across tiles. Leave top-k per region (k with output_size) out at
-first.
+Next session: start M7: read design.md sections 4 and 6 (`output_size`) and plan the chunks. M7
+reuses the top-k machinery (running winners per (b, c, region), recompute over
+B*C_out*regions windows); the new part is mapping output positions to regions across tiles.
+Leave top-k per region (k with output_size) out at first.
+
+## M5 (streaming inference): done and approved by the maintainer
+
+D49 Accepted, including blocking chunk copies (no non-blocking stream copies planned).
 
 M5 plan: (1) refactor: running top-k merge as a helper, reduction `combine` split into `merge` +
 `finish`; (2) `Stream` with `MaxPool.stream()` / `Reduce.stream()` and tests; (3) docs.
@@ -36,7 +39,6 @@ M5 so far:
   compiled with None), inductor on GPU, autocast (CPU bf16; GPU fp16/bf16, eager and inductor;
   max and attention), memmap chunks. The 1D demo now classifies 20 MB files by streaming them
   from disk through one pinned buffer (logits equal the forward's; 41 MiB peak).
-- Open: non-blocking chunk copies (D49 asks the maintainer; see the session note).
 
 
 ## M4 (dense reductions): done and approved by the maintainer

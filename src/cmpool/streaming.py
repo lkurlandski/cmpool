@@ -246,9 +246,8 @@ class Stream:
         if num_outputs is not None:
             invalid |= positions >= num_outputs  # (B, P)
         if self.op == "max":
-            starts = torch.full((B, 1), self._out_start, dtype=torch.int64, device=self._device)
-            raster = torch.ones(1, dtype=torch.int64, device=self._device)
             best = None if state is None else (state[0], state[1])
-            return _merge_topk(best, y, starts, invalid, 1 if self.k is None else self.k, raster)
+            k = 1 if self.k is None else self.k
+            return _merge_topk(best, y, (self._out_start,), invalid, k, (1,))
         partial = tile_partial(self.op, y.flatten(2), invalid)
         return partial if state is None else merge(self.op, [state, partial])

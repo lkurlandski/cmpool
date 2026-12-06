@@ -102,14 +102,16 @@ def tile_partial(op: ReduceOp, y: Tensor, invalid: Tensor) -> tuple[Tensor, ...]
                 f"{y.shape[1]}. Use AttentionPool({y.shape[1]})."
             )
         y = y.masked_fill(invalid, 0)
-        scores = torch.einsum("bcp,c->bp", y, op.query.to(dtype))
+        # NOTE: multiply and sum rather than einsum: einsum's bmm costs far more
+        # host time on these shapes, which left the device idle (M8a profile).
+        scores = (y * op.query.to(dtype).view(1, -1, 1)).sum(dim=1)  # (B, P)
         scores = scores.masked_fill(invalid.squeeze(1), -torch.inf)
         # NOTE: the max only keeps exp() in range; the result does not depend on
         # it, so it needs no gradient. A tile with no valid position gets the
         # lowest finite max, so its weights are exp(-inf) = 0 rather than NaN.
         best = scores.detach().amax(dim=1).clamp(min=torch.finfo(dtype).min)  # (B,)
         weights = (scores - best.unsqueeze(1)).exp()  # (B, P)
-        return best, weights.sum(dim=1), torch.einsum("bcp,bp->bc", y, weights)
+        return best, weights.sum(dim=1), (y * weights.unsqueeze(1)).sum(dim=2)
 
 
 def merge(op: ReduceOp, partials: Sequence[tuple[Tensor, ...]]) -> tuple[Tensor, ...]:

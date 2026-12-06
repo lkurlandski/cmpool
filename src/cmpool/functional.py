@@ -307,22 +307,24 @@ def _body_runner(
     return compiled[key]
 
 
-def _beyond(starts: Tensor, limits: Tensor, shape: Sequence[int]) -> Tensor:
+def _beyond(starts: Tensor | Sequence[int], limits: Tensor, shape: Sequence[int]) -> Tensor:
     """
     Mask of a box of positions that lie at or beyond a per-row limit in any dim.
 
     Args:
-        starts: (U, ndim) global position of each box's first element.
+        starts: (U, ndim) global position of each box's first element, or one
+            position (ndim ints) shared by all rows.
         limits: (U, ndim) exclusive limit per row and dim.
         shape: Box shape, ndim entries.
 
     Returns:
         (U, *shape) bool, True where some coordinate is >= its limit.
     """
-    U, ndim = starts.shape
-    out = torch.zeros((U, *shape), dtype=torch.bool, device=starts.device)
+    U, ndim = limits.shape
+    out = torch.zeros((U, *shape), dtype=torch.bool, device=limits.device)
     for d in range(ndim):
-        pos = starts[:, d : d + 1] + torch.arange(shape[d], device=starts.device)  # (U, n_d)
+        start = starts[:, d : d + 1] if isinstance(starts, Tensor) else starts[d]
+        pos = start + torch.arange(shape[d], device=limits.device)  # (U, n_d) or (n_d,)
         view = [U] + [1] * ndim
         view[1 + d] = shape[d]
         out = out | (pos >= limits[:, d : d + 1]).view(view)
@@ -405,12 +407,10 @@ def _reduce(
     run = _body_runner(body, compile_options, compiling)
     plan = _tile_plan(geometry, x, tile_size)
     valid_outputs = _valid_outputs(geometry, extents, device)  # (B, ndim)
-    B = x.shape[0]
 
     def partial(x: Tensor, tile: Tile) -> tuple[Tensor, ...]:
         y = _run_tile(run, body, x, plan, tile, fill, device)
-        starts = torch.tensor(tile.out_start, device=device).expand(B, geometry.ndim)
-        invalid = _beyond(starts, valid_outputs, plan.outputs_per_tile)  # (B, *per_tile)
+        invalid = _beyond(tile.out_start, valid_outputs, plan.outputs_per_tile)  # (B, *per_tile)
         return tile_partial(op, y.flatten(2), invalid.flatten(1))
 
     if torch.is_grad_enabled():
@@ -534,22 +534,36 @@ def _run_tile(
     """
     # NOTE: every tile, even for an input smaller than one tile, is padded to the
     # full tile shape, so the input size never changes a compiled shape (D43).
-    B = x.shape[0]
     spatial = tuple(x.shape[2:])
     tile_extent = plan.tile_input_extent
     per_tile = plan.outputs_per_tile
     stop = tuple(min(b, n) for b, n in zip(tile.in_stop, spatial, strict=True))
     xt = x[(slice(None), slice(None), *map(slice, tile.in_start, stop))]
-    xt = xt.to(device, non_blocking=True)
+    xt = _to_device(xt, device)
     pad = []
     for a, b, e in zip(reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True):
         pad += [0, e - (b - a)]
     xt = F.pad(xt, pad)
     if fill is not None:
-        starts = torch.tensor(tile.in_start, device=device).expand(B, plan.geometry.ndim)
-        xt = xt.masked_fill(_beyond(starts, fill[0], tile_extent).unsqueeze(1), fill[1])
+        xt = xt.masked_fill(_beyond(tile.in_start, fill[0], tile_extent).unsqueeze(1), fill[1])
 
     return _run_body(run, body, xt, plan.geometry, per_tile)
+
+
+def _to_device(x: Tensor, device: torch.device) -> Tensor:
+    """
+    Copy `x` to `device` without blocking the host where possible.
+
+    A copy from host memory to a CUDA device is asynchronous only from pinned,
+    contiguous memory, so other host tensors (slices of pinned input, pageable
+    or memory-mapped input) are first staged in a pinned buffer. The buffer
+    comes from torch's caching host allocator, which reuses it only after the
+    copy has finished.
+    """
+    to_cuda = device.type == "cuda" and x.device.type == "cpu"
+    if to_cuda and not (x.is_contiguous() and x.is_pinned()):
+        x = torch.empty(x.shape, dtype=x.dtype, pin_memory=True).copy_(x)
+    return x.to(device, non_blocking=True)
 
 
 def _run_body(
@@ -600,38 +614,49 @@ def _search(
         (K = k), or with a `grid`, the winner of each grid bin in raster order
         (K = prod(grid)).
     """
-    B = x.shape[0]
     ndim = geometry.ndim
     plan = _tile_plan(geometry, x, tile_size)
     num_outputs = plan.num_outputs
     per_tile = plan.outputs_per_tile
     valid_outputs = _valid_outputs(geometry, extents, device)
     # Raster-order strides over the output grid, for tie-breaking across tiles.
-    raster = [math.prod(num_outputs[d + 1 :]) for d in range(ndim)]
-    raster = torch.tensor(raster, dtype=torch.int64, device=device)
+    raster = tuple(math.prod(num_outputs[d + 1 :]) for d in range(ndim))
     bins = None if grid is None else _adaptive_bins(valid_outputs, grid)
 
     best: tuple[Tensor, Tensor] | None = None
     for tile in plan:
         y = _run_tile(run, body, x, plan, tile, fill, device)
-        starts = torch.tensor(tile.out_start, device=device).expand(B, ndim)
         if bins is None:
-            invalid = _beyond(starts, valid_outputs, per_tile)  # (B, *per_tile)
-            best = _merge_topk(best, y, starts, invalid, k, raster)
+            invalid = _beyond(tile.out_start, valid_outputs, per_tile)  # (B, *per_tile)
+            best = _merge_topk(best, y, tile.out_start, invalid, k, raster)
         else:
             best = _merge_bins(best, y, tile.out_start, bins, raster)
 
     assert best is not None
-    return torch.stack(torch.unravel_index(best[1], num_outputs), dim=-1).to(torch.int64)
+    return torch.stack(_unravel(best[1], num_outputs), dim=-1)
+
+
+def _unravel(flat: Tensor, shape: Sequence[int]) -> list[Tensor]:
+    """
+    Coordinates of raster-order flat positions in a box of `shape`, one tensor per dim.
+
+    NOTE: unlike `torch.unravel_index`, this does not check bounds, which would
+    synchronize with the device.
+    """
+    coords = []
+    for n in reversed(shape):
+        coords.append(flat % n)
+        flat = flat // n
+    return coords[::-1]
 
 
 def _merge_topk(
     best: tuple[Tensor, Tensor] | None,
     y: Tensor,
-    starts: Tensor,
+    out_start: Sequence[int],
     invalid: Tensor,
     k: int,
-    raster: Tensor,
+    raster: Sequence[int],
 ) -> tuple[Tensor, Tensor]:
     """
     Merge one tile's outputs into the running top-k per (b, c).
@@ -642,15 +667,14 @@ def _merge_topk(
         best: Running (values (B, C_out, k'), flat positions (B, C_out, k'))
             sorted best first, or None before the first tile.
         y: (B, C_out, *per_tile) body output of the tile.
-        starts: (B, ndim) global output position of the tile's first element.
+        out_start: Global output position of the tile's first element.
         invalid: (B, *per_tile) bool, True at positions to leave out.
         k: Number of winners to keep.
-        raster: (ndim,) int64 raster-order strides over the global output grid.
+        raster: Raster-order strides over the global output grid, ndim ints.
 
     Returns:
         The updated running (values, flat positions); only `k` are kept.
     """
-    B, ndim = starts.shape
     per_tile = tuple(y.shape[2:])
     y = y.masked_fill(invalid.unsqueeze(1), -math.inf)
     # NOTE: within a tile, local raster order agrees with global raster
@@ -667,10 +691,9 @@ def _merge_topk(
     else:
         values, local = torch.sort(y, dim=2, descending=True, stable=True)
         values, local = values[..., :k], local[..., :k]  # (B, C_out, k')
-    # fmt: off
-    coords = torch.stack(torch.unravel_index(local, per_tile), dim=-1)  # (B, C_out, k', ndim)
-    flat = ((coords + starts.view(B, 1, 1, ndim)) * raster).sum(-1)     # (B, C_out, k')
-    # fmt: on
+    coords = _unravel(local, per_tile)  # ndim of (B, C_out, k')
+    flat = sum((c + s) * r for c, s, r in zip(coords, out_start, raster, strict=True))
+    assert isinstance(flat, Tensor)  # (B, C_out, k')
     if best is None:
         return values, flat
     # Order candidates by position, then stably by value: ties keep the earliest.
@@ -709,7 +732,7 @@ def _merge_bins(
     y: Tensor,
     out_start: tuple[int, ...],
     bins: list[tuple[Tensor, Tensor]],
-    raster: Tensor,
+    raster: Sequence[int],
 ) -> tuple[Tensor, Tensor]:
     """
     Merge one tile's outputs into the running winner of each adaptive grid bin.
@@ -722,7 +745,7 @@ def _merge_bins(
         y: (B, C_out, *per_tile) body output of the tile.
         out_start: Global output position of the tile's first element.
         bins: Per dim, (start, stop) of shape (B, G_d); see `_adaptive_bins`.
-        raster: (ndim,) int64 raster-order strides over the global output grid.
+        raster: Raster-order strides over the global output grid, ndim ints.
 
     Returns:
         The updated running (values, flat positions). A bin that has met no
@@ -757,8 +780,8 @@ def _merge_bins(
             coords = torch.cat([arg.unsqueeze(-1), found], dim=-1)
     assert coords is not None
     values, coords = values.flatten(2), coords.flatten(2, -2)  # (B, C_out, K), (B, C_out, K, ndim)
-    start = torch.tensor(out_start, device=y.device)
-    flat = ((coords + start) * raster).sum(-1)  # (B, C_out, K)
+    flat = sum((coords[..., d] + out_start[d]) * raster[d] for d in range(ndim))
+    assert isinstance(flat, Tensor)  # (B, C_out, K)
     if best is None:
         return values, flat
     better = (values > best[0]) | ((values == best[0]) & (flat < best[1]))
@@ -809,8 +832,9 @@ def _recompute(
         index.append(pos.clamp(max=spatial[d] - 1))  # past the end only when padding
     # fmt: off
     windows = x.movedim(1, -1)[(batch, *index)]  # (B, C_out, K, *R, C_in)
-    windows = windows.movedim(-1, 3).reshape(U, -1, *receptive_field).to(device)  # (U, C_in, *R)
+    windows = windows.movedim(-1, 3).reshape(U, -1, *receptive_field)  # (U, C_in, *R)
     # fmt: on
+    windows = _to_device(windows, device)
     if fill is not None:
         limits = fill[0].view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
         beyond = _beyond(starts.reshape(U, ndim), limits, receptive_field)

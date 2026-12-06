@@ -4,8 +4,8 @@ Benchmark: peak device memory and training-step time vs input size.
 Compares three ways to pool a body over a large input, all starting from the same
 uint8 input in pinned host memory:
 
-- cmpool: `cmpool.MaxPool` (op max) or `cmpool.Reduce` (op mean).
-- naive: copy the whole input to the device, run the body, then amax or mean.
+- cmpool: `cmpool.MaxPool` (op max) or `cmpool.Reduce` (op mean or attention).
+- naive: copy the whole input to the device, run the body, then pool.
 - checkpoint: as naive, but the body runs under `checkpoint_sequential` with
   one segment per layer.
 
@@ -112,6 +112,18 @@ def make_case(name: str) -> tuple[nn.Sequential, int, int, int]:
             nn.Conv2d(64, 64, 3),
         )
         return body, 3, 64, 2
+    if name == "volume3d":  # the 2D body in 3D, one input channel: receptive field 60, stride 16
+        body = nn.Sequential(
+            Scale(),
+            nn.Conv3d(1, 16, 4, stride=4),
+            nn.GELU(),
+            nn.Conv3d(16, 32, 3, stride=2),
+            nn.GELU(),
+            nn.Conv3d(32, 64, 3, stride=2),
+            nn.GELU(),
+            nn.Conv3d(64, 64, 3),
+        )
+        return body, 1, 64, 3
     raise ValueError(f"unknown case {name!r}")
 
 
@@ -119,6 +131,7 @@ DEFAULT_SIZES = {
     "seq1d-gated": [2**20, 2**22, 2**24, 2**26, 2**28],
     "seq1d-deep": [2**20, 2**22, 2**24, 2**26, 2**28],
     "image2d": [1024, 2048, 4096, 8192, 16384],
+    "volume3d": [128, 256, 512, 768, 1024],
 }
 
 ################################################################################
@@ -156,7 +169,7 @@ def gpu_busy(device: torch.device, *, samples: int = 5, max_memory_mib: int = 10
 
 
 def make_forward(
-    method: str, body: nn.Sequential, op: str, tile_size: int | None
+    method: str, body: nn.Sequential, op: str | cmpool.AttentionPool, tile_size: int | None
 ) -> Callable[[Tensor], Tensor]:
     """
     Returns a function from pinned host input (B, C_in, *N) to pooled (B, C_out).
@@ -165,7 +178,7 @@ def make_forward(
     if method == "cmpool":
         if op == "max":
             return cmpool.MaxPool(body, tile_size=tile_size)
-        return cmpool.Reduce(body, op="mean", tile_size=tile_size)
+        return cmpool.Reduce(body, op=op, tile_size=tile_size)
 
     def forward(x: Tensor) -> Tensor:
         x = x.to(device, non_blocking=True)
@@ -173,6 +186,8 @@ def make_forward(
             y = checkpoint_sequential(body, len(body), x, use_reentrant=False)
         else:
             y = body(x)
+        if isinstance(op, cmpool.AttentionPool):
+            return op(y)
         y = y.flatten(2)  # (B, C_out, positions)
         return y.amax(-1) if op == "max" else y.mean(-1)
 
@@ -181,8 +196,7 @@ def make_forward(
 
 def measure(
     forward: Callable[[Tensor], Tensor],
-    body: nn.Module,
-    head: nn.Module,
+    model: nn.Module,
     x: Tensor,
     *,
     autocast: bool,
@@ -191,19 +205,20 @@ def measure(
 ) -> tuple[float, float]:
     """
     Returns (median step time in s, peak device memory above the pre-step baseline in MiB).
+
+    `model` holds every parameter the step trains, with the linear head as `model["head"]`.
     """
-    device = next(head.parameters()).device
+    device = next(model.parameters()).device
     times = []
     peak = 0
     for i in range(warmup + repeats):
-        body.zero_grad(set_to_none=True)
-        head.zero_grad(set_to_none=True)
+        model.zero_grad(set_to_none=True)
         torch.cuda.synchronize(device)
         baseline = torch.cuda.memory_allocated(device)
         torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
         with torch.autocast("cuda", torch.bfloat16, enabled=autocast):
-            loss = head(forward(x)).float().sum()
+            loss = model["head"](forward(x)).float().sum()
         loss.backward()
         torch.cuda.synchronize(device)
         if i >= warmup:
@@ -221,9 +236,9 @@ def measure(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--case", choices=sorted(DEFAULT_SIZES), default="seq1d-gated")
-    parser.add_argument("--op", choices=["max", "mean"], default="max")
+    parser.add_argument("--op", choices=["max", "mean", "attention"], default="max")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
-    parser.add_argument("--sizes", type=int, nargs="+", help="input length (1D) or side (2D)")
+    parser.add_argument("--sizes", type=int, nargs="+", help="input length or side")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--tile-size", type=int, help="cmpool tile size; default: cmpool's")
     parser.add_argument("--fp32", action="store_true", help="no bf16 autocast")
@@ -239,8 +254,14 @@ def main() -> None:
         raise SystemExit(f"GPUs not idle ({reason}); not benchmarking")
     torch.manual_seed(0)
     body, in_channels, out_channels, ndim = make_case(args.case)
-    body.to(device)
-    head = nn.Linear(out_channels, 1).to(device)
+    # A random query, so attention is not mean pooling at the start.
+    op = cmpool.AttentionPool(out_channels) if args.op == "attention" else args.op
+    if isinstance(op, cmpool.AttentionPool):
+        nn.init.normal_(op.query)
+    model = nn.ModuleDict({"body": body, "head": nn.Linear(out_channels, 1)})
+    if isinstance(op, nn.Module):
+        model["op"] = op
+    model.to(device)
     sizes = args.sizes or DEFAULT_SIZES[args.case]
 
     results = []
@@ -254,17 +275,16 @@ def main() -> None:
             if method in failed:
                 row["oom"] = None  # skipped after a smaller size ran out of memory
             else:
-                forward = make_forward(method, body, args.op, args.tile_size)
+                forward = make_forward(method, body, op, args.tile_size)
                 try:
                     row["time_s"], row["peak_mib"] = measure(
-                        forward, body, head, x,
+                        forward, model, x,
                         autocast=not args.fp32, warmup=args.warmup, repeats=args.repeats,
                     )  # fmt: skip
                 except torch.OutOfMemoryError:
                     row["oom"] = True
                     failed.add(method)
-                body.zero_grad(set_to_none=True)
-                head.zero_grad(set_to_none=True)
+                model.zero_grad(set_to_none=True)
                 torch.cuda.empty_cache()
             results.append(row)
             if row["oom"] is None:

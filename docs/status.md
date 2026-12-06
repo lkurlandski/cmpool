@@ -23,18 +23,22 @@ M8a so far:
   Idle check (D33) via `nvidia-smi`: refuses if any GPU is above 5% utilization or the
   benchmark GPU holds > 1 GiB; re-checked at the end (warning, recorded in the JSON).
   `--skip-idle-check` for smoke tests only.
-- Smoke-test numbers (GPU 0, not idle-checked, so indicative only; B=4, bf16): seq1d-gated at
-  1M: cmpool 15 ms / 30 MiB, naive 6 ms / 650 MiB, checkpoint 7 ms / 622 MiB (per-layer
-  checkpointing barely helps: the embedding output dominates). At 64M: cmpool 0.80 s / 30 MiB,
-  naive 0.69 s / 28.7 GiB; naive OOMs at 128M. image2d mean at 2048x2048: cmpool 244 ms vs
-  naive 6 ms with the default tile (256x256): many small tiles; first target for chunk 2.
+- Chunk 2 done (profile): `docs/experiments/m8a-profile.md`. Fixed: host tile slices and
+  recompute windows are staged in pinned memory and copied asynchronously (`_to_device`); no
+  per-tile device syncs (tile starts as Python ints, `_unravel` instead of `unravel_index`);
+  attention partial uses multiply-and-sum instead of einsum. Bench gained `volume3d` and
+  `--op attention`. With tuned tiles: 1D max 3-4x faster than naive, 2D max on par; dense
+  reductions ~1.3x naive in 1D and slower in 2D/3D (two passes per tile, padding/halo waste,
+  copies serialized with compute). The 2^16 default tile is far too small (3D: one output per
+  tile).
 
 Scope of the benchmarks (D52): max, mean and attention, each in 1D, 2D and 3D, memory and time;
-the full suite comes after profiling and the tile-size default. Profiling cases include a dense
-reduction and a 3D case so the tuning covers them.
+the full suite comes after the tile-size default.
 
-Next session: chunk 2, profile the baseline. Full benchmark runs need idle GPUs; ask before
-long runs.
+Next session: chunk 3, prefetch: copy the next tile on a side stream while the body runs;
+keep it only if the 2D/3D cases gain (copies are 30-45% of GPU time there). Then chunk 4: a
+much larger, per-dim default tile bounded by memory; also try a smaller last tile in eager
+mode (conflicts with D43 under compile: needs a decision).
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

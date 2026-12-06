@@ -1,0 +1,65 @@
+# M8a experiment: profile of the baseline
+
+Scripts: `demos/benchmarks/bench.py` (cases and methods) and an ad-hoc `torch.profiler` driver
+(one training step: forward, linear head, sum loss, backward; bf16 autocast; B=4; uint8 input
+in pinned host memory). torch 2.15.0, one L40S (GPU 0), other GPUs partly busy, so the numbers
+are indicative, not benchmark results. "GPU busy" is the union of device activity in the step.
+
+## Findings
+
+1. **The default tile size (2^16 input elements per tile, D27) is far too small.** Per-tile host
+   overhead dominates in 1D, and in 3D a 2^16 tile (40^3) is raised to the receptive field
+   (60^3), one output position per tile: 2197 tiles for a 256^3 volume, 5.2 s per step. In 1D
+   (16M bytes), going from 2^16 to 2^20 tiles takes the step from 237 ms to 51 ms (before the
+   fixes below). Small tiles are also slow on the device: the k=512 conv takes 257 us on a
+   2^16 tile.
+2. **Host tile slices were copied synchronously.** A slice of pinned input is strided, so
+   `.to(device, non_blocking=True)` first made a pageable contiguous copy and then copied it
+   synchronously. Fixed: `_to_device` stages host slices (and recompute windows) in a pinned
+   buffer from torch's caching host allocator, then copies asynchronously.
+3. **Per-tile device syncs.** `torch.tensor(tile_start, device=cuda)` and `torch.unravel_index`
+   (which checks bounds on the host) synchronized every tile, so the host could not queue work
+   ahead. Fixed: tile starts are passed as Python ints (`_beyond`, the merges), and `_unravel`
+   uses div/mod. One sync per call remains (winners to the host for the recompute gather).
+4. **`einsum` in the attention partial** ran as a Triton bmm with high host overhead (48 ms of
+   host time in its backward per step in 2D). Replaced by multiply and sum: 2D attention 141 ->
+   96 ms.
+5. **Dense reductions cost about 1.3x naive in 1D** (mean 129 ms, attention 131 ms vs naive
+   100 ms): per-tile checkpointing (D47) runs each tile's body forward twice and copies each tile
+   twice. Inherent to the design; the win is memory.
+6. **Padding and halo waste in 2D/3D.** Every tile is full size (D43), so the last tile in each
+   dim is mostly padding, and halos overlap. 4096^2 with 1024^2 tiles: 5x5 tiles of 61x61
+   outputs for 253x253 needed, about 1.57x the input's pixels. 512^3 with 188^3 tiles: 64 tiles,
+   about 3.2x the input's voxels. This multiplies every per-tile cost.
+7. **Host-to-device copies are a large share in 2D/3D, and serialized with compute.** 2D
+   mean/attention: 31 of 70 ms GPU busy; 3D max: 41 of 107 ms; 3D attention: 81 of 238 ms. In
+   1D they are small (3-9 ms). This is the case for prefetch (copies on a side stream).
+8. **3D max recompute memory.** B*C_out = 256 winner windows of 60^3 voxels, recomputed with
+   grad: 475 MiB peak at 512^3 (flat in input size; naive 4.6 GB). Winner deduplication (D31,
+   M8b) would cut it.
+
+## After the fixes (tuned tile sizes)
+
+```
+case (B=4)                    tile      cmpool     naive    GPU busy (cmpool)
+seq1d-gated 16M, max          2^20      28.7 ms   100 ms    26 ms (copies 3)
+seq1d-deep 16M, max           2^20      70.9 ms   293 ms    68 ms (copies 3)
+seq1d-gated 16M, mean         2^20     128.7 ms   ~100 ms  128 ms (copies 8)
+seq1d-gated 16M, attention    2^20     131.0 ms   101 ms   131 ms (copies 9)
+image2d 4096^2, max           1024      24.3 ms    25 ms    19 ms (copies 9)
+image2d 4096^2, mean          1024      65.9 ms    25 ms    69 ms (copies 32)
+image2d 4096^2, attention     1024      95.7 ms    26 ms    71 ms (copies 31)
+volume3d 512^3, max           188      140 ms      54 ms   107 ms (copies 41)
+volume3d 512^3, attention     188      276 ms      ~54 ms  238 ms (copies 81)
+```
+
+Max pooling beats naive by 3-4x in 1D (its backward only touches winner windows) and matches it
+in 2D; dense reductions and 3D are slower than naive, mostly from findings 5-7.
+
+## Consequences for M8a
+
+- Chunk 3 (prefetch): justified for 2D/3D by finding 7; measure whether a copy stream hides the
+  copies. Not needed for 1D.
+- Chunk 4 (default tile size): the default must be much larger and per dimension (finding 1),
+  bounded by memory. Finding 6 suggests also trying a smaller last tile per dim in eager mode
+  (it conflicts with D43's fixed shapes under compile, so it would need a decision).

@@ -192,6 +192,11 @@ created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.streaming.Stream`, D
 - All samples in a stream have the same length (no `lengths`); stream ragged inputs one per
   stream. `pad_value` pads a stream shorter than `R` as in the pool.
 - Device memory is one tile plus the state, whatever the stream length (GPU test).
+- `update` and `result` behave like the pool's forward under compile and autocast: dynamo skips
+  them (graph break), `compile_options` applies to the body as in the pool (None compiles it only
+  when the caller is compiled), and the body runs under the ambient autocast. The stream works
+  with `torch.inference_mode` on or off for any of its calls (the tile buffer is never an
+  inference tensor). Tests cover each of these.
 - Agrees with the pool's forward on the concatenated input for any chunking: indices exactly,
   values up to rounding (property test over bodies, ops, tile sizes and chunkings).
 

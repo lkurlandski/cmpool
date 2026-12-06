@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 from hypothesis import given
@@ -202,7 +203,34 @@ def test_train_mode_batch_norm_raises() -> None:
 
 
 ################################################################################
-# Compile and devices
+# Grad modes
+################################################################################
+
+
+@pytest.mark.parametrize("where", ["all", "first_update", "later_updates", "result"])
+def test_inference_mode_anywhere_matches_forward(where) -> None:
+    body = _body([(5, 2, 1), (3, 1, 1)], 2, 0)
+    pool = _pool("top3", body, 4, tile_size=30)
+    x = torch.randn(2, 2, 200, dtype=torch.float64)
+
+    def mode(step: str) -> torch.inference_mode:
+        return torch.inference_mode(where in ("all", step))
+
+    stream = pool.stream()
+    with mode("first_update"):
+        stream.update(x[:, :, :45])
+    for start in range(45, 200, 31):
+        with mode("later_updates"):
+            stream.update(x[:, :, start : start + 31])
+    with mode("result"):
+        values, indices = stream.result(return_indices=True)
+    expected, expected_indices = pool(x, return_indices=True)
+    assert torch.equal(indices, expected_indices)
+    torch.testing.assert_close(values, expected.detach(), rtol=1e-10, atol=1e-12)
+
+
+################################################################################
+# Compile
 ################################################################################
 
 
@@ -219,6 +247,150 @@ def test_compile_options_dict_compiles_one_tile_shape() -> None:
         _feed(eager_stream, x, [7, 100])
         torch.testing.assert_close(stream.result(), eager_stream.result())
     assert counter.frame_count == 1
+
+
+@torch.compiler.disable
+def _record(body: _Recorder, traced: bool, y: Tensor) -> None:
+    # NOTE: eager, so the lists stay out of dynamo's guards (a guard on their
+    # length would recompile the body on every call).
+    body.traced.append(traced)
+    body.dtypes.append(y.dtype)
+
+
+@cmpool.local(receptive_field=5, stride=2)
+class _Recorder(nn.Module):
+    """
+    Conv body that records, for every call, whether dynamo traced it and its output dtype.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.conv = nn.Conv1d(2, 3, 5, stride=2)
+        self.traced: list[bool] = []
+        self.dtypes: list[torch.dtype] = []
+
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.conv(x)
+        _record(self, torch.compiler.is_compiling(), y)
+        return y
+
+
+def _stream_in_compiled_caller(pool, x: Tensor, backend="eager") -> Tensor:
+    stream = pool.stream()
+
+    @torch.compile(backend=backend)
+    def step(chunk: Tensor) -> None:
+        stream.update(chunk * 1.0)  # some traced work around the stream
+
+    for start in range(0, x.shape[2], 50):
+        step(x[:, :, start : start + 50])
+    return torch.compile(stream.result, backend=backend)()
+
+
+def test_compiled_caller_matches_eager_and_never_traces_the_stream() -> None:
+    torch.compiler.reset()
+    counter = CompileCounter()
+    body = _Recorder()
+    pool = cmpool.MaxPool(body, k=2, tile_size=40, compile_options=False)
+    x = torch.randn(2, 2, 500)
+    values = _stream_in_compiled_caller(pool, x, counter)
+    torch.testing.assert_close(values, pool(x).detach())
+    assert not any(body.traced)
+    assert counter.frame_count == 1  # the caller's multiply; dynamo skips the stream
+
+
+def test_default_compile_options_do_not_compile_in_eager() -> None:
+    body = _Recorder()
+    stream = cmpool.MaxPool(body, tile_size=40).stream()
+    _feed(stream, torch.randn(2, 2, 300), [50])
+    stream.result()
+    assert body.traced and not any(body.traced)
+
+
+@pytest.mark.slow
+def test_default_compile_options_compile_when_caller_compiles() -> None:
+    torch.compiler.reset()
+    body = _Recorder()
+    _stream_in_compiled_caller(cmpool.MaxPool(body, tile_size=40), torch.randn(2, 2, 300))
+    assert any(body.traced)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", ["top3", "attention"])
+def test_compile_with_inductor_on_gpu_matches_eager(monkeypatch, name) -> None:
+    torch.compiler.reset()
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    body = _body([(5, 2, 1), (3, 1, 1)], 2, 0).float().cuda()
+    torch.manual_seed(0)
+    pool = _pool(name, body, 4, tile_size=64, compile_options={}).float().cuda()
+    torch.manual_seed(0)  # the same attention query
+    eager = _pool(name, body, 4, tile_size=64, compile_options=False).float().cuda()
+    for n in [300, 1000, 5000]:
+        x = torch.randn(2, 2, n, device="cuda")
+        stream, eager_stream = pool.stream(), eager.stream()
+        _feed(stream, x, [17, 200])
+        _feed(eager_stream, x, [17, 200])
+        torch.testing.assert_close(stream.result(), eager_stream.result())
+
+
+################################################################################
+# Autocast
+################################################################################
+
+
+def _check_autocast(device: str, dtype: torch.dtype, name: str, compile: bool) -> None:
+    torch.compiler.reset()
+    body = _Recorder().to(device)
+    options = {"backend": "inductor" if device == "cuda" else "eager"} if compile else False
+    pool = _pool(name, body, 3, tile_size=40, compile_options=options).float().to(device)
+    x = torch.randn(2, 2, 300, device=device)
+    with torch.autocast(device, dtype):
+        stream = pool.stream()
+        _feed(stream, x, [33, 50])
+        values = stream.result()
+        body.dtypes.clear()
+        expected = pool(x).detach()
+    assert len(body.dtypes) >= 3 and set(body.dtypes) == {dtype}  # all tiles in low precision
+    assert values.dtype == expected.dtype
+    assert values.dtype == (dtype if name == "top3" else torch.float32)
+    # The body ran in `dtype`, so compare with its tolerances (a compiled body
+    # may round differently in the stream and in the pool's forward).
+    rtol = {torch.float16: 1e-3, torch.bfloat16: 1.6e-2}[dtype]
+    torch.testing.assert_close(values, expected, rtol=rtol, atol=1e-5, check_dtype=False)
+
+
+@pytest.mark.parametrize("name", ["top3", "attention"])
+def test_autocast_bf16_on_cpu(name) -> None:
+    _check_autocast("cpu", torch.bfloat16, name, compile=False)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("name", ["top3", "attention"])
+@pytest.mark.parametrize("compile", [False, True])
+def test_autocast_on_gpu(dtype, name, compile) -> None:
+    _check_autocast("cuda", dtype, name, compile)
+
+
+################################################################################
+# Devices and memory
+################################################################################
+
+
+def test_memory_mapped_chunks(tmp_path) -> None:
+    body = _body([(5, 2, 1), (3, 1, 1)], 2, 0)
+    pool = cmpool.MaxPool(body, k=2, tile_size=50)
+    data = np.random.default_rng(0).standard_normal((2, 2, 300))
+    mm = np.memmap(tmp_path / "x.bin", dtype=np.float64, mode="w+", shape=data.shape)
+    mm[:] = data
+    mm.flush()
+    x = torch.from_numpy(
+        np.memmap(tmp_path / "x.bin", dtype=np.float64, mode="r+", shape=data.shape)
+    )
+    stream = pool.stream()
+    _feed(stream, x, [64, 64])
+    _assert_stream_matches_forward(pool, stream, torch.from_numpy(data))
 
 
 @pytest.mark.gpu

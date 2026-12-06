@@ -28,8 +28,15 @@ M5 so far:
   chunks included; thorough profile passes); mid-stream results; pad_value; ties; reused chunk
   buffer; errors; compile (1 graph over 4 stream lengths); pinned host chunks with a GPU body;
   constant memory (GPU, 200k vs 1.6M positions, ratio < 1.1).
-- Not done (say if wanted): a streaming example in the 1D demo; autocast has no dedicated stream
-  test (the stream inherits ambient autocast like the pools).
+- Review follow-up (chunk 4): fixed two bugs. A stream started under `torch.inference_mode`
+  failed when updated outside it (the tile buffer is now never an inference tensor), and a
+  compiled caller traced into `update` with graph breaks (`update`/`result` are now behind
+  `torch.compiler.disable`, and `compile_options=None` compiles the body under a compiled caller,
+  as in the pools). New tests: inference mode in any call, compiled caller (stream skipped, body
+  compiled with None), inductor on GPU, autocast (CPU bf16; GPU fp16/bf16, eager and inductor;
+  max and attention), memmap chunks. The 1D demo now classifies 20 MB files by streaming them
+  from disk through one pinned buffer (logits equal the forward's; 41 MiB peak).
+- Open: non-blocking chunk copies (D49 asks the maintainer; see the session note).
 
 
 ## M4 (dense reductions): done and approved by the maintainer

@@ -51,8 +51,7 @@ class Stream:
         geometry: Its (1D) geometry.
         op: "max" for (top-k) max pooling, else the reduction.
         k: For "max": None for global max, or the number of winners.
-        strict, pad_value, tile_size, compile_options: As for the pool. A
-            body is compiled only with a dict of options.
+        strict, pad_value, tile_size, compile_options: As for the pool.
     """
 
     def __init__(
@@ -80,7 +79,7 @@ class Stream:
         self.pad_value = pad_value
         self.per_tile = geometry.outputs_per_tile(_tile_size(geometry, tile_size))
         self.tile_extent = geometry.input_extent(self.per_tile)[0]
-        self._run = _body_runner(body, compile_options, compiling=False)
+        self.compile_options = compile_options
         param = next(body.parameters(), None)
         self._device = None if param is None else param.device
         self._length = 0  # input positions received
@@ -105,13 +104,21 @@ class Stream:
                 memory-mapped included). B and C_in must match earlier chunks.
                 Only the tiles' parts are moved to the compute device.
         """
+        # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
+        self._update(chunk, torch.compiler.is_compiling())
+
+    @torch.compiler.disable
+    def _update(self, chunk: Tensor, compiling: bool) -> None:
         if chunk.dim() != 3:
             raise ValueError(f"Expected a chunk of shape (B, C_in, t), got {tuple(chunk.shape)}.")
         if self._tile is None:
             if self._device is None:
                 self._device = chunk.device
             shape = (*chunk.shape[:2], self.tile_extent)
-            self._tile = torch.empty(shape, dtype=chunk.dtype, device=self._device)
+            # NOTE: never an inference tensor, so a stream started under
+            # inference_mode can be updated in place outside it.
+            with torch.inference_mode(False):
+                self._tile = torch.empty(shape, dtype=chunk.dtype, device=self._device)
         tile = self._tile
         if chunk.shape[:2] != tile.shape[:2] or chunk.dtype != tile.dtype:
             raise ValueError(
@@ -136,7 +143,7 @@ class Stream:
                 tile[:, :, self._filled : self._filled + n].copy_(chunk[:, :, need : need + n])
                 self._filled += n
                 if self._filled == self.tile_extent:
-                    self._state = self._fold(self._state, tile, num_outputs=None)
+                    self._state = self._fold(self._state, tile, None, compiling)
                     keep = max(self.tile_extent - step, 0)
                     tile[:, :, :keep] = tile[:, :, self.tile_extent - keep :].clone()
                     self._filled = keep
@@ -171,6 +178,10 @@ class Stream:
                 `k` output positions, or `return_indices` is set for a
                 reduction.
         """
+        return self._result(return_indices, torch.compiler.is_compiling())
+
+    @torch.compiler.disable
+    def _result(self, return_indices: bool, compiling: bool) -> Tensor | tuple[Tensor, Tensor]:
         if return_indices and self.op != "max":
             raise ValueError("return_indices is only available for max pooling streams.")
         if self._tile is None:
@@ -198,7 +209,7 @@ class Stream:
             last = self._tile.clone()
             last[:, :, self._filled :] = 0 if self.pad_value is None else self.pad_value
             with torch.no_grad():
-                state = self._fold(state, last, num_outputs=num_outputs)
+                state = self._fold(state, last, num_outputs, compiling)
         assert state is not None
 
         if self.op != "max":
@@ -215,7 +226,11 @@ class Stream:
         return values
 
     def _fold(
-        self, state: tuple[Tensor, ...] | None, xt: Tensor, *, num_outputs: int | None
+        self,
+        state: tuple[Tensor, ...] | None,
+        xt: Tensor,
+        num_outputs: int | None,
+        compiling: bool,
     ) -> tuple[Tensor, ...]:
         """
         Run the body on the full tile `xt` (starting at `self._out_start`) and
@@ -223,7 +238,8 @@ class Stream:
         no limit) are left out.
         """
         _prepare(self.body, xt, self.geometry, self.strict, None, None, self._device)
-        y = _run_body(self._run, self.body, xt, self.geometry, self.per_tile)
+        run = _body_runner(self.body, self.compile_options, compiling)
+        y = _run_body(run, self.body, xt, self.geometry, self.per_tile)
         B = xt.shape[0]
         positions = self._out_start + torch.arange(self.per_tile[0], device=self._device)
         invalid = torch.zeros(B, self.per_tile[0], dtype=torch.bool, device=self._device)

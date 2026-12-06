@@ -92,12 +92,20 @@ though, so each tile can be reduced to a small partial and the partials combined
   non-reentrant `torch.utils.checkpoint`, so autograd keeps only the function's inputs (the host
   tensor, already in memory) and its small outputs. Tile activations are recomputed during backward,
   one tile at a time.
-- **Combine** with ordinary autograd. Sum/mean: sum the partial sums and counts. Logsumexp:
-  logsumexp over the per-tile logsumexps. Attention pooling: combine per-tile `(max, sumexp,
-  weighted sum)` like an online softmax (flash-attention style).
+- **Combine** with ordinary autograd. Sum/mean: sum the partial sums and divide by the number of
+  valid positions (known from the lengths). Logsumexp: logsumexp over the per-tile logsumexps.
+  Attention pooling: combine per-tile `(max, sumexp, weighted sum)` like an online softmax
+  (flash-attention style). The max only keeps `exp` in range, so it is detached; a tile with no
+  valid position for a sample gets the lowest finite max, so its weights are 0, not NaN.
+- **Precision**: partials and the combine run outside autocast in at least float32, so the output
+  is float32 (float64 for a float64 body). Summing millions of positions in bf16 loses too much.
+- **Attention pooling** (`cmpool.AttentionPool(C)`): one learned query `q` of size C; position
+  `p` scores `q . h_p`, and the output is the softmax-weighted sum of `h_p` over the sample's valid
+  positions. `q` starts at zero, so the pool starts as mean pooling (D47).
 
 There's no custom `autograd.Function`, so AMP, DDP and compile work as for any checkpointed model.
-Checkpoint replays the RNG state, so dropout could be supported here later. Cost: about 2x forward
+The checkpoints don't replay the RNG state (D48), since bodies hold no randomness; dropout could be
+supported here later by turning that back on. Cost: about 2x forward
 compute. Memory: one tile's activations plus `O(num_tiles * B * C_out)` partials. That's
 near-constant, not strictly constant, but the partials are negligible next to one tile's
 activations. This supersedes the custom-Function design (D17).
@@ -124,7 +132,12 @@ values = cmpool.functional.max_pool(
     return_indices=False,
 )  # -> Tensor, or (Tensor, Tensor) if return_indices
 
-cmpool.functional.reduce(body, x, *, op="mean", ...)   # dense reductions
+values = cmpool.functional.reduce(  # dense reductions, (B, C_out) float32 (float64 body: float64)
+    body, x, *,
+    op="mean",                   # "sum" | "mean" | "logsumexp" | cmpool.AttentionPool(C_out)
+    geometry=None, strict=True, lengths=None, pad_value=None, tile_size=None, device=None,
+    compile_options=None,        # all as for max_pool
+)
 
 # Modules
 pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, geometry=None,
@@ -136,7 +149,10 @@ pool.check(x)          # run empirical probes on input x now (body-validation.md
 @cmpool.local(receptive_field=(7,), stride=(2,))   # declare an opaque block
 class Block(nn.Module): ...
 
-red = cmpool.Reduce(body, op="logsumexp" | "mean" | "sum" | cmpool.AttentionPool(C_out), ...)
+red = cmpool.Reduce(body, op="logsumexp" | "mean" | "sum" | cmpool.AttentionPool(C_out),
+                    tile_size=..., strict=True, geometry=None, pad_value=None,
+                    compile_options=None)
+values = red(x, lengths=lengths)   # (B, C_out); red.check(x) as for MaxPool
 
 # Geometry (framework-free)
 g = cmpool.Geometry(receptive_field=(512,), stride=(512,))
@@ -144,7 +160,7 @@ g.num_outputs(input_size)          # tuple[int, ...]
 g.input_window(output_index)       # tuple[slice, ...]
 
 # Verification
-report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)
+report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)   # pool: MaxPool or Reduce
 report.ok, report.max_value_err, report.index_mismatches, report.max_grad_err
 
 # Streaming inference (1D, inference only)
@@ -207,7 +223,7 @@ D42):
   fresh code object) per options set, so each body has its own dynamo `recompile_limit` budget
   instead of all pools sharing one. Copies live in a weak map keyed by the body; nothing is
   stored on the module (clean state_dict, deepcopy-safe) (D43).
-- `compile_options` (on `max_pool` and the modules): `None` (default) compiles the body with
+- `compile_options` (on `max_pool`, `reduce` and the modules): `None` (default) compiles the body with
   default options when the caller is being compiled. The traced part of `forward` evaluates
   `torch.compiler.is_compiling()` (constant `True` under dynamo, `False` in eager) and passes it
   into the disabled region. A dict always compiles with those options (use it for non-default
@@ -219,6 +235,10 @@ D42):
   split at the pool.
 - Do not wrap the pool in activation checkpointing: the pool already stores only the winners'
   windows, and checkpointing re-runs the search in backward (correct, but twice the cost).
+  `reduce` checkpoints each tile itself.
+- Dense reductions: the body has one graph (the tile shape). Its backward recompute must run the
+  same compiled graph as the forward; a body whose dynamo guards change in between (e.g. it
+  mutates Python state) makes the checkpoint raise a metadata mismatch (D48).
 
 ## 11. Open questions
 

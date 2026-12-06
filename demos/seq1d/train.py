@@ -4,10 +4,12 @@
 Synthetic task: each sample is uniformly random bytes of random length; positive
 samples contain a 2 KiB region of low bytes (values 0-15) at a random position. A gated conv body
 (embedding -> gated conv with kernel 512, stride 512, as in Raff et al. 2021)
-feeds `cmpool.MaxPool`, then a linear head. Inputs stay on the host as uint8;
-only tiles and winner windows reach the device.
+feeds `cmpool.MaxPool` (or, with `--pool attention`, `cmpool.Reduce` with
+attention pooling), then a linear head. Inputs stay on the host as uint8; only
+tiles (and winner windows) reach the device.
 
-Run: uv run python demos/seq1d/train.py [--max-length 2000000] [--steps 300]
+Run: uv run python demos/seq1d/train.py [--pool max|attention] [--max-length 2000000]
+    [--steps 300] [--compile]
 """
 
 from __future__ import annotations
@@ -41,10 +43,15 @@ class GatedConvBody(nn.Module):
 
 
 class Classifier(nn.Module):
-    def __init__(self, channels: int = 128) -> None:
+    def __init__(self, pool: str, channels: int = 128) -> None:
         super().__init__()
         body = GatedConvBody(channels=channels)
-        self.pool = cmpool.MaxPool(body, tile_size=2**18)  # geometry inferred: (512, 512)
+        # Geometry inferred: receptive field 512, stride 512.
+        self.pool: nn.Module
+        if pool == "max":
+            self.pool = cmpool.MaxPool(body, tile_size=2**18)
+        else:
+            self.pool = cmpool.Reduce(body, op=cmpool.AttentionPool(channels), tile_size=2**18)
         self.head = nn.Sequential(nn.Linear(channels, channels), nn.ReLU(), nn.Linear(channels, 1))
 
     def forward(self, x: Tensor, lengths: Tensor) -> Tensor:
@@ -67,6 +74,7 @@ def make_batch(batch_size: int, min_length: int, max_length: int) -> tuple[Tenso
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--pool", choices=["max", "attention"], default="max")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--min-length", type=int, default=10_000)
     parser.add_argument("--max-length", type=int, default=2_000_000)
@@ -77,7 +85,7 @@ def main() -> None:
 
     device = torch.device("cuda")
     torch.manual_seed(0)
-    model = Classifier().to(device)
+    model = Classifier(args.pool).to(device)
     forward = torch.compile(model) if args.compile else model
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
 

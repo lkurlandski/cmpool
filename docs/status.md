@@ -23,6 +23,12 @@ M4 so far:
   memory (GPU: 10.4 -> 10.5 MiB from 200k to 1.6M elements; naive 67 -> 539 MiB). Module, verify
   and 2-process DDP tests (attention reduce) in their files.
 - `scripts/check.sh` now caps CPU threads at 16 (`OMP_NUM_THREADS`); torch used all 64 cores.
+- Chunk 4 done. `demos/seq1d/train.py --pool attention` uses `Reduce` with `AttentionPool`:
+  100% accuracy by step 75 on inputs up to 2 MB, peak device memory 241 MiB eager, 184 MiB with
+  `--compile` (max pool: 187 MiB). `design.md` sections 5, 6 and 10 describe the API,
+  precision, attention definition and the compile caveat.
+
+M4 done; awaiting maintainer review. D47 and D48 are Proposed. Next: M5 (streaming inference).
 
 ## M3 (top-k + N-d): done and approved by the maintainer
 

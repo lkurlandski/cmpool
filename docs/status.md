@@ -29,6 +29,10 @@ M8a so far:
   naive 0.69 s / 28.7 GiB; naive OOMs at 128M. image2d mean at 2048x2048: cmpool 244 ms vs
   naive 6 ms with the default tile (256x256): many small tiles; first target for chunk 2.
 
+Scope of the benchmarks (D52): max, mean and attention, each in 1D, 2D and 3D, memory and time;
+the full suite comes after profiling and the tile-size default. Profiling cases include a dense
+reduction and a 3D case so the tuning covers them.
+
 Next session: chunk 2, profile the baseline. Full benchmark runs need idle GPUs; ask before
 long runs.
 

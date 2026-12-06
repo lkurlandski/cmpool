@@ -232,3 +232,11 @@ review.
   semantics (each sample pooled alone); the per-bin masked max is fixed-shape and simple, and the
   extra memory is a multiple of the body's final output only.
   Accepted by the maintainer at the M7 review.
+- **D52** (Accepted): Benchmark scope. The benchmarks show users when they need the library:
+  for a few representative pooling types (max, mean, attention), each in 1D, 2D and 3D, they
+  report both memory and time vs input size against a naive forward and per-layer gradient
+  checkpointing, including where the baselines run out of memory. Not every pooling type in
+  every dimension. Order: profile and tune the tile size first, then build the full suite. How
+  to present the time cost (latency, throughput, largest input or batch under a memory budget)
+  is decided after the first full runs; it may be negligible in many cases. *Why:* the
+  library's value is performance, mainly memory, and users need evidence per use case.

@@ -18,8 +18,9 @@ Status: draft. Scope decisions are logged in `decisions.md`.
 
 - A 1D example (a MalConv-style byte model) and a 2D example (gigapixel-style image classification),
   both on synthetic data (D29).
-- Benchmarks: memory and time vs input size, against a naive forward and plain gradient
-  checkpointing.
+- Benchmarks (D52): memory and time vs input size, against a naive forward and plain gradient
+  checkpointing, for max, mean and attention pooling in 1D, 2D and 3D, so users can tell
+  whether they need the library.
 
 ## Out of scope
 
@@ -51,9 +52,9 @@ Each milestone ends with tests passing and docs updated. Order after M5 set by D
 - **M4: Dense reductions.** Per-tile checkpointing; mean/sum/logsumexp/attention pooling.
 - **M5: Streaming inference.**
 - **M7: Adaptive grid pooling.** Done before M8 because it changes the search and recompute.
-- **M8a: Performance, part 1.** Benchmarks in `demos/` (memory and time vs input size, against a
-  naive forward and plain gradient checkpointing), prefetch with pinned memory and CUDA streams,
-  default tile size.
+- **M8a: Performance, part 1.** Benchmarks in `demos/` (D52: memory and time vs input size,
+  against a naive forward and plain gradient checkpointing; max, mean and attention in 1D, 2D
+  and 3D), prefetch with pinned memory and CUDA streams, default tile size.
 - **M9: Padded bodies** (D28). Starts with a short design note or experiment; if exact support
   proves very hard, release without it and document the restriction.
 - **M8b: Performance, part 2.** Only what M8a's profiles justify: winner deduplication (D31),

@@ -569,12 +569,14 @@ class _ShapeRecorder(nn.Module):
         return self.conv(x)
 
 
-def test_input_smaller_than_a_tile_runs_a_full_tile() -> None:
+def test_eager_body_gets_last_tile_cut_to_its_outputs() -> None:
+    # Compiled bodies get full tiles instead (bounded-recompile tests above).
     body = _ShapeRecorder()
     geometry = Geometry(5, 2)
-    max_pool(body, torch.randn(2, 2, 20), geometry=geometry, tile_size=40)
-    tile = geometry.input_extent(geometry.outputs_per_tile(40))  # 39
-    assert body.sizes == [tile[0], 5]  # one padded tile, then the recompute windows
+    max_pool(body, torch.randn(2, 2, 100), geometry=geometry, tile_size=40)
+    full = geometry.input_extent(geometry.outputs_per_tile(40))[0]  # 39: 18 outputs
+    # 48 outputs: tiles of 18, 18 and 12 outputs, then the recompute windows.
+    assert body.sizes == [full, full, geometry.input_extent((12,))[0], 5]
 
 
 @torch._dynamo.config.patch(recompile_limit=3, fail_on_recompile_limit_hit=True)

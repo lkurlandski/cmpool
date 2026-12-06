@@ -36,9 +36,10 @@ Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
 2. **Search pass** (`torch.no_grad()`): iterate tiles over the output grid. For each tile: slice the
    input it needs (see section 2), move it to the compute device, run `f`, mask invalid positions to
    `-inf`, then update the running `(values, indices)` per `(b, c)` (or per `(b, c, k)` / per bin,
-   see section 4). Ties: **earliest position wins** (strict `>` when merging, in raster order). The
-   last tile is padded to the full tile shape and masked, so the body only ever sees one tile shape
-   (no recompiles, stable cuDNN algorithm choice).
+   see section 4). Ties: **earliest position wins** (strict `>` when merging, in raster order). A
+   compiled body gets the last tile per dim padded to the full tile shape and masked, so it only
+   ever sees one tile shape (no recompiles); an eager body gets the last tile cut to the outputs it
+   holds, which saves up to a tile of work per dim (D53).
 3. **Gather**: collect the input windows for all winners. Shape: `(U, C_in, *R)`. By default `U =
    B*C_out*k` (`k = prod(G)` for a grid), a fixed size, so compile sees static shapes.
    Deduplicating by `(b, position)` (channels often share winners) gives a smaller,
@@ -248,10 +249,11 @@ D42):
 - Search and recompute run as ordinary eager code behind `torch.compiler.disable`. The caller's
   compiled graph breaks at the pool. Tracing the loop makes dynamo unroll it and recompile per
   input length; `while_loop` needs the whole input on device.
-- The body always sees one tile shape (every tile padded to full size, even for inputs smaller
-  than one tile) and one recompute shape (`U = B*C_out*k`): two graphs per batch size, no
-  recompiles across input sizes. Users keep batch sizes fixed and run a ragged last batch
-  uncompiled (e.g. `torch.compiler.set_stance("force_eager")`) (D43).
+- A compiled body always sees one tile shape (every tile padded to full size, even for inputs
+  smaller than one tile; eager bodies get a cut last tile instead, D53) and one recompute shape
+  (`U = B*C_out*k`): two graphs per batch size, no recompiles across input sizes. Users keep
+  batch sizes fixed and run a ragged last batch uncompiled (e.g.
+  `torch.compiler.set_stance("force_eager")`) (D43).
 - The body runs through a small function `_call(body, x)`. Each body gets its own copy of it (a
   fresh code object) per options set, so each body has its own dynamo `recompile_limit` budget
   instead of all pools sharing one. Copies live in a weak map keyed by the body; nothing is

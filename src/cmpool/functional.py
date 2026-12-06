@@ -411,7 +411,7 @@ def _reduce(
 
     def partial(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, ...]:
         y = _run_tile(run, body, x, plan, tile, fill, device, moved)
-        invalid = _beyond(tile.out_start, valid_outputs, plan.outputs_per_tile)  # (B, *per_tile)
+        invalid = _beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
         return tile_partial(op, y.flatten(2), invalid.flatten(1))
 
     if torch.is_grad_enabled():
@@ -531,18 +531,26 @@ def _run_tile(
     moved: Tensor | None = None,
 ) -> Tensor:
     """
-    Move a tile's input to `device`, padded to the full tile shape, and run the body on it.
+    Move a tile's input to `device` and run the body on it.
+
+    A compiled body gets every tile padded to the full tile shape. An eager body
+    gets a last tile (per dim) cut to the outputs it holds.
 
     Args:
         moved: The tile's input already on `device` (from `_prefetch`), or None.
 
     Returns:
-        (B, C_out, *plan.outputs_per_tile) body output.
+        (B, C_out, *outputs) body output: `plan.outputs_per_tile` for a full
+        tile, `tile.out_stop - tile.out_start` for a cut one.
     """
-    # NOTE: every tile, even for an input smaller than one tile, is padded to the
-    # full tile shape, so the input size never changes a compiled shape (D43).
-    tile_extent = plan.tile_input_extent
+    # NOTE: a compiled body always sees the full tile shape, even for an input
+    # smaller than one tile, so the input size never changes a compiled shape
+    # (D43). An eager body has no such constraint, and padding wastes up to a
+    # tile per dim (D53).
     per_tile = plan.outputs_per_tile
+    if run is _call:
+        per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
+    tile_extent = plan.geometry.input_extent(per_tile)
     stop = _tile_stop(x, tile)
     xt = _to_device(_tile_input(x, tile), device) if moved is None else moved
     pad = []
@@ -665,7 +673,6 @@ def _search(
     ndim = geometry.ndim
     plan = _tile_plan(geometry, x, tile_size)
     num_outputs = plan.num_outputs
-    per_tile = plan.outputs_per_tile
     valid_outputs = _valid_outputs(geometry, extents, device)
     # Raster-order strides over the output grid, for tie-breaking across tiles.
     raster = tuple(math.prod(num_outputs[d + 1 :]) for d in range(ndim))
@@ -675,7 +682,7 @@ def _search(
     for tile, moved in _prefetch(x, plan, device):
         y = _run_tile(run, body, x, plan, tile, fill, device, moved)
         if bins is None:
-            invalid = _beyond(tile.out_start, valid_outputs, per_tile)  # (B, *per_tile)
+            invalid = _beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
             best = _merge_topk(best, y, tile.out_start, invalid, k, raster)
         else:
             best = _merge_bins(best, y, tile.out_start, bins, raster)

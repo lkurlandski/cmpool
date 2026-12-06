@@ -82,7 +82,8 @@ def test_verify_accepts_reduce(op) -> None:
 
 
 def test_verify_reports_non_local_body_in_reduce() -> None:
-    pool = Reduce(_GlobalMean(), op="sum", geometry=_GEOMETRY, tile_size=20)
+    # Not "sum": adding the tile mean doubles each tile's sum, as it does the full sum.
+    pool = Reduce(_GlobalMean(), op="logsumexp", geometry=_GEOMETRY, tile_size=20)
     report = verify(pool, torch.randn(2, 2, 120, dtype=torch.float64))
     assert not report.ok
     assert report.max_value_err > 1e-3

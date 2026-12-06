@@ -44,7 +44,9 @@ the full suite comes after the tile-size default.
 
 - Chunk 4 step 1 done (experiment, no code kept): a smaller last tile gives no gain in 1D/2D
   and 5-10% (max) / 18-29% (mean) in 3D at 188^3 tiles (`docs/experiments/m8a-profile.md`).
-  Waiting for the maintainer: pursue it (and a compile workaround) or not.
+  Maintainer: keep it simple. D53: eager bodies get the last tile cut to its outputs; compiled
+  bodies keep full padded tiles. Implemented in `_run_tile`; a verify test switched from sum to
+  logsumexp (its invalid body only showed through padding).
 
 Next session: chunk 4 step 2: a much larger, per-dim default tile bounded by memory.
 

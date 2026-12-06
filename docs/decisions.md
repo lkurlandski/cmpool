@@ -240,3 +240,10 @@ review.
   to present the time cost (latency, throughput, largest input or batch under a memory budget)
   is decided after the first full runs; it may be negligible in many cases. *Why:* the
   library's value is performance, mainly memory, and users need evidence per use case.
+- **D53** (Accepted, amends D43 (1)): The last tile per dim is cut to the outputs it holds when
+  the body runs eagerly; a compiled body still gets every tile padded to the full tile shape. No
+  option. *Why:* padding wastes up to a tile of work per dim. Measured in M8a with 1024^2 and
+  188^3 tiles (`docs/experiments/m8a-profile.md`): no gain in 1D/2D, 5-10% for 3D max, 18-29%
+  for 3D mean, and more with larger tiles. Under compile, cut tiles would add shapes, and running
+  them eagerly would leave inputs smaller than one tile (common with a large default tile) never
+  compiled. The maintainer asked for the simplest choice and not to spend more on it now.

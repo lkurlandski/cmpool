@@ -143,12 +143,16 @@ DEFAULT_SIZES = {
 ################################################################################
 
 
-def gpu_busy(device: torch.device, *, samples: int = 5, max_memory_mib: int = 1024) -> str | None:
+def gpu_busy(
+    device: torch.device, *, samples: int = 5, max_memory_mib: int = 1024, others_only: bool = False
+) -> str | None:
     """
     Returns why the GPUs are not idle, or None if they are.
 
     Busy means any GPU above 5% utilization in any of `samples` readings 0.5 s
     apart, or the benchmark GPU holding more than `max_memory_mib` of memory.
+    With `others_only`, the benchmark GPU is not checked (after a run, it shows
+    the run's own work).
     """
     uuid = f"GPU-{torch.cuda.get_device_properties(device).uuid}"
     for _ in range(samples):
@@ -159,6 +163,8 @@ def gpu_busy(device: torch.device, *, samples: int = 5, max_memory_mib: int = 10
         ).stdout  # fmt: skip
         for line in out.strip().splitlines():
             index, gpu_uuid, utilization, memory = (s.strip() for s in line.split(","))
+            if others_only and gpu_uuid == uuid:
+                continue
             if int(utilization) > 5:
                 return f"GPU {index} is at {utilization}% utilization"
             if gpu_uuid == uuid and int(memory) > max_memory_mib:
@@ -317,7 +323,7 @@ def main() -> None:
             print(f"{size:>12,} {method:>10} {tile_text:>9} {status}", flush=True)
         del x
 
-    busy_after = None if args.skip_idle_check else gpu_busy(device, samples=1)
+    busy_after = None if args.skip_idle_check else gpu_busy(device, samples=1, others_only=True)
     if busy_after:
         print(f"warning: GPUs were not idle at the end ({busy_after}); results may be skewed")
     if args.out:

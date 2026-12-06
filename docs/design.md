@@ -40,8 +40,9 @@ Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
    last tile is padded to the full tile shape and masked, so the body only ever sees one tile shape
    (no recompiles, stable cuDNN algorithm choice).
 3. **Gather**: collect the input windows for all winners. Shape: `(U, C_in, *R)`. By default `U =
-   B*C_out*k`, a fixed size, so compile sees static shapes. Deduplicating by `(b, position)`
-   (channels often share winners) gives a smaller, data-dependent `U`. It is an optimization to
+   B*C_out*k` (`k = prod(G)` for a grid), a fixed size, so compile sees static shapes.
+   Deduplicating by `(b, position)` (channels often share winners) gives a smaller,
+   data-dependent `U`. It is an optimization to
    benchmark, not part of the contract (D31, Proposed).
 4. **Recompute** (grad enabled): run `f` on the gathered windows, where each produces exactly one
    output position, and select channel `c` for each winner. Scatter into the output tensor. These
@@ -74,13 +75,20 @@ A sample with no valid output position (shorter than `R`) raises an error, unles
   top-k with tile top-k. `torch.topk` does not guarantee earliest-wins on ties, so each tile is
   sorted stably (local raster order agrees with global raster order within a tile) and the merge
   breaks ties by position explicitly (D46).
-- **Adaptive max grid**, output `(B, C_out, *G)`: Bins follow PyTorch's adaptive pooling:
-  `start=floor(i*n/G)`, `end=ceil((i+1)*n/G)` over output positions `n`. Bins depend on each
-  sample's length, and tiles can straddle bins.
+- **Adaptive max grid** (`output_size=G`, an int or one per dim), output `(B, C_out, *G)`,
+  indices `(B, C_out, *G, ndim)` (D51): Bins follow PyTorch's adaptive pooling, per dim
+  `start=floor(i*n/G)`, `end=ceil((i+1)*n/G)` over the sample's `n` valid output positions, so
+  each sample gets its own bins. Neighboring bins overlap when `G` does not divide `n`, and a grid
+  finer than the outputs repeats positions, both as in torch. Tiles straddle bins: the search
+  reduces each tile per bin one dim at a time (bins are boxes; `max` keeps the first maximum along
+  each dim, which gives earliest-raster ties), then merges elementwise with the running winners,
+  comparing positions on ties. The first step holds `G_last` masked copies of the tile's body
+  output, a small term next to the tile's activations. The recompute is top-k's with `k =
+  prod(G)`. Streams reject a grid, since bins depend on the total length.
 - **Dense reductions**, output `(B, C_out)`: mean, sum, logsumexp, attention pooling with a learned
   query. See section 5.
 
-Top-k combined with adaptive grids is out of scope for now.
+Top-k combined with adaptive grids is out of scope for now (passing both raises).
 
 ## 5. Dense reductions (chunked recompute)
 
@@ -170,15 +178,16 @@ for chunk in source:               # chunk: (B, C_in, t), arbitrary t, any devic
 values, idx = stream.result(return_indices=True)   # as pool(x); idx are global positions
 ```
 
-**Indices** are int64 positions in output space, shape `(B, C_out[, k], ndim)`. The `ndim` axis is
-never squeezed, so 1D has a trailing axis of size 1 (D22). Use `geometry.input_window` to map them
-to input ranges.
+**Indices** are int64 positions in output space, shape `(B, C_out[, k | *G], ndim)`. The `ndim`
+axis is never squeezed, so 1D has a trailing axis of size 1 (D22). Use `geometry.input_window` to
+map them to input ranges.
 
 ## 7. Streaming inference
 
 A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces),
 created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.streaming.Stream`, D49). It runs under
-`no_grad` only and supports 1D only (streams are inherently 1D).
+`no_grad` only and supports 1D only (streams are inherently 1D). A `MaxPool` with `output_size`
+cannot stream: its bins depend on the total length (D51).
 
 - `update(chunk)` copies the chunk into a device buffer of one full tile (blocking copies, so the
   caller may reuse a pinned chunk buffer). Each time the buffer is full the body runs on it, the

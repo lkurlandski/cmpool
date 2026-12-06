@@ -1,13 +1,15 @@
 """
-2D demo: classify very large images with constant device memory, using top-k pooling.
+2D demo: classify very large images with constant device memory, using top-k or grid pooling.
 
 Synthetic task: each sample is an RGB image of uniform random noise with a random
 height and width; positive samples contain a 64x64 patch of horizontal stripes at a
-random position. A small strided conv body feeds `cmpool.MaxPool` with `k=4`, and
-the top-4 values per channel go to a linear head. Images stay on the host as uint8
-in pinned memory; only tiles and winner windows reach the device.
+random position. A small strided conv body feeds `cmpool.MaxPool`, either with `k=4`
+(the top-4 values per channel) or with `output_size=2` (the max per channel in each
+quarter of the image, adaptive to each image's size); the 4 values per channel go to
+a linear head. Images stay on the host as uint8 in pinned memory; only tiles and
+winner windows reach the device.
 
-Run: uv run python demos/image2d/train.py [--max-side 8192] [--steps 100]
+Run: uv run python demos/image2d/train.py [--pool grid] [--max-side 8192] [--steps 100]
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from torch import nn
 import cmpool
 
 PATCH = 64
-K = 4
+FEATURES = 4  # values per channel: top-4, or a 2x2 grid
 
 
 class ConvBody(nn.Module):
@@ -47,15 +49,16 @@ class ConvBody(nn.Module):
 
 
 class Classifier(nn.Module):
-    def __init__(self, channels: int = 64) -> None:
+    def __init__(self, pool: str, channels: int = 64) -> None:
         super().__init__()
-        self.pool = cmpool.MaxPool(ConvBody(channels), k=K, tile_size=1024)
+        mode = {"k": FEATURES} if pool == "topk" else {"output_size": 2}
+        self.pool = cmpool.MaxPool(ConvBody(channels), tile_size=1024, **mode)
         self.head = nn.Sequential(
-            nn.Linear(channels * K, channels), nn.ReLU(), nn.Linear(channels, 1)
+            nn.Linear(channels * FEATURES, channels), nn.ReLU(), nn.Linear(channels, 1)
         )
 
     def forward(self, x: Tensor, lengths: Tensor) -> Tensor:
-        features = self.pool(x, lengths=lengths)  # (B, channels, K)
+        features = self.pool(x, lengths=lengths)  # (B, channels, 4) or (B, channels, 2, 2)
         return self.head(features.flatten(1)).squeeze(-1)
 
 
@@ -85,12 +88,13 @@ def main() -> None:
     parser.add_argument("--max-side", type=int, default=8192)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--lr", type=float, default=3e-3)
+    parser.add_argument("--pool", choices=["topk", "grid"], default="topk")
     parser.add_argument("--compile", action="store_true")
     args = parser.parse_args()
 
     device = torch.device("cuda")
     torch.manual_seed(0)
-    model = Classifier().to(device)
+    model = Classifier(args.pool).to(device)
     print(f"body geometry: {model.pool.geometry}")
     forward = torch.compile(model) if args.compile else model
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)

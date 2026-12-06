@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M7 (adaptive grid)
+## Current milestone: M7 (adaptive grid), done, awaiting review
 
 Milestone order from here (D50): M7 (adaptive grid) -> M8a (benchmarks, prefetch, tile-size
 default) -> M9 (padded bodies; design note first) -> M8b (profile-driven optimizations) ->
@@ -25,8 +25,11 @@ M7 so far:
 - Chunk 2 done. `MaxPool(output_size=)`, `verify` checks grids, `MaxPool.stream()` raises for a
   grid. Tests: module and verify with grids; compile (2 graphs over 7 lengths), autocast (CPU
   bf16; GPU fp16/bf16, eager and inductor) and GPU constant memory are parametrized over a grid.
+- Chunk 3 done. `demos/image2d/train.py --pool grid` uses `MaxPool(output_size=2)` (a 2x2 grid
+  per image, adaptive to its size): 100% accuracy by step 80, peak device memory 111 MiB eager,
+  57 MiB with `--compile`. `design.md` sections 3, 4, 6 and 7 describe grids.
 
-Next: chunk 3 (demo option, docs).
+M7 done; waiting for the maintainer's review. D51 is Proposed.
 
 ## M5 (streaming inference): done and approved by the maintainer
 

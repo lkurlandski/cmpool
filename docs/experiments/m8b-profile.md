@@ -19,10 +19,14 @@ seq1d-deep           2^22     4       2048   2010 (0.98)
 image2d              2048^2   -        256    255 (1.00)
 image2d              2048^2   4       1024   1011 (0.99)
 volume3d             160^3    4       1024    712 (0.70)
+volume3d             512^3    -        256    256 (1.00)
+volume3d             512^3    4       1024   1016 (0.99)
 ```
 
 Almost every window is distinct. The 3D case is lower only because 160^3 has just 7^3 = 343
-output positions per sample; at the benchmark's 512^3 (29^3 positions) it would be about 1.0.
+output positions per sample; at the benchmark's 512^3 (29^3 positions) it is 0.99-1.00.
+Distinctness depends on the body, weights and data, not the device, so the CPU result holds on
+the GPU (bf16 autocast may move a few near-ties, not the rate).
 Trained models may put the winners of many channels on the same salient region (in the 1D and
 2D demos, the planted region), but the benchmark cannot show that gain, and D57 drops changes
 that do not show one.
@@ -50,8 +54,10 @@ spreads it over the threads (32 by default here). Fewer, larger copies cannot ga
 remaining cost in 3D is probably the transfer itself, multiplied by the halo and padding
 volume (about 2.6x the input at 512^3 with 352^3 tiles). Cutting that means keeping overlaps on
 the device between tiles, which is not a light change.
-Result: **no change** to staging. To confirm on an idle GPU: a profile of the 3D max step at
-the D56 tile, splitting host staging time from copy-engine time.
+Result: **provisional, needs a GPU profile.** This only shows the copy alone is fast; it does
+not explain the 17 GB/s seen in M8a. A profile of the 3D max step at the D56 tile on an idle
+GPU must split host staging, pinned buffer allocation (cut last tiles, D53, change the buffer
+size, which may miss the caching host allocator), launch overhead and copy-engine time.
 
 ## Dense reductions
 

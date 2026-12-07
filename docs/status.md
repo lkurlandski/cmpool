@@ -82,9 +82,9 @@ M8b so far (2026-12-07; GPUs all held by another user, so CPU measurements only,
 
 - Winner deduplication: dropped (D58, Proposed). 97-100% of winner windows are distinct on the
   benchmark inputs.
-- Host staging: no change. A strided tile slice copies at 75-100% of memcpy speed on the CPU;
-  the 3D cost is likely PCIe times the halo/padding volume. Confirm with a 3D profile on an idle
-  GPU.
+- Host staging: open, needs a GPU profile. A strided tile slice copies at 75-100% of memcpy
+  speed on the CPU, which does not explain M8a's 17 GB/s; suspects are pinned buffer allocation,
+  host/launch contention, or PCIe times the halo/padding volume.
 - Dense reductions: nothing simple to save.
 - Still to do, needs a free GPU: item 1 (2D/3D rerun with D56 tiles) and the 3D profile above.
   If that profile shows no light win, M8b ends with no library changes and M9 starts.

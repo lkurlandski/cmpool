@@ -143,7 +143,7 @@ probes and still fail on real data.
   see which outputs change; compare with declared/inferred R, S. Use multiple trials, because dead
   ReLUs and zero weights can make the field look smaller than it is.
 - **Tiling equivalence** (catches: Any crop-commutation failure, incl. positional dependence):
-  A random sub-window of the input, cut as the pool cuts tiles (`Geometry.input_slice`), gives the
+  A random sub-window of the input, cut as the pool cuts tiles (`_geometry.input_slice`), gives the
   matching slice of the full output. This also covers
   shift equivariance, so there is no separate shift probe
 - **Batch independence** (catches: Cross-sample stats): Changing sample j leaves sample i unchanged

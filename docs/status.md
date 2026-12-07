@@ -39,7 +39,8 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    **Step 3 in progress:** proposal (`docs/experiments/step3-proposal.md`) approved by the
    maintainer (2026-12-07), carried out in chunks a-d. Done: a (private modules, D64), b
    (`_tiling.py`; `normalize_lengths` stays in `_reference.py`, as `_tiling` -> `_validation`
-   -> `_reference` would import in a cycle). Next: c (`Geometry` surface, `device`), d. Inputs
+   -> `_reference` would import in a cycle), c (`Geometry` surface, no `device=`, D65). Next: d.
+   Inputs
    from step 2: redundant code and a dead branch listed in `docs/experiments/test-analysis.md`.
    Lesson from step 1: the equivalence tests draw continuous random inputs through Tanh
    bodies (to avoid ties), so special values never reached the merges. Plan:

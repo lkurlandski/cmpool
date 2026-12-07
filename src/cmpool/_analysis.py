@@ -48,6 +48,10 @@ from torch.nn.modules import padding as padding_layers
 from torch.nn.modules import pooling
 
 from cmpool._geometry import Geometry
+from cmpool._geometry import compose
+from cmpool._geometry import crop
+from cmpool._geometry import identity
+from cmpool._geometry import merge_branches
 
 __all__ = [
     "Analysis",
@@ -702,7 +706,7 @@ class _Interpreter:
         for node in graph.nodes:
             if node.op == "placeholder":
                 axes = (_BATCH, _FEATURE, *range(self.ndim))
-                value: Any = _Tensor(axes, Geometry.identity(self.ndim))
+                value: Any = _Tensor(axes, identity(self.ndim))
             elif node.op == "get_attr":
                 value = _fetch(self.root, node.target)
             elif node.op == "output":
@@ -753,7 +757,7 @@ class _Interpreter:
         it in the traced graph (`_masked_graph`): fill is its pad value, and
         `avg` the avg pool settings whose divisor needs fixing.
         """
-        y = _Tensor(x.axes, x.geometry.then(layer))
+        y = _Tensor(x.axes, compose(x.geometry, layer))
         if layer.padded:
             source = next((n for n in node.all_input_nodes if self.env.get(n) is x), None)
             if source is None:
@@ -859,7 +863,7 @@ class _Interpreter:
             for name, sub in module.named_modules():
                 if isinstance(sub, (batchnorm._BatchNorm, dropout._DropoutNd)):
                     self._record(node, f"{path}.{name}" if name else path, sub)
-            return _Tensor(x.axes, x.geometry.then(declared))
+            return _Tensor(x.axes, compose(x.geometry, declared))
         for types, reason, fix in _REJECTED_MODULES:
             if isinstance(module, types):
                 self._fail(node, reason, fix)
@@ -1053,7 +1057,7 @@ class _Interpreter:
 
     def _merge(self, node: fx.Node, a: Geometry, b: Geometry) -> Geometry:
         try:
-            return a.merge(b)
+            return merge_branches(a, b)
         except ValueError:
             self._fail(
                 node,
@@ -1231,7 +1235,7 @@ class _Interpreter:
                 axes.append(label)
         geometry = x.geometry
         if any(left) or any(right):
-            geometry = geometry.then(Geometry.crop(left, right))
+            geometry = compose(geometry, crop(left, right))
         return _Tensor(tuple(axes), geometry)
 
     def _tensor(self, node: fx.Node, x: Any) -> _Tensor:

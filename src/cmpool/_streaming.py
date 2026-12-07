@@ -10,6 +10,7 @@ length, and the body sees a single input shape.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
@@ -21,6 +22,9 @@ from torch import Tensor
 from torch import nn
 
 from cmpool._geometry import Geometry
+from cmpool._geometry import input_extent
+from cmpool._geometry import input_slice
+from cmpool._geometry import outputs_per_tile
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import finish
 from cmpool._reductions import merge
@@ -80,11 +84,12 @@ class Stream:
         self.strict = strict
         self.traced = traced
         self.pad_value = pad_value
-        self._per_tile = geometry.outputs_per_tile(resolve_tile_size(geometry, tile_size))
-        self._tile_extent = geometry.input_extent(self._per_tile)[0]
+        self._per_tile = outputs_per_tile(geometry, resolve_tile_size(geometry, tile_size))
+        self._tile_extent = input_extent(geometry, self._per_tile)[0]
         self.compile_options = compile_options
-        param = next(body.parameters(), None)
-        self._device = None if param is None else param.device
+        # The compute device: the body's, else (set by the first chunk) the input's.
+        tensor = next(itertools.chain(body.parameters(), body.buffers()), None)
+        self._device = None if tensor is None else tensor.device
         self._length = 0  # input positions received
         self._out_start = 0  # first output position of the next tile
         # (B, C_in, tile_extent) buffer for the next tile; index 0 is input position
@@ -159,7 +164,7 @@ class Stream:
         """
         Input position of the start of the tile for outputs from `out_start`.
         """
-        return self.geometry.input_slice(out_start, out_start + 1)[0][0]
+        return input_slice(self.geometry, out_start, out_start + 1)[0][0]
 
     def _advance(self, tile: Tensor, out_start: int, filled: int) -> int:
         """
@@ -262,7 +267,7 @@ class Stream:
         call, as the pool does once per forward: the body may change in between.
         """
         _, _, _, _, graph = prepare(
-            self.body, xt, self.geometry, self.strict, self.traced, None, None, self._device
+            self.body, xt, self.geometry, self.strict, self.traced, None, None
         )
         target = self.body if graph is None else graph  # see functional._max_pool
         return target, body_runner(target, self.compile_options, compiling)

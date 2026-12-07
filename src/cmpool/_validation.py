@@ -16,6 +16,8 @@ from torch import Tensor
 from torch import nn
 
 from cmpool._geometry import Geometry
+from cmpool._geometry import input_extent
+from cmpool._geometry import input_slice
 from cmpool._reference import reference_max_pool
 from cmpool._reference import reference_reduce
 
@@ -89,7 +91,7 @@ def probe(
     passed = _PROBED.setdefault(body, set())
     if key in passed:
         return True
-    want = geometry.input_extent((_PROBE_OUTPUTS,) * geometry.ndim)
+    want = input_extent(geometry, (_PROBE_OUTPUTS,) * geometry.ndim)
     size = tuple(min(w, n) for w, n in zip(want, spatial, strict=True))
     crop = x[(slice(0, 2), slice(None), *(slice(0, n) for n in size))].to(device)
     if crop.shape[0] == 1:
@@ -164,7 +166,7 @@ def _run_probes(
         # An output reading only padding has an empty hull, maybe past the end:
         # take at least min_size of real input, starting on the stride grid.
         ranges = []
-        for (a, b), m, n, s in zip(geometry.input_slice(start, stop), geometry.min_size, size,
+        for (a, b), m, n, s in zip(input_slice(geometry, start, stop), geometry.min_size, size,
                                    geometry.stride, strict=True):  # fmt: skip
             a = min(a, (n - m) // s * s)
             ranges.append((a, min(max(b, a + m), n)))

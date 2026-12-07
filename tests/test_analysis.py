@@ -19,6 +19,11 @@ import cmpool.functional
 from cmpool import Geometry
 from cmpool._analysis import analyze
 from cmpool._analysis import refresh
+from cmpool._geometry import compose
+from cmpool._geometry import crop
+from cmpool._geometry import identity
+from cmpool._geometry import input_extent
+from cmpool._geometry import input_slice
 from cmpool._reference import reference_max_pool
 
 ################################################################################
@@ -52,7 +57,7 @@ _layer = st.tuples(
 
 def _stack(layers: list[tuple[str, int, int, int]], ndim: int) -> tuple[nn.Module, Geometry]:
     modules: list[nn.Module] = [_CONV[ndim](2, 3, 1)]
-    geometries = [Geometry.identity(ndim)]
+    geometries = [identity(ndim)]
     for kind, k, s, d in layers:
         if kind == "conv":
             modules.append(_CONV[ndim](3, 3, k, stride=s, dilation=d))
@@ -68,7 +73,7 @@ def _stack(layers: list[tuple[str, int, int, int]], ndim: int) -> tuple[nn.Modul
             modules.append(_Crop(k, s))
             left = (0,) * (ndim - 1) + (k,)
             right = (0,) * (ndim - 1) + (s,)
-            geometries.append(Geometry.crop(left, right))
+            geometries.append(crop(left, right))
         else:
             modules.append(nn.GELU())
     return nn.Sequential(*modules), Geometry.chain(geometries)
@@ -480,7 +485,7 @@ def test_error_points_at_the_source_line() -> None:
 def test_ndim_without_spatial_layers_must_be_given() -> None:
     with pytest.raises(ValueError, match="how many spatial dims"):
         analyze(nn.ReLU())
-    assert analyze(nn.ReLU(), ndim=2).geometry == Geometry.identity(2)
+    assert analyze(nn.ReLU(), ndim=2).geometry == identity(2)
 
 
 def test_given_geometry_must_match() -> None:
@@ -615,9 +620,9 @@ def test_masked_graph_matches_each_sample_on_slices(data: st.DataObject, ndim: i
     n_max = g.num_outputs(size)
     start = tuple(data.draw(st.integers(0, n - 1), label="start") for n in n_max)
     count = tuple(data.draw(st.integers(1, 4), label="count") for _ in range(ndim))
-    rng = g.input_slice(start, tuple(a + c for a, c in zip(start, count, strict=True)))
+    rng = input_slice(g, start, tuple(a + c for a, c in zip(start, count, strict=True)))
     lo = tuple(a for a, _ in rng)
-    extent = g.input_extent(count)
+    extent = input_extent(g, count)
     piece = x[
         (slice(None), slice(None), *(slice(a, a + e) for a, e in zip(lo, extent, strict=True)))
     ]
@@ -643,8 +648,8 @@ def test_padded_examples_infer_geometry() -> None:
     )
     assert analyze(functional, traced=True).geometry == Geometry(4, 1, [(1, 2)])
     pool = nn.Sequential(_conv, nn.AvgPool1d(2, ceil_mode=True, count_include_pad=False))
-    assert analyze(pool, traced=True).geometry == Geometry.conv(3).then(
-        Geometry.conv(2, 2, ceil_mode=True)
+    assert analyze(pool, traced=True).geometry == compose(
+        Geometry.conv(3), Geometry.conv(2, 2, ceil_mode=True)
     )
     analysis = analyze(_PaddedResidual(1, 2), traced=True)
     assert analysis.padding == ("body.a (Conv1d)", "body.b (Conv1d)")

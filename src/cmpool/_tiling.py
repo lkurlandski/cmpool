@@ -8,6 +8,7 @@ geometry of tiles is in `_geometry` (torch-free); this module runs them.
 
 from __future__ import annotations
 
+import itertools
 import types
 import weakref
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from cmpool._analysis import refresh
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
+from cmpool._geometry import input_extent
 from cmpool._reference import normalize_lengths
 from cmpool._validation import probe
 
@@ -34,6 +36,7 @@ __all__ = [
     "beyond",
     "body_runner",
     "call_body",
+    "compute_device",
     "prefetch",
     "prepare",
     "resolve_tile_size",
@@ -62,14 +65,13 @@ def prepare(
     traced: bool,
     lengths: Tensor | None,
     pad_value: float | None,
-    device: torch.device | str | None,
 ) -> tuple[Geometry, torch.device, Tensor, Fill | None, nn.Module | None]:
     """
     Validate the arguments common to all pools and resolve them.
 
     Returns:
         geometry: The body's (inferred or checked) geometry.
-        device: The compute device.
+        device: The compute device (`compute_device`).
         extents: (B, ndim) int64 CPU valid extent per sample, padded up to
             `geometry.min_size` for short samples when `pad_value` is given.
         fill: A `Fill` when some sample is shorter than `x` or padded,
@@ -101,10 +103,7 @@ def prepare(
                 f"depend on the batch or on randomness, so tiles would disagree with the "
                 f"full input. Call .eval() on it (frozen BatchNorm is fine), or remove it."
             )
-    if device is None:
-        param = next(body.parameters(), None)
-        device = x.device if param is None else param.device
-    device = torch.device(device)
+    device = compute_device(body, x)
     if not analysis.proven:
         probe(body, geometry, x, device=device)
 
@@ -126,6 +125,15 @@ def prepare(
     if padded:
         extents = torch.maximum(extents, min_size)
     return geometry, device, extents, fill, (analysis.graph if traced else None)
+
+
+def compute_device(body: nn.Module, x: Tensor) -> torch.device:
+    """
+    The device a pool runs `body` on: that of its first parameter or buffer,
+    else that of `x` (a body without tensors).
+    """
+    tensor = next(itertools.chain(body.parameters(), body.buffers()), None)
+    return x.device if tensor is None else tensor.device
 
 
 class Fill(NamedTuple):
@@ -171,7 +179,7 @@ def resolve_tile_size(
         return tile_size
     side = _DEFAULT_TILE_SIDE.get(geometry.ndim, _DEFAULT_TILE_SIDE[3])
     # At least 4 halos per dim, so overlapping inputs stay a modest share of the tile.
-    one = geometry.input_extent((1,) * geometry.ndim)
+    one = input_extent(geometry, (1,) * geometry.ndim)
     return tuple(
         max(side, 4 * (r - s), e)
         for r, s, e in zip(geometry.receptive_field, geometry.stride, one, strict=True)
@@ -225,7 +233,7 @@ def run_tile(
     per_tile = plan.outputs_per_tile
     if run is call_body:
         per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
-    tile_extent = plan.geometry.input_extent(per_tile)
+    tile_extent = input_extent(plan.geometry, per_tile)
     stop = _tile_stop(x, tile)
     xt = to_device(_tile_input(x, tile), device) if moved is None else moved
     pad = []

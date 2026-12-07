@@ -322,3 +322,11 @@ review.
   exported for type hints; streams are made only by `pool.stream()`. *Why:* one import path per
   name, and internals can move after release without breaking users
   (`docs/experiments/step3-proposal.md`).
+- **D65** (Accepted, release step 3): `Geometry`'s public surface is the constructor and its
+  fields, `ndim`, `padded`, `conv`, `chain`, `num_outputs` and `input_window`. Composition and
+  tiling helpers (`identity`, `crop`, `then` -> `compose`, `merge` -> `merge_branches`,
+  `input_range`, `input_slice`, `input_extent`, `outputs_per_tile`) are functions in the private
+  `_geometry` module. The functionals lose `device=`: every pool and stream runs on the device of
+  the body's first parameter or buffer, else on the input's. *Why:* users need to state and read
+  a geometry, not tile it; one device rule for all entry points, and buffers let a body without
+  parameters pick the GPU (`docs/experiments/step3-proposal.md`).

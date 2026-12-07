@@ -17,6 +17,7 @@ from cmpool._geometry import Geometry
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import check_op
 from cmpool._streaming import Stream
+from cmpool._tiling import compute_device
 from cmpool._validation import probe
 
 __all__ = [
@@ -260,8 +261,7 @@ class Reduce(nn.Module):
 
 
 def _check(body: nn.Module, geometry: Geometry, x: Tensor, traced: bool) -> None:
-    param = next(body.parameters(), None)
-    device = x.device if param is None else param.device
+    device = compute_device(body, x)
     graph = None
     if traced:  # probe what the pool runs: the traced graph, refreshed as in a forward
         graph = refresh(body, analyze(body, ndim=geometry.ndim, traced=True)).graph

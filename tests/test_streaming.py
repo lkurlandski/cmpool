@@ -15,6 +15,7 @@ from torch._dynamo.testing import CompileCounter
 
 import cmpool
 from cmpool import AttentionPool
+from cmpool._geometry import input_extent
 
 # Each layer: (kernel_size, stride, dilation). kernel 1 with stride > 1 gives
 # bodies whose stride exceeds their receptive field.
@@ -92,7 +93,7 @@ def test_matches_forward_for_any_chunking(
     receptive_field = pool.geometry.receptive_field[0]
     n = receptive_field + extra
     if name == "top3" and pool.geometry.num_outputs(n)[0] < 3:
-        n = pool.geometry.input_extent(3)[0]
+        n = input_extent(pool.geometry, 3)[0]
     sizes = data.draw(st.lists(st.integers(0, n // 2 + 1), max_size=8))
     torch.manual_seed(seed)
     x = torch.randn(batch, 2, n, dtype=torch.float64)

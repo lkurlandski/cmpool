@@ -28,6 +28,7 @@ from torch.utils.checkpoint import checkpoint
 
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
+from cmpool._geometry import input_extent
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import check_op
 from cmpool._reductions import finish
@@ -69,7 +70,6 @@ def max_pool(
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
-    device: torch.device | str | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     return_indices: Literal[False] = False,
 ) -> Tensor: ...
@@ -88,7 +88,6 @@ def max_pool(
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
-    device: torch.device | str | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     return_indices: Literal[True],
 ) -> tuple[Tensor, Tensor]: ...
@@ -107,7 +106,6 @@ def max_pool(
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
-    device: torch.device | str | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]: ...
@@ -125,7 +123,6 @@ def max_pool(
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
-    device: torch.device | str | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
@@ -143,7 +140,8 @@ def max_pool(
             in eval mode.
         x: Input of shape (B, C_in, *N) on any device (CPU, pinned and
             memory-mapped tensors included). Tiles and winner windows are
-            moved to the compute device; `x` itself is never copied whole.
+            moved to the compute device, that of the body's first parameter
+            or buffer (else that of `x`); `x` itself is never copied whole.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis (body-validation.md); if given, they must match the
             inferred ones. The analysis runs once per body and is cached.
@@ -189,8 +187,6 @@ def max_pool(
         tile_size: Tile size in input elements per spatial dim (an int is
             broadcast), rounded down to whole output positions. None picks a
             default.
-        device: Compute device. Defaults to the device of the body's
-            parameters, else that of `x`.
         compile_options: How to compile the body. The pool itself always
             runs eagerly and a compiled caller graph-breaks at it. None:
             compile the body with default options when the caller is being
@@ -225,7 +221,7 @@ def max_pool(
     compiling = torch.compiler.is_compiling()
     return _max_pool(
         body, x, geometry=geometry, strict=strict, traced=traced, k=k, output_size=output_size,
-        lengths=lengths, pad_value=pad_value, tile_size=tile_size, device=device,
+        lengths=lengths, pad_value=pad_value, tile_size=tile_size,
         compile_options=compile_options, compiling=compiling, return_indices=return_indices,
     )  # fmt: skip
 
@@ -243,7 +239,6 @@ def _max_pool(
     lengths: Tensor | None,
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
-    device: torch.device | str | None,
     compile_options: dict[str, Any] | bool | None,
     compiling: bool,
     return_indices: bool,
@@ -253,7 +248,7 @@ def _max_pool(
     if k is not None and output_size is not None:
         raise ValueError("Pass k or output_size, not both: top-k per grid bin is not supported.")
     geometry, device, extents, fill, graph = prepare(
-        body, x, geometry, strict, traced, lengths, pad_value, device
+        body, x, geometry, strict, traced, lengths, pad_value
     )
     grid = None if output_size is None else _grid(output_size, geometry.ndim)
     topk = 1 if k is None else k
@@ -322,7 +317,6 @@ def reduce(
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
-    device: torch.device | str | None = None,
     compile_options: dict[str, Any] | bool | None = None,
 ) -> Tensor:
     """
@@ -342,7 +336,7 @@ def reduce(
         op: "sum", "mean" or "logsumexp" over each sample's valid output
             positions, per channel, or a `cmpool.AttentionPool(C_out)` (its
             query gets gradients).
-        geometry, strict, traced, lengths, pad_value, tile_size, device,
+        geometry, strict, traced, lengths, pad_value, tile_size,
             compile_options: As for `cmpool.functional.max_pool`.
 
     Returns:
@@ -358,7 +352,7 @@ def reduce(
     compiling = torch.compiler.is_compiling()
     return _reduce(
         body, x, op=op, geometry=geometry, strict=strict, traced=traced, lengths=lengths,
-        pad_value=pad_value, tile_size=tile_size, device=device, compile_options=compile_options,
+        pad_value=pad_value, tile_size=tile_size, compile_options=compile_options,
         compiling=compiling,
     )  # fmt: skip
 
@@ -375,13 +369,12 @@ def _reduce(
     lengths: Tensor | None,
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
-    device: torch.device | str | None,
     compile_options: dict[str, Any] | bool | None,
     compiling: bool,
 ) -> Tensor:
     check_op(op)
     geometry, device, extents, fill, graph = prepare(
-        body, x, geometry, strict, traced, lengths, pad_value, device
+        body, x, geometry, strict, traced, lengths, pad_value
     )
     target = body if graph is None else graph  # see _max_pool
     ends = None if graph is None else extents.to(device)
@@ -694,14 +687,14 @@ def _recompute(
 
     Every winner gets its own window, so the body always sees B * C_out * k
     windows of one size (one fixed shape for compile, D31). A window is the
-    slice for its one output (`Geometry.input_slice`): unpadded, exactly the
+    slice for its one output (`_geometry.input_slice`): unpadded, exactly the
     receptive field; padded, it starts on the stride grid and also covers
     outputs next to the winner.
     """
     B, C_out, K, ndim = winners.shape
     U = B * C_out * K
     spatial = x.shape[2:]
-    size = geometry.input_extent((1,) * ndim)
+    size = input_extent(geometry, (1,) * ndim)
     # First output of each window, on the stride grid (or 0).
     lead = [-(-left // s) for (left, _), s in zip(geometry.padding, geometry.stride, strict=True)]
     first = (winners - torch.tensor(lead, device=device)).clamp(min=0)  # (B, C_out, K, ndim)

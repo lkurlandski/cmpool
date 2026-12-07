@@ -21,7 +21,7 @@ k * R), independent of T.
   the sample, and `num_outputs = floor((N + PL + PR - R + S) / S)` for `N >= min_size`. Unpadded
   bodies have `PL = PR = 0` and `min_size = R`: window `[S*p, S*p + R)`, `floor((N - R) / S) + 1`
   outputs. Every input slice for `n` consecutive outputs has length `S*(n - 1) + R` plus, when
-  padded, the slack that puts its start on the stride grid (`Geometry.input_extent`; valid even
+  padded, the slack that puts its start on the stride grid (`_geometry.input_extent`; valid even
   when `R < S`).
 - **Tile**: a block of *output* positions processed together, plus the input slice (with halo)
   needed to compute them. `tile_size` (D27) is given in input elements per spatial dim and rounded
@@ -159,7 +159,6 @@ values = cmpool.functional.max_pool(
     lengths=None,                # (B,) or (B, ndim)
     pad_value=None,              # pad too-short samples to min_size; None -> error
     tile_size=None,              # input elements per dim (rounded down); None -> heuristic
-    device=None,                 # compute device; default: body's parameter device
     compile_options=None,        # None: follow caller's compile; dict: always; False: never
     return_indices=False,
 )  # -> Tensor, or (Tensor, Tensor) if return_indices
@@ -168,7 +167,6 @@ values = cmpool.functional.reduce(  # dense reductions, (B, C_out) float32 (floa
     body, x, *,
     op="mean",                   # "sum" | "mean" | "logsumexp" | cmpool.AttentionPool(C_out)
     geometry=None, strict=True, traced=False, lengths=None, pad_value=None, tile_size=None,
-    device=None,
     compile_options=None,        # all as for max_pool
 )
 
@@ -191,6 +189,8 @@ values = red(x, lengths=lengths)   # (B, C_out); red.check(x) as for MaxPool
 g = cmpool.Geometry(receptive_field=(512,), stride=(512,))
 g.num_outputs(input_size)          # tuple[int, ...]
 g.input_window(output_index)       # tuple[slice, ...]
+g = cmpool.Geometry.conv(7, stride=2)            # one conv or pooling layer
+g = cmpool.Geometry.chain([g1, g2])               # layers in order
 
 # Verification
 report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)   # pool: MaxPool or Reduce
@@ -202,6 +202,8 @@ for chunk in source:               # chunk: (B, C_in, t), arbitrary t, any devic
     stream.update(chunk)
 values, idx = stream.result(return_indices=True)   # as pool(x); idx are global positions
 ```
+
+The compute device is that of the body's first parameter or buffer, else that of `x` (D65).
 
 **Indices** are int64 positions in output space, shape `(B, C_out[, k | *G], ndim)`. The `ndim`
 axis is never squeezed, so 1D has a trailing axis of size 1 (D22). Use `geometry.input_window` to
@@ -218,7 +220,7 @@ cannot stream: its bins depend on the total length (D51).
   caller may reuse a pinned chunk buffer). Each time the buffer is full the body runs on it, the
   outputs fold into a running state (top-k winners via the same merge as the search pass, or a
   reduction partial via `reductions.merge`), and the input the next tile shares with it (`R - S`
-  elements of halo, unpadded) moves to the front. Tile starts follow `Geometry.input_slice`, as in
+  elements of halo, unpadded) moves to the front. Tile starts follow `_geometry.input_slice`, as in
   the pool. With `S > R` the next tile starts past the received input and the gap is skipped.
   The body sees one input shape, so a compiled body compiles once.
 - `result(return_indices=False)` runs the last, partial tile (padded, outputs past the end

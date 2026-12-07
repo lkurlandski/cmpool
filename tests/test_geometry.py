@@ -18,6 +18,13 @@ from hypothesis import strategies as st
 
 from cmpool._geometry import Geometry
 from cmpool._geometry import TilePlan
+from cmpool._geometry import compose
+from cmpool._geometry import crop
+from cmpool._geometry import identity
+from cmpool._geometry import input_extent
+from cmpool._geometry import input_range
+from cmpool._geometry import merge_branches
+from cmpool._geometry import outputs_per_tile
 
 # ----------------------------------------------------- brute-force simulation
 #
@@ -109,7 +116,7 @@ class Crop:
     b: int
 
     def geometry(self) -> Geometry:
-        return Geometry.crop(self.a, self.b)
+        return crop(self.a, self.b)
 
     def apply(self, x: Deps, offset: int, end: int, path: str) -> Deps:
         if len(x) - self.a - self.b < 1:
@@ -125,7 +132,7 @@ class Merge:
     b: tuple
 
     def geometry(self) -> Geometry:
-        return chain(self.a).merge(chain(self.b))
+        return merge_branches(chain(self.a), chain(self.b))
 
     def apply(self, x: Deps, offset: int, end: int, path: str) -> Deps:
         ya = run(list(self.a), x, offset, end, path + "a")
@@ -255,14 +262,14 @@ def test_input_extent_inverts_num_outputs_without_padding(layers: list[Layer], n
     g = chain(layers)
     if g.padded:
         return
-    (extent,) = g.input_extent(n_out)
+    (extent,) = input_extent(g, n_out)
     assert g.num_outputs(extent) == (n_out,)
     assert g.num_outputs(extent - 1) == (n_out - 1,)
 
 
 def test_residual_crop_matches_conv() -> None:
     """D24: a skip cropped by 1 per side has the geometry of a k=3 conv."""
-    assert Geometry.crop(1, 1) == Geometry.conv(3)
+    assert crop(1, 1) == Geometry.conv(3)
 
 
 def test_examples() -> None:
@@ -282,12 +289,12 @@ def test_padded_examples() -> None:
     # A ResNet basic block: two 3x3 p1 convs plus identity; and its downsampling
     # form, 3x3 s2 p1 then 3x3 p1, plus a 1x1 s2 skip.
     main = Geometry.chain([Geometry.conv(3, padding=1), Geometry.conv(3, padding=1)])
-    block = main.merge(Geometry.identity(1))
+    block = merge_branches(main, identity(1))
     assert block == Geometry(5, 1, 2)
     assert block.num_outputs(10) == (10,)
     assert block.min_size == (1,)
     down = Geometry.chain([Geometry.conv(3, 2, padding=1), Geometry.conv(3, padding=1)])
-    down = down.merge(Geometry.conv(1, 2))
+    down = merge_branches(down, Geometry.conv(1, 2))
     assert down == Geometry(7, 2, 3)
     assert down.num_outputs(11) == (6,)
     # The stem of a ResNet: 7x7 s2 p3 conv, then a 3x3 s2 p1 max pool.
@@ -295,7 +302,7 @@ def test_padded_examples() -> None:
     assert stem.num_outputs(224) == (56,)
     assert stem == Geometry(11, 4, 5)
     assert stem.input_window(0) == (slice(0, 6),)
-    assert stem.input_range(0, 1) == ((-5, 6),)
+    assert input_range(stem, 0, 1) == ((-5, 6),)
     # "same" with an even kernel pads more on the right.
     assert Geometry.conv(4, padding=[(1, 2)]).num_outputs(9) == (9,)
     # ResNet-D shortcut: 2x2 s2 avg pool with ceil_mode keeps the odd last row.
@@ -306,11 +313,11 @@ def test_padded_examples() -> None:
 
 def test_merge_needs_the_same_output_grid() -> None:
     with pytest.raises(ValueError, match="different output grids"):
-        Geometry.conv(3).merge(Geometry.identity(1))
+        merge_branches(Geometry.conv(3), identity(1))
     with pytest.raises(ValueError, match="different output grids"):
-        Geometry.conv(1, 2).merge(Geometry.identity(1))
+        merge_branches(Geometry.conv(1, 2), identity(1))
     # Unpadded branches: same rule as before (same receptive field and stride).
-    assert Geometry.conv(3).merge(Geometry.crop(1, 1)) == Geometry.conv(3)
+    assert merge_branches(Geometry.conv(3), crop(1, 1)) == Geometry.conv(3)
 
 
 @pytest.mark.parametrize("ceil_mode", [False, True])
@@ -355,9 +362,9 @@ def test_validation_errors() -> None:
     with pytest.raises(TypeError):
         Geometry((3.0,), (1,))  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
-        Geometry.conv(3).then(Geometry.identity(2))
+        compose(Geometry.conv(3), identity(2))
     with pytest.raises(ValueError):
-        Geometry.conv(3).input_range(2, 2)
+        input_range(Geometry.conv(3), 2, 2)
     with pytest.raises(ValueError):
         Geometry(3, 1, -1)
     with pytest.raises(ValueError):
@@ -406,10 +413,10 @@ def test_tile_plan_partitions_outputs(data: st.DataObject, g: Geometry) -> None:
     for t in tiles:
         # The input slice is the hull of the tile's output windows, its start
         # moved down onto the stride grid (by less than one stride) or to 0.
-        first = g.input_range(t.out_start, tuple(a + 1 for a in t.out_start))
-        last = g.input_range(tuple(b - 1 for b in t.out_stop), t.out_stop)
+        first = input_range(g, t.out_start, tuple(a + 1 for a in t.out_start))
+        last = input_range(g, tuple(b - 1 for b in t.out_stop), t.out_stop)
         assert t.in_stop == tuple(b for _, b in last)
-        extent = g.input_extent(t.num_outputs)
+        extent = input_extent(g, t.num_outputs)
         for d, ((a, _), start, s) in enumerate(zip(first, t.in_start, g.stride, strict=True)):
             assert start % s == 0
             assert start == 0 or a - s < start <= a
@@ -421,13 +428,13 @@ def test_tile_plan_partitions_outputs(data: st.DataObject, g: Geometry) -> None:
 @given(g=geom_st, data=st.data())
 def test_outputs_per_tile_rounds_down(g: Geometry, data: st.DataObject) -> None:
     tile = data.draw(st.tuples(*[st.integers(1, 60)] * g.ndim))
-    per = g.outputs_per_tile(tile)
-    one = g.input_extent((1,) * g.ndim)
+    per = outputs_per_tile(g, tile)
+    one = input_extent(g, (1,) * g.ndim)
     for p, t, e, s in zip(per, tile, one, g.stride, strict=True):
         assert p == ((t - e) // s + 1 if t >= e else 1)
     # The input extent of a full tile never exceeds the request unless one output
     # alone is larger than the request.
-    for e, t, e1 in zip(g.input_extent(per), tile, one, strict=True):
+    for e, t, e1 in zip(input_extent(g, per), tile, one, strict=True):
         assert e <= max(t, e1)
 
 

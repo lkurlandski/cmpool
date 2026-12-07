@@ -19,6 +19,8 @@ from torch._dynamo.testing import CompileCounter
 import cmpool
 from cmpool import Geometry
 from cmpool import MaxPool
+from cmpool._geometry import input_extent
+from cmpool._geometry import outputs_per_tile
 from cmpool._reference import reference_max_pool
 from cmpool.functional import max_pool
 
@@ -638,9 +640,9 @@ def test_eager_body_gets_last_tile_cut_to_its_outputs() -> None:
     body = _ShapeRecorder()
     geometry = Geometry(5, 2)
     max_pool(body, torch.randn(2, 2, 100), geometry=geometry, tile_size=40)
-    full = geometry.input_extent(geometry.outputs_per_tile(40))[0]  # 39: 18 outputs
+    full = input_extent(geometry, outputs_per_tile(geometry, 40))[0]  # 39: 18 outputs
     # 48 outputs: tiles of 18, 18 and 12 outputs, then the recompute windows.
-    assert body.sizes == [full, full, geometry.input_extent((12,))[0], 5]
+    assert body.sizes == [full, full, input_extent(geometry, (12,))[0], 5]
 
 
 @torch._dynamo.config.patch(recompile_limit=3, fail_on_recompile_limit_hit=True)

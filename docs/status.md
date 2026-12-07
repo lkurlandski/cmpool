@@ -58,7 +58,11 @@ file. Planned order (correctness and structure first, then docs, packaging last)
 5. Prior work: research and a page relating each part of cmpool to it; name decision (the
    survey may find clashes).
 6. Rough edges: one list in the docs, items in the docstrings they concern.
-7. Real-world demos: proposal of tasks/datasets first (size, licence, server limits).
+7. Real-world demos: proposal of tasks/datasets first (size, licence, server limits). Review the
+   current benchmarks before release too (maintainer, 2026-12-07): they should be synthetic and
+   test the library alone, but their bodies are the demo bodies (D52), e.g. `seq1d-*` start with
+   a byte `nn.Embedding`, whose backward speed depends on the data (many equal ids are slow), so
+   timings partly measure the model. Practical-task benchmarks become a separate line later.
 8. User docs: README and user guide; tighten the rest for the public.
 9. Dev material to a `dev` branch, packaging, CHANGELOG, `CITATION.cff`; hosting and CI are the
    maintainer's call.

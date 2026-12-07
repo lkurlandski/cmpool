@@ -34,7 +34,7 @@ Ask before exceeding any of these.
 |---|---|
 | CPU | 16 threads |
 | Single-GPU tests | GPU 0, after checking `nvidia-smi` that it's free |
-| Multi-GPU tests | 2 GPUs |
+| Multi-GPU tests | Only with the maintainer's explicit permission; otherwise one GPU at a time |
 | Benchmarks | One free GPU: no other process, no load; others may be busy (D55) |
 | Large temporary files | `/scratch` only, <= 200 GB, deleted afterwards |
 | Runs over ~10 minutes | Background, and say so first |

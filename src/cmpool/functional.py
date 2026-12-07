@@ -798,6 +798,33 @@ def _gather_clamped(x: Tensor, batch: Tensor, starts: Tensor, size: Sequence[int
     return x[(batch.view(T, *[1] * ndim), slice(None), *index)].movedim(-1, 1)
 
 
+# Added to the flat position of a candidate that is not a valid position, so
+# that merges, which order equal values by position, rank it after every
+# valid one (a valid output can be -inf too). Flat positions stay far below.
+_INVALID = 2**62
+
+
+def _first_max(values: Tensor, valid: Tensor, dim: int) -> tuple[Tensor, Tensor, Tensor]:
+    """
+    Max over `dim` among valid positions; ties go to the first one.
+
+    A valid -inf beats every invalid position, and a NaN wins as in `torch.max`.
+
+    Args:
+        values: Any shape.
+        valid: Bool, broadcastable to `values`.
+        dim: Dim to reduce.
+
+    Returns:
+        (max, index of the first valid position holding it, any valid
+        position), `dim` removed. Without valid positions: -inf at index 0.
+    """
+    best = values.masked_fill(~valid, -math.inf).amax(dim=dim, keepdim=True)
+    hit = valid & ((values == best) | (values.isnan() & best.isnan()))
+    index = hit.to(torch.uint8).argmax(dim=dim)  # argmax returns the first maximum
+    return best.squeeze(dim), index, hit.any(dim=dim)
+
+
 def _merge_topk(
     best: tuple[Tensor, Tensor] | None,
     y: Tensor,
@@ -824,24 +851,32 @@ def _merge_topk(
         The updated running (values, flat positions); only `k` are kept.
     """
     per_tile = tuple(y.shape[2:])
-    y = y.masked_fill(invalid.unsqueeze(1), -math.inf)
     # NOTE: within a tile, local raster order agrees with global raster
-    # order, so max (which returns the first maximum) and a stable sort
-    # break ties correctly. Across tiles it does not in N-d, so the merge
-    # compares positions explicitly.
+    # order, so the first maximum and a stable sort break ties correctly.
+    # Across tiles it does not in N-d, so the merge compares positions
+    # explicitly. Invalid positions rank below every valid one, even a valid
+    # -inf (see `_first_max` and `_INVALID`).
     # NOTE: torch.topk does not promise which tied elements it returns or
     # their order, hence the full stable sort for k > 1. It costs more than
     # topk on large tiles; if profiling shows it matters, add an opt-in flag
     # for native topk with ties broken arbitrarily (D46).
     y = y.flatten(2)  # (B, C_out, P)
+    invalid = invalid.flatten(1).unsqueeze(1)  # (B, 1, P)
     if k == 1:
-        values, local = y.max(dim=2, keepdim=True)  # (B, C_out, 1)
+        values, local, _ = _first_max(y, ~invalid, dim=2)
+        values, local = values.unsqueeze(2), local.unsqueeze(2)  # (B, C_out, 1)
     else:
+        # Valid positions first, each group in raster order, so the stable
+        # sort puts a valid -inf before an invalid one.
+        order = invalid.to(torch.uint8).argsort(dim=2, stable=True)  # (B, 1, P)
+        y = y.masked_fill(invalid, -math.inf).gather(2, order.expand_as(y))
         values, local = torch.sort(y, dim=2, descending=True, stable=True)
         values, local = values[..., :k], local[..., :k]  # (B, C_out, k')
+        local = order.expand_as(y).gather(2, local)
     coords = _unravel(local, per_tile)  # ndim of (B, C_out, k')
     flat = sum((c + s) * r for c, s, r in zip(coords, out_start, raster, strict=True))
     assert isinstance(flat, Tensor)  # (B, C_out, k')
+    flat = flat + invalid.expand(*y.shape[:2], -1).gather(2, local) * _INVALID
     if best is None:
         return values, flat
     # Order candidates by position, then stably by value: ties keep the earliest.
@@ -897,26 +932,30 @@ def _merge_bins(
 
     Returns:
         The updated running (values, flat positions). A bin that has met no
-        position yet holds -inf.
+        position yet holds -inf at a position offset by `_INVALID`.
     """
     B = y.shape[0]
     ndim = len(bins)
     # Bins are boxes, so the max over a bin is a max over one dim at a time.
-    # Reduce the last dim first: max returns the first maximum, so each step
-    # keeps the earliest position along its dim among those tied, and the
-    # result is the earliest in raster order. Positions outside every bin
-    # (invalid ones included) are masked per dim.
+    # Reduce the last dim first: each step keeps the first maximum among the
+    # bin's members along its dim (`_first_max`), so the result is the
+    # earliest in raster order, and positions outside the bin never win, even
+    # against a valid -inf. A bin this tile misses holds -inf at a position
+    # offset by `_INVALID`, which the merge ranks last.
     # NOTE: the first step materializes G_last copies of the tile output.
     values = y  # (B, C_out, *t_<d, t_d, *G_>d)
     coords: Tensor | None = None  # (B, C_out, *t_<d, t_d, *G_>d, ndim - 1 - d) local coordinates
+    seen: Tensor | None = None  # (B, *G_>=d): the bin holds a position of this tile
     for d in reversed(range(ndim)):
         start, stop = bins[d]  # (B, G_d)
         G, t = start.shape[1], values.shape[2 + d]
         pos = out_start[d] + torch.arange(t, device=y.device)  # (t_d,)
         member = (start.unsqueeze(2) <= pos) & (pos < stop.unsqueeze(2))  # (B, G_d, t_d)
+        hits = member.any(dim=2).view(B, G, *([1] * (ndim - 1 - d)))
+        seen = hits if seen is None else hits & seen.unsqueeze(1)  # (B, G_d, *G_>d)
         member = member.view(B, 1, *([1] * d), G, t, *([1] * (ndim - 1 - d)))
         values = torch.where(member, values.unsqueeze(2 + d), -math.inf)  # G_d copies
-        values, arg = values.max(dim=3 + d)  # (B, C_out, *t_<d, G_d, *G_>d)
+        values, arg, _ = _first_max(values, member, dim=3 + d)  # (B, C_out, *t_<d, G_d, *G_>d)
         if coords is None:
             coords = arg.unsqueeze(-1)
         else:
@@ -929,7 +968,8 @@ def _merge_bins(
     assert coords is not None
     values, coords = values.flatten(2), coords.flatten(2, -2)  # (B, C_out, K), (B, C_out, K, ndim)
     flat = sum((coords[..., d] + out_start[d]) * raster[d] for d in range(ndim))
-    assert isinstance(flat, Tensor)  # (B, C_out, K)
+    assert isinstance(flat, Tensor) and seen is not None  # (B, C_out, K)
+    flat = flat + (~seen).flatten(1).unsqueeze(1) * _INVALID
     if best is None:
         return values, flat
     better = (values > best[0]) | ((values == best[0]) & (flat < best[1]))

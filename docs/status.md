@@ -8,7 +8,13 @@ Reassessment done (2026-12-07): no Proposed decisions remain; M6 and other featu
 "Ideas" (`docs/scope-and-roadmap.md`), not milestones. The release work list is in the same
 file. Planned order (correctness and structure first, then docs, packaging last):
 
-1. `-inf` winners: explore a real fix (known issue below).
+1. Done: `-inf` winners. Masked positions used to be `-inf` too, so a valid `-inf` could lose to
+   one: grid bins of `-inf` returned a position outside the bin (even in 1D), and in 2D/3D a
+   global or top-k winner could land past the sample's edge, where the recompute read junk (wrong
+   value, not only index). Fixed exactly: `_first_max` takes the max over valid positions only,
+   top-k sorts valid positions first, and invalid candidates get their flat position offset by
+   2^62 so merges rank them last. Regression tests fail without the fix (7/15). Cost (L40S, one
+   GPU): memory unchanged; 1D and 3D within noise; 2D max +~2%, top-4 +~4%.
 2. Test analysis: map edge cases to tests, fill the holes (safety net for the refactors).
 3. Organization, simplification, API audit: one written proposal (layout, module names, what to
    cut, API changes) for the maintainer before changing code, then refactor chunks.
@@ -397,6 +403,4 @@ Next: M3 (top-k + N-d).
 
 ## Known issues
 
-- A body output of exactly `-inf` at a valid position can tie with masked (invalid) positions,
-  and in N-d a masked position can come first in raster order. Unlikely in practice; fix if it
-  matters (track validity alongside the value).
+- None open.

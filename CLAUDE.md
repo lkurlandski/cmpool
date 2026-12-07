@@ -111,3 +111,5 @@ scripts/check.sh --all    # ... plus slow tests, thorough hypothesis profile
   equivalence tests to avoid ties.
 - Work in small chunks, each ending with `scripts/check.sh` passing and a local commit
   (`docs/workflow.md`).
+- **Use one GPU at a time**, never more, unless the maintainer explicitly allows it for a
+  specific task. Pick a free one (`nvidia-smi`) and stay on it for the session.

@@ -332,6 +332,36 @@ def test_grid_ties_keep_raster_order_within_bins_across_tiles_in_2d() -> None:
         assert i[0, 0, 1, 1].tolist() == [6, 7]
 
 
+@pytest.mark.parametrize("mode", [{}, {"k": 5}, {"output_size": (2, 2)}])
+@pytest.mark.parametrize("tile_size", [1, 3, 4, 20])
+def test_valid_neg_inf_beats_positions_past_the_end_in_2d(mode, tile_size) -> None:
+    # Every valid output is -inf. Sample 1 is 6x5 in a 12x20 batch: (0, 5) is
+    # past its width but earlier in raster order than (1, 0), and its junk
+    # (0.0) would give a finite value if it won.
+    x = torch.full((2, 1, 12, 20), -math.inf, dtype=torch.float64)
+    x[1, :, :, 5:] = 0.0
+    x[1, :, 6:, :] = 0.0
+    lengths = torch.tensor([[12, 20], [6, 5]])
+    body, geometry = _identity_body(2), Geometry((1, 1))
+    v, i = max_pool(
+        body, x, geometry=geometry, lengths=lengths, tile_size=tile_size, return_indices=True,
+        **mode,
+    )  # fmt: skip
+    rv, ri = reference_max_pool(body, x, geometry=geometry, lengths=lengths, **mode)
+    assert torch.equal(i, ri)
+    assert torch.equal(v, rv)
+
+
+@pytest.mark.parametrize("tile_size", [1, 7, 30])
+def test_grid_bins_of_neg_inf_keep_their_own_positions(tile_size) -> None:
+    x = torch.full((1, 1, 30), -math.inf, dtype=torch.float64)
+    _, i = max_pool(
+        _identity_body(1), x, geometry=Geometry(1), output_size=3, tile_size=tile_size,
+        return_indices=True,
+    )  # fmt: skip
+    assert i.flatten().tolist() == [0, 10, 20]
+
+
 ################################################################################
 # Lengths and padding
 ################################################################################

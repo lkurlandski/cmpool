@@ -40,9 +40,10 @@ Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
 
 1. **Geometry**: inferred by static analysis or supplied explicitly.
 2. **Search pass** (`torch.no_grad()`): iterate tiles over the output grid. For each tile: slice the
-   input it needs (see section 2), move it to the compute device, run `f`, mask invalid positions to
-   `-inf`, then update the running `(values, indices)` per `(b, c)` (or per `(b, c, k)` / per bin,
-   see section 4). Ties: **earliest position wins** (strict `>` when merging, in raster order). A
+   input it needs (see section 2), move it to the compute device, run `f`, then update the running
+   `(values, indices)` per `(b, c)` (or per `(b, c, k)` / per bin, see section 4). Invalid
+   positions (past a sample's end, or outside a bin) rank below every valid one, even a valid
+   `-inf`. Ties: **earliest position wins** (strict `>` when merging, in raster order). A
    compiled body gets the last tile per dim padded to the full tile shape and masked, so it only
    ever sees one tile shape (no recompiles); an eager body gets the last tile cut to the outputs it
    holds, which saves up to a tile of work per dim (D53).

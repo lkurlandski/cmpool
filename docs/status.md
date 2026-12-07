@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M8b (profile-driven optimizations) done, in review; next M9
+## Current milestone: M9 (padded bodies); M8b done and approved
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before
@@ -92,7 +92,8 @@ M8b so far (2026-12-07; details in `docs/experiments/m8b-profile.md`):
   attention 2.08 -> 1.59x; 3D max 1.03 -> 0.70x, top-4 1.10 -> 0.81x, mean/attention 2.8 ->
   2.6x. Memory still flat (2D 432-544 MiB, 3D 1.4-1.9 GiB).
 
-M8b done; awaiting maintainer review. Next: M9 (padded bodies; design note first).
+M8b approved by the maintainer (D58 stays Proposed). Next session: M9 (padded bodies; design
+note first).
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

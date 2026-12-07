@@ -237,9 +237,9 @@ class Stream:
         fold its outputs into `state`. Outputs at or past `num_outputs` (None:
         no limit) are left out.
         """
-        _prepare(self.body, xt, self.geometry, self.strict, None, None, self._device)
+        _prepare(self.body, xt, self.geometry, self.strict, False, None, None, self._device)
         run = _body_runner(self.body, self.compile_options, compiling)
-        y = _run_body(run, self.body, xt, self.geometry, self.per_tile)
+        y = _run_body(run, self.body, xt, self.geometry)
         B = xt.shape[0]
         positions = self._out_start + torch.arange(self.per_tile[0], device=self._device)
         invalid = torch.zeros(B, self.per_tile[0], dtype=torch.bool, device=self._device)

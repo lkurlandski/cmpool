@@ -33,7 +33,22 @@ M9 so far:
   min_size long). Tests: hypothesis over random padded 1D/2D stacks incl. residual blocks
   (masked graph on ragged batches with junk equals per-sample torch on the whole input and on
   stride-aligned slices; thorough profile passes; disabling masks or the divisor fix fails it).
-  Next: chunk 3 (pool code: `traced=` on functional/modules, slice-and-crop tiles, recompute).
+- Chunk 3 done (pool code). `traced=` on `max_pool`, `reduce`, `MaxPool`, `Reduce`: the pool
+  runs `Analysis.graph(x, ends)` (ends relative to each slice start, no host-device copy per
+  tile); with `traced=True` each call refreshes the analysis first, then compares the pool's
+  geometry ("body changed since its pool was made"). Tiles crop `out_offset` and the output
+  shape is checked against `num_outputs(slice)`; slices may start past the end of `x`. Recompute
+  windows per the design note (padded: clamped gather). Short samples use `min_size` (pool,
+  tile plan, default tile size, reference). Masked graph: a padded max pool's outputs past the
+  sample's end are zeroed (else NaN weight gradients); avg divisor computed in >= float32 (it
+  was cast to the input dtype, off by 1e-9 in float64). Streams raise NotImplementedError with
+  traced=True (chunk 4). Tests (`tests/test_padded.py`): hypothesis over random padded 1D/2D
+  bodies (convs, "same", residual blocks; avg/max pools and constant pads in a values-only test
+  because they tie): max/top-k/grid values, indices and gradients, mean/attention reduce, ragged
+  lengths, random tiles; ResNet-style 2D stem and blocks; outputs reading only padding;
+  pad_value to min_size; the flag; refresh after replaced submodules and hooks; compile (2
+  graphs over 6 input sizes), CPU autocast, GPU constant memory. Full `--all` passes (329).
+  Next: chunk 4 (streams, probes and `check(x)`, 2D demo option, benchmark overhead, docs).
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

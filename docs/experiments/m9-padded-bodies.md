@@ -116,7 +116,9 @@ relative to the slice start (one `(rows, ndim)` int tensor per body call; rows a
 tiles and windows for the recompute). The pad value is 0 for convs and constant pads, `-inf` for
 max pools. Avg pools sum the masked input and divide by a divisor computed from the window
 bounds, the sample's end and the op's `count_include_pad`/`ceil_mode`, so every avg pool variant
-is exact.
+is exact. After a padded max pool, its outputs past the sample's end are set to 0: a window there
+can hold only masked `-inf`, and `-inf` turns into NaN in gradients downstream (found in chunk 3:
+the values were exact but weight gradients were NaN).
 
 With the masks, a slice can run past a sample's end (or past the end of `x`, where the tile is
 filled with junk) and still behave as if the sample ended there. So batching, fixed shapes, the
@@ -160,6 +162,10 @@ in the sense the tiles need).
 - `geometry.input_window(j)` clips the window at 0 (a negative slice start would wrap around).
   Explicit `geometry=` must match the inferred one, padding included.
 - The reference and `verify` need no change beyond the new count formula.
+- Recompute windows (chunk 3): each winner's window is its one-output `input_slice`, of size
+  `input_extent(1)`, and starts at window index `max(0, j - ceil(PL/S))`. A padded window can run
+  past the end of `x`, so padded bodies gather windows element by element (indices clamped to the
+  end of `x`; masks hide the rest) instead of indexing an unfold view. No device sync is added.
 - Probes (`check(x)`): the shape, receptive-field and tiling probes use the padded geometry and the
   masked runner.
 

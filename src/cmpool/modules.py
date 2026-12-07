@@ -38,11 +38,14 @@ class MaxPool(nn.Module):
         strict: If False, allow operations static analysis cannot follow and
             check the body with empirical probes instead (see
             `cmpool.functional.max_pool`); `geometry` is then required.
+        traced: Run the body as its traced graph instead of calling it.
+            Required for bodies that pad; the graph is a snapshot, as with
+            `torch.jit.trace`. See `cmpool.functional.max_pool`.
         k: None for global max pooling, or the number of largest values to
             keep per channel (sorted descending).
         output_size: None for global pooling, or the adaptive grid size, an
             int or one int per spatial dim. Cannot be combined with `k`.
-        pad_value: Pad samples shorter than the receptive field with this
+        pad_value: Pad samples too short to have an output position with this
             value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
             default.
@@ -58,6 +61,7 @@ class MaxPool(nn.Module):
         *,
         geometry: Geometry | None = None,
         strict: bool = True,
+        traced: bool = False,
         k: int | None = None,
         output_size: int | Sequence[int] | None = None,
         pad_value: float | None = None,
@@ -66,8 +70,9 @@ class MaxPool(nn.Module):
     ) -> None:
         super().__init__()
         self.body = body
-        self.geometry = analyze(body, geometry=geometry, strict=strict).geometry
+        self.geometry = analyze(body, geometry=geometry, strict=strict, traced=traced).geometry
         self.strict = strict
+        self.traced = traced
         self.k = k
         self.output_size = output_size
         self.pad_value = pad_value
@@ -98,6 +103,7 @@ class MaxPool(nn.Module):
             x,
             geometry=self.geometry,
             strict=self.strict,
+            traced=self.traced,
             k=self.k,
             output_size=self.output_size,
             lengths=lengths,
@@ -125,6 +131,7 @@ class MaxPool(nn.Module):
                 "Streaming does not support output_size: the grid bins depend on the total "
                 "length, known only at the end. Run the pool on the whole input instead."
             )
+        _no_traced_stream(self.traced)
         return Stream(
             self.body,
             geometry=self.geometry,
@@ -157,6 +164,7 @@ class MaxPool(nn.Module):
         return (
             f"geometry={self.geometry}, k={self.k}, output_size={self.output_size}, "
             f"pad_value={self.pad_value}, tile_size={self.tile_size}"
+            + (", traced=True" if self.traced else "")
         )
 
 
@@ -169,8 +177,8 @@ class Reduce(nn.Module):
         body: Valid body (body-validation.md); registered as a submodule.
         op: "sum", "mean", "logsumexp", or a `cmpool.AttentionPool(C_out)`,
             which is registered as a submodule.
-        geometry, strict, pad_value, tile_size, compile_options: As for
-            `cmpool.MaxPool`.
+        geometry, strict, traced, pad_value, tile_size, compile_options: As
+            for `cmpool.MaxPool`.
     """
 
     def __init__(
@@ -180,6 +188,7 @@ class Reduce(nn.Module):
         op: ReduceOp = "mean",
         geometry: Geometry | None = None,
         strict: bool = True,
+        traced: bool = False,
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
@@ -188,8 +197,9 @@ class Reduce(nn.Module):
         check_op(op)
         self.body = body
         self.op = op
-        self.geometry = analyze(body, geometry=geometry, strict=strict).geometry
+        self.geometry = analyze(body, geometry=geometry, strict=strict, traced=traced).geometry
         self.strict = strict
+        self.traced = traced
         self.pad_value = pad_value
         self.tile_size = tile_size
         self.compile_options = compile_options
@@ -209,6 +219,7 @@ class Reduce(nn.Module):
             op=self.op,
             geometry=self.geometry,
             strict=self.strict,
+            traced=self.traced,
             lengths=lengths,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
@@ -219,6 +230,7 @@ class Reduce(nn.Module):
         """
         Start streaming inference over a 1D input. See `cmpool.MaxPool.stream`.
         """
+        _no_traced_stream(self.traced)
         return Stream(
             self.body,
             geometry=self.geometry,
@@ -240,7 +252,13 @@ class Reduce(nn.Module):
         op = f"op={self.op!r}, " if isinstance(self.op, str) else ""  # else a listed submodule
         return (
             f"{op}geometry={self.geometry}, pad_value={self.pad_value}, tile_size={self.tile_size}"
+            + (", traced=True" if self.traced else "")
         )
+
+
+def _no_traced_stream(traced: bool) -> None:
+    if traced:
+        raise NotImplementedError("Streaming with traced=True is not supported yet (M9).")
 
 
 def _check(body: nn.Module, geometry: Geometry, x: Tensor) -> None:

@@ -35,6 +35,7 @@ from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
 from cmpool._reference import normalize_lengths
 from cmpool.analysis import analyze
+from cmpool.analysis import refresh
 from cmpool.reductions import ReduceOp
 from cmpool.reductions import check_op
 from cmpool.reductions import finish
@@ -64,6 +65,7 @@ def max_pool(
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    traced: bool = False,
     k: int | None = None,
     output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
@@ -82,6 +84,7 @@ def max_pool(
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    traced: bool = False,
     k: int | None = None,
     output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
@@ -100,6 +103,7 @@ def max_pool(
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    traced: bool = False,
     k: int | None = None,
     output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
@@ -117,6 +121,7 @@ def max_pool(
     *,
     geometry: Geometry | None = None,
     strict: bool = True,
+    traced: bool = False,
     k: int | None = None,
     output_size: int | Sequence[int] | None = None,
     lengths: Tensor | None = None,
@@ -149,6 +154,16 @@ def max_pool(
             required, and empirical probes check the body on the first input
             at least as large as the receptive field (cached per body, geometry,
             dtype and device).
+        traced: Run the body as its traced graph (torch.fx) instead of calling
+            it. Required for bodies that pad (conv padding, ceil_mode pools,
+            constant pads): the graph applies the padding at each sample's real
+            end. The graph is a snapshot, as with `torch.jit.trace`: Python code
+            in `forward` that is not part of it (prints, counters) runs only
+            when tracing, and settings changed later are not seen. cmpool
+            rejects what it can detect (branches on train/eval mode, attribute
+            writes, hooks on the body module) and traces again when a
+            submodule or parameter is replaced. Not needed for unpadded bodies.
+            Cannot be combined with `strict=False`.
         k: None for global max pooling. An int keeps the `k` largest values
             per channel, sorted descending; the recompute pass then runs
             B * C_out * k windows.
@@ -160,8 +175,9 @@ def max_pool(
         lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
             the full extent. Output positions whose window crosses a sample's
             extent are ignored.
-        pad_value: Pad samples shorter than the receptive field up to it with
-            this value. If None, such samples raise.
+        pad_value: Pad samples too short to have an output position (shorter
+            than `geometry.min_size`, the receptive field for an unpadded body)
+            up to that size with this value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim (an int is
             broadcast), rounded down to whole output positions. None picks a
             default.
@@ -200,7 +216,7 @@ def max_pool(
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
     return _max_pool(
-        body, x, geometry, strict, k, output_size, lengths, pad_value, tile_size, device,
+        body, x, geometry, strict, traced, k, output_size, lengths, pad_value, tile_size, device,
         compile_options, compiling, return_indices,
     )  # fmt: skip
 
@@ -211,6 +227,7 @@ def _max_pool(
     x: Tensor,
     geometry: Geometry | None,
     strict: bool,
+    traced: bool,
     k: int | None,
     output_size: int | Sequence[int] | None,
     lengths: Tensor | None,
@@ -225,8 +242,8 @@ def _max_pool(
         raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
     if k is not None and output_size is not None:
         raise ValueError("Pass k or output_size, not both: top-k per grid bin is not supported.")
-    geometry, device, extents, fill = _prepare(
-        body, x, geometry, strict, lengths, pad_value, device
+    geometry, device, extents, fill, graph = _prepare(
+        body, x, geometry, strict, traced, lengths, pad_value, device
     )
     grid = None if output_size is None else _grid(output_size, geometry.ndim)
     topk = 1 if k is None else k
@@ -238,10 +255,17 @@ def _max_pool(
                 f"Lower k, or drop or lengthen short samples."
             )
 
-    run = _body_runner(body, compile_options, compiling)
+    # NOTE: with traced=True the pool runs the masked traced graph (analysis.py)
+    # in place of the body, passing each sample's end; otherwise `ends` is None
+    # and the body is called as usual.
+    target = body if graph is None else graph
+    ends = None if graph is None else extents.to(device)
+    run = _body_runner(target, compile_options, compiling)
     with torch.no_grad():
-        winners = _search(run, body, x, geometry, extents, fill, tile_size, topk, grid, device)
-    values = _recompute(run, body, x, geometry, winners, fill, device)
+        winners = _search(
+            run, target, x, geometry, extents, fill, ends, tile_size, topk, grid, device
+        )
+    values = _recompute(run, target, x, geometry, winners, fill, ends, device)
     if grid is not None:
         B, C_out = values.shape[:2]
         values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, -1)
@@ -272,8 +296,8 @@ def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
     return grid
 
 
-def _call(body: nn.Module, x: Tensor) -> Tensor:
-    return body(x)
+def _call(body: nn.Module, x: Tensor, ends: Tensor | None = None) -> Tensor:
+    return body(x) if ends is None else body(x, ends)
 
 
 # body -> options key -> compiled copy of _call. Weak keys: an entry dies with its body.
@@ -284,7 +308,7 @@ _COMPILED_CALLS: weakref.WeakKeyDictionary[nn.Module, dict[str, Callable]] = (
 
 def _body_runner(
     body: nn.Module, compile_options: dict[str, Any] | bool | None, compiling: bool
-) -> Callable[[nn.Module, Tensor], Tensor]:
+) -> Callable[..., Tensor]:
     """
     Function that runs a body, compiled or not.
 
@@ -345,6 +369,7 @@ def reduce(
     op: ReduceOp = "mean",
     geometry: Geometry | None = None,
     strict: bool = True,
+    traced: bool = False,
     lengths: Tensor | None = None,
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
@@ -368,7 +393,7 @@ def reduce(
         op: "sum", "mean" or "logsumexp" over each sample's valid output
             positions, per channel, or a `cmpool.AttentionPool(C_out)` (its
             query gets gradients).
-        geometry, strict, lengths, pad_value, tile_size, device,
+        geometry, strict, traced, lengths, pad_value, tile_size, device,
             compile_options: As for `cmpool.functional.max_pool`.
 
     Returns:
@@ -383,8 +408,8 @@ def reduce(
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
     return _reduce(
-        body, x, op, geometry, strict, lengths, pad_value, tile_size, device, compile_options,
-        compiling,
+        body, x, op, geometry, strict, traced, lengths, pad_value, tile_size, device,
+        compile_options, compiling,
     )  # fmt: skip
 
 
@@ -395,6 +420,7 @@ def _reduce(
     op: ReduceOp,
     geometry: Geometry | None,
     strict: bool,
+    traced: bool,
     lengths: Tensor | None,
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
@@ -403,15 +429,17 @@ def _reduce(
     compiling: bool,
 ) -> Tensor:
     check_op(op)
-    geometry, device, extents, fill = _prepare(
-        body, x, geometry, strict, lengths, pad_value, device
+    geometry, device, extents, fill, graph = _prepare(
+        body, x, geometry, strict, traced, lengths, pad_value, device
     )
-    run = _body_runner(body, compile_options, compiling)
+    target = body if graph is None else graph  # see _max_pool
+    ends = None if graph is None else extents.to(device)
+    run = _body_runner(target, compile_options, compiling)
     plan = _tile_plan(geometry, x, tile_size)
     valid_outputs = _valid_outputs(geometry, extents, device)  # (B, ndim)
 
     def partial(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, ...]:
-        y = _run_tile(run, body, x, plan, tile, fill, device, moved)
+        y = _run_tile(run, target, x, plan, tile, fill, ends, device, moved)
         invalid = _beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
         return tile_partial(op, y.flatten(2), invalid.flatten(1))
 
@@ -440,20 +468,23 @@ def _prepare(
     x: Tensor,
     geometry: Geometry | None,
     strict: bool,
+    traced: bool,
     lengths: Tensor | None,
     pad_value: float | None,
     device: torch.device | str | None,
-) -> tuple[Geometry, torch.device, Tensor, tuple[Tensor, float] | None]:
+) -> tuple[Geometry, torch.device, Tensor, tuple[Tensor, float] | None, nn.Module | None]:
     """
     Validate the arguments common to all pools and resolve them.
 
     Returns:
         geometry: The body's (inferred or checked) geometry.
         device: The compute device.
-        extents: (B, ndim) int64 CPU valid extent per sample, padded up to the
-            receptive field for short samples when `pad_value` is given.
+        extents: (B, ndim) int64 CPU valid extent per sample, padded up to
+            `geometry.min_size` for short samples when `pad_value` is given.
         fill: None, or ((B, ndim) true extents on `device`, pad_value) when
             some sample is padded: input beyond a true extent reads as pad_value.
+        graph: With `traced`, the traced graph to run in place of the body
+            (`Analysis.graph`, called as graph(x, ends)); else None.
     """
     if x.dim() < 3 or (geometry is not None and x.dim() != geometry.ndim + 2):
         dims = "at least 1" if geometry is None else f"{geometry.ndim}"
@@ -461,7 +492,16 @@ def _prepare(
             f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
             f"{tuple(x.shape)}."
         )
-    analysis = analyze(body, ndim=x.dim() - 2, geometry=geometry, strict=strict)
+    ndim = x.dim() - 2
+    if traced:  # the body may have changed since the cached analysis: refresh, then compare
+        analysis = refresh(body, analyze(body, ndim=ndim, strict=strict, traced=True))
+        if geometry is not None and analysis.geometry != geometry:
+            raise ValueError(
+                f"The body changed since its pool was made: its geometry is now "
+                f"{analysis.geometry}, not {geometry}. Make a new pool for the new body."
+            )
+    else:
+        analysis = analyze(body, ndim=ndim, geometry=geometry, strict=strict)
     geometry = analysis.geometry
     for path, module in analysis.mode_sensitive:
         if module.training:
@@ -478,28 +518,28 @@ def _prepare(
         probe(body, geometry, x, device=device)
 
     extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
-    receptive_field = torch.tensor(geometry.receptive_field, dtype=torch.int64)
-    short = extents < receptive_field
+    min_size = torch.tensor(geometry.min_size, dtype=torch.int64)
+    short = extents < min_size
     if pad_value is None and bool(short.any()):
         b = int(short.any(dim=1).nonzero()[0, 0])
         raise ValueError(
-            f"Sample {b} (extent {extents[b].tolist()}) is shorter than the receptive field "
-            f"{list(geometry.receptive_field)}, so it has no output position. Pass pad_value "
-            f"to pad short samples."
+            f"Sample {b} (extent {extents[b].tolist()}) is shorter than "
+            f"{list(geometry.min_size)}, the shortest input with an output position. Pass "
+            f"pad_value to pad short samples."
         )
-    # Short samples are padded up to R: their valid extent grows, and input
-    # beyond their true extent reads as pad_value.
+    # Short samples are padded up to min_size: their valid extent grows, and
+    # input beyond their true extent reads as pad_value.
     fill = None
     if pad_value is not None and bool(short.any()):
         fill = (extents.to(device), pad_value)
-        extents = torch.maximum(extents, receptive_field)
-    return geometry, device, extents, fill
+        extents = torch.maximum(extents, min_size)
+    return geometry, device, extents, fill, (analysis.graph if traced else None)
 
 
 def _tile_plan(geometry: Geometry, x: Tensor, tile_size: int | Sequence[int] | None) -> TilePlan:
-    # Padded short samples may read past the end of `x` (when all of x is shorter than R).
+    # Padded short samples may read past the end of `x` (when all of x is too short).
     spatial = tuple(x.shape[2:])
-    input_size = tuple(max(n, r) for n, r in zip(spatial, geometry.receptive_field, strict=True))
+    input_size = tuple(max(n, m) for n, m in zip(spatial, geometry.min_size, strict=True))
     return TilePlan(geometry, input_size, _tile_size(geometry, tile_size))
 
 
@@ -511,9 +551,10 @@ def _tile_size(geometry: Geometry, tile_size: int | Sequence[int] | None) -> int
         return tile_size
     side = _DEFAULT_TILE_SIDE.get(geometry.ndim, _DEFAULT_TILE_SIDE[3])
     # At least 4 halos per dim, so overlapping inputs stay a modest share of the tile.
+    one = geometry.input_extent((1,) * geometry.ndim)
     return tuple(
-        max(side, 4 * (r - s), r)
-        for r, s in zip(geometry.receptive_field, geometry.stride, strict=True)
+        max(side, 4 * (r - s), e)
+        for r, s, e in zip(geometry.receptive_field, geometry.stride, one, strict=True)
     )
 
 
@@ -526,12 +567,13 @@ def _valid_outputs(geometry: Geometry, extents: Tensor, device: torch.device) ->
 
 
 def _run_tile(
-    run: Callable[[nn.Module, Tensor], Tensor],
+    run: Callable[..., Tensor],
     body: nn.Module,
     x: Tensor,
     plan: TilePlan,
     tile: Tile,
     fill: tuple[Tensor, float] | None,
+    ends: Tensor | None,
     device: torch.device,
     moved: Tensor | None = None,
 ) -> Tensor:
@@ -539,9 +581,12 @@ def _run_tile(
     Move a tile's input to `device` and run the body on it.
 
     A compiled body gets every tile padded to the full tile shape. An eager body
-    gets a last tile (per dim) cut to the outputs it holds.
+    gets a last tile (per dim) cut to the outputs it holds. A padded body also
+    computes outputs next to the slice's edges; they are cropped off.
 
     Args:
+        ends: (B, ndim) end of each sample on `device` for the traced graph, or
+            None to call the body as usual.
         moved: The tile's input already on `device` (from `_prefetch`), or None.
 
     Returns:
@@ -564,12 +609,27 @@ def _run_tile(
     xt = F.pad(xt, pad)
     if fill is not None:
         xt = xt.masked_fill(_beyond(tile.in_start, fill[0], tile_extent).unsqueeze(1), fill[1])
+    if ends is not None:
+        ends = _relative(ends, tile.in_start)
+    y = _run_body(run, body, xt, plan.geometry, ends)
+    if any(tile.out_offset) or tuple(y.shape[2:]) != per_tile:
+        crop = (slice(o, o + n) for o, n in zip(tile.out_offset, per_tile, strict=True))
+        y = y[(slice(None), slice(None), *crop)]
+    return y
 
-    return _run_body(run, body, xt, plan.geometry, per_tile)
+
+def _relative(ends: Tensor, start: Sequence[int]) -> Tensor:
+    """
+    Sample ends relative to a slice start (python ints: no host-to-device copy).
+    """
+    return torch.stack([ends[:, d] - a for d, a in enumerate(start)], dim=1)
 
 
 def _tile_stop(x: Tensor, tile: Tile) -> tuple[int, ...]:
-    return tuple(min(b, n) for b, n in zip(tile.in_stop, x.shape[2:], strict=True))
+    # A slice can start past the end of x (outputs that read only padding).
+    return tuple(
+        max(a, min(b, n)) for a, b, n in zip(tile.in_start, tile.in_stop, x.shape[2:], strict=True)
+    )
 
 
 def _tile_input(x: Tensor, tile: Tile) -> Tensor:
@@ -628,24 +688,26 @@ def _to_device(x: Tensor, device: torch.device) -> Tensor:
 
 
 def _run_body(
-    run: Callable[[nn.Module, Tensor], Tensor],
+    run: Callable[..., Tensor],
     body: nn.Module,
     xt: Tensor,
     geometry: Geometry,
-    per_tile: tuple[int, ...],
+    ends: Tensor | None = None,
 ) -> Tensor:
     """
-    Run the body on a full tile `xt` on the compute device and check the output shape.
+    Run the body on an input slice `xt` on the compute device and check the
+    output shape against the geometry.
 
     Returns:
-        (B, C_out, *per_tile) body output.
+        (B, C_out, *geometry.num_outputs(xt's spatial size)) body output.
     """
-    y = run(body, xt)
-    if y.dim() != geometry.ndim + 2 or y.shape[0] != xt.shape[0] or tuple(y.shape[2:]) != per_tile:
+    y = run(body, xt, ends)
+    want = geometry.num_outputs(tuple(xt.shape[2:]))
+    if y.dim() != geometry.ndim + 2 or y.shape[0] != xt.shape[0] or tuple(y.shape[2:]) != want:
         raise ValueError(
-            f"body mapped a tile of shape {tuple(xt.shape)} to {tuple(y.shape)}, but "
-            f"{geometry} predicts (B, C_out, *{list(per_tile)}). Check the geometry, and "
-            f"that the body is unpadded and keeps the batch dim."
+            f"body mapped an input of shape {tuple(xt.shape)} to {tuple(y.shape)}, but "
+            f"{geometry} predicts (B, C_out, *{list(want)}). Check the geometry, and that the "
+            f"body keeps the batch dim."
         )
     return y
 
@@ -656,12 +718,13 @@ def _run_body(
 
 
 def _search(
-    run: Callable[[nn.Module, Tensor], Tensor],
+    run: Callable[..., Tensor],
     body: nn.Module,
     x: Tensor,
     geometry: Geometry,
     extents: Tensor,
     fill: tuple[Tensor, float] | None,
+    ends: Tensor | None,
     tile_size: int | Sequence[int] | None,
     k: int,
     grid: tuple[int, ...] | None,
@@ -685,7 +748,7 @@ def _search(
 
     best: tuple[Tensor, Tensor] | None = None
     for tile, moved in _prefetch(x, plan, device):
-        y = _run_tile(run, body, x, plan, tile, fill, device, moved)
+        y = _run_tile(run, body, x, plan, tile, fill, ends, device, moved)
         if bins is None:
             invalid = _beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
             best = _merge_topk(best, y, tile.out_start, invalid, k, raster)
@@ -708,6 +771,22 @@ def _unravel(flat: Tensor, shape: Sequence[int]) -> list[Tensor]:
         coords.append(flat % n)
         flat = flat // n
     return coords[::-1]
+
+
+def _gather_clamped(x: Tensor, batch: Tensor, starts: Tensor, size: Sequence[int]) -> Tensor:
+    """
+    (T, C_in, *size) windows of x for samples `batch` (T,) at `starts`
+    (T, ndim), with positions past the end of x clamped to its last element.
+    """
+    T, ndim = starts.shape
+    index: list[Tensor] = []
+    for d in range(ndim):
+        position = starts[:, d : d + 1] + torch.arange(size[d], device=starts.device)
+        shape = [T] + [1] * ndim
+        shape[1 + d] = size[d]
+        index.append(position.clamp(max=x.shape[2 + d] - 1).view(shape))
+    # Advanced indices around a slice put their dims first: (T, *size, C_in).
+    return x[(batch.view(T, *[1] * ndim), slice(None), *index)].movedim(-1, 1)
 
 
 def _merge_topk(
@@ -854,12 +933,13 @@ def _merge_bins(
 
 
 def _recompute(
-    run: Callable[[nn.Module, Tensor], Tensor],
+    run: Callable[..., Tensor],
     body: nn.Module,
     x: Tensor,
     geometry: Geometry,
     winners: Tensor,
     fill: tuple[Tensor, float] | None,
+    ends: Tensor | None,
     device: torch.device,
 ) -> Tensor:
     """
@@ -867,47 +947,53 @@ def _recompute(
 
     Args:
         winners: (B, C_out, k, ndim) output positions on `device`.
+        ends: As for `_run_tile`.
 
     Returns:
         (B, C_out, k) values on `device`.
 
     Every winner gets its own window, so the body always sees B * C_out * k
-    windows (one fixed shape for compile, D31).
+    windows of one size (one fixed shape for compile, D31). A window is the
+    slice for its one output (`Geometry.input_slice`): unpadded, exactly the
+    receptive field; padded, it starts on the stride grid and also covers
+    outputs next to the winner.
     """
     B, C_out, K, ndim = winners.shape
     U = B * C_out * K
     spatial = x.shape[2:]
-    receptive_field = geometry.receptive_field
-    starts = winners * torch.tensor(geometry.stride, device=device)  # (B, C_out, K, ndim)
+    size = geometry.input_extent((1,) * ndim)
+    # First output of each window, on the stride grid (or 0).
+    lead = [-(-left // s) for (left, _), s in zip(geometry.padding, geometry.stride, strict=True)]
+    first = (winners - torch.tensor(lead, device=device)).clamp(min=0)  # (B, C_out, K, ndim)
+    starts = (first * torch.tensor(geometry.stride, device=device)).reshape(U, ndim)
 
-    # Gather the windows where x lives, then move only them to the device. A view
-    # of x as (B, *outputs, C_in, *R) windows needs one index per window, not per
-    # element. A dim of x shorter than R (padding) has one output, whose window is
-    # all of that dim, padded up to R below.
-    windows = x
-    for d in range(ndim):
-        r, n = receptive_field[d], spatial[d]
-        windows = windows.unfold(2 + d, min(n, r), geometry.stride[d] if n >= r else n)
-    windows = windows.movedim(1, 1 + ndim)  # (B, *outputs, C_in, *window)
-    batch = torch.arange(B, device=x.device).view(B, 1, 1).expand(B, C_out, K)
-    windows = windows[(batch, *winners.to(x.device).unbind(-1))]  # (B, C_out, K, C_in, *window)
-    windows = windows.reshape(U, -1, *windows.shape[4:])
-    windows = _to_device(windows, device)
-    pad = []
-    for n, r in zip(reversed(windows.shape[2:]), reversed(receptive_field), strict=True):
-        pad += [0, r - n]
-    if any(pad):
-        windows = F.pad(windows, pad)
+    # Gather the windows where x lives, then move only them to the device. An
+    # unpadded window lies inside x: a view of x as (B, *window starts, C_in,
+    # *window) needs one index per window, not per element. A padded window can
+    # run past the end of x (as can any window when x is shorter than one), so it
+    # is gathered element by element, repeating x's last element; masks (ends,
+    # fill) hide what lies past each sample's end.
+    host_starts = starts.to(x.device)
+    batch = torch.arange(B, device=x.device).view(B, 1, 1).expand(B, C_out, K).reshape(U)
+    if not geometry.padded and all(n >= w for n, w in zip(spatial, size, strict=True)):
+        windows = x
+        for d in range(ndim):
+            windows = windows.unfold(2 + d, size[d], geometry.stride[d])
+        windows = windows.movedim(1, 1 + ndim)  # (B, *starts, C_in, *window)
+        windows = windows[(batch, *first.reshape(U, ndim).to(x.device).unbind(-1))]
+    else:
+        windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
+    windows = _to_device(windows.contiguous(), device)  # one layout for compile
     if fill is not None:
         limits = fill[0].view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
-        beyond = _beyond(starts.reshape(U, ndim), limits, receptive_field)
-        windows = windows.masked_fill(beyond.unsqueeze(1), fill[1])
+        windows = windows.masked_fill(_beyond(starts, limits, size).unsqueeze(1), fill[1])
+    if ends is not None:
+        ends = ends.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim) - starts
 
-    y = run(body, windows)
-    if tuple(y.shape) != (U, C_out, *([1] * ndim)):
-        raise ValueError(
-            f"body mapped winner windows of shape {tuple(windows.shape)} to {tuple(y.shape)}, "
-            f"but {geometry} predicts ({U}, {C_out}, *{[1] * ndim}). Check the geometry."
-        )
-    # Window (b, c, j) contributes channel c.
-    return torch.diagonal(y.view(B, C_out, K, C_out), dim1=1, dim2=3).mT  # (B, C_out, K)
+    y = _run_body(run, body, windows, geometry, ends)  # (U, C_out, *outputs per window)
+    # Window (b, c, j) contributes channel c at the winner's place in the window.
+    channel = torch.arange(C_out, device=device).view(1, C_out, 1).expand(B, C_out, K)
+    place = (winners - first).reshape(U, ndim)
+    return y[(torch.arange(U, device=device), channel.reshape(U), *place.unbind(-1))].view(
+        B, C_out, K
+    )

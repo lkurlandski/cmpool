@@ -753,13 +753,15 @@ class _Interpreter:
         it in the traced graph (`_masked_graph`): fill is its pad value, and
         `avg` the avg pool settings whose divisor needs fixing.
         """
+        y = _Tensor(x.axes, x.geometry.then(layer))
         if layer.padded:
             source = next((n for n in node.all_input_nodes if self.env.get(n) is x), None)
             if source is None:
                 self._fail(node, "is called with arguments cmpool cannot follow", _UNKNOWN_FIX)
-            node.meta["cmpool_mask"] = (source, _counts(x.geometry), fill, avg)
+            node.meta["cmpool_mask"] = (source, _counts(x.geometry), fill, avg,
+                                        _counts(y.geometry))  # fmt: skip
             self.padding.append(self._where(node))
-        return _Tensor(x.axes, x.geometry.then(layer))
+        return y
 
     def _pool_geometry(self, node: fx.Node, kernel: tuple[int, ...], stride: tuple[int, ...],
                        dilation: tuple[int, ...], padding: tuple[int, ...],
@@ -1376,6 +1378,9 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     """
     Copy of the traced graph, called as (x, ends), with a mask in front of each
     padded op and a divisor fix after each padded avg pool (`Analysis.graph`).
+    A padded max pool's outputs past the sample's end are set to 0 after it: a
+    window there may hold only masked -inf, and -inf would turn into NaN in
+    gradients downstream, even though those outputs are dropped.
     """
     first = next(n for n in graph.nodes if n.op == "placeholder")
     with graph.inserting_after(first):
@@ -1387,15 +1392,17 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
         spec = node.meta.get("cmpool_mask")
         if spec is None:
             continue
-        source, counts, fill, avg = spec
+        source, counts, fill, avg, out = spec
         with graph.inserting_before(node):
             masked = graph.call_function(_mask_end, (source, ends, counts, fill))
         node.replace_input_with(source, masked)
         if avg is not None and avg[-1] is None:  # no divisor_override
-            fixes.append((node, masked, counts, avg))
-    for node, masked, counts, avg in fixes:
+            fixes.append((node, _avg_divisor, (masked, ends, counts, avg)))
+        elif fill == -float("inf"):
+            fixes.append((node, _mask_end, (ends, out, 0.0)))
+    for node, fix, args in fixes:
         with graph.inserting_after(node):
-            fixed = graph.call_function(_avg_divisor, (node, masked, ends, counts, avg))
+            fixed = graph.call_function(fix, (node, *args))
         node.replace_all_uses_with(fixed, delete_user_cb=lambda user, f=fixed: user is not f)
     graph.lint()
     return fx.GraphModule(root, graph)
@@ -1456,7 +1463,9 @@ def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, in
     kernel, stride, padding, _, include, _ = avg
     valid = _valid(ends, counts)
     B, ndim = valid.shape
-    scale = torch.ones((), dtype=y.dtype, device=y.device)
+    # NOTE: at least float32 (int / int gives the default dtype), y's if higher.
+    dtype = torch.promote_types(y.dtype, torch.float32)
+    scale = torch.ones((), dtype=dtype, device=y.device)
     for d in range(ndim):
         k, s, p, n = kernel[d], stride[d], padding[d], x.shape[2 + d]
         start = torch.arange(y.shape[2 + d], device=y.device) * s - p  # (n_out,)
@@ -1469,8 +1478,8 @@ def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, in
             want = torch.minimum(start + k, end) - torch.clamp(start, min=0)
         shape = [B] + [1] * ndim
         shape[1 + d] = y.shape[2 + d]
-        scale = scale * (used / want.clamp(min=1)).to(y.dtype).view(shape)
-    return y * scale.unsqueeze(1)
+        scale = scale * (used.to(dtype) / want.clamp(min=1).to(dtype)).view(shape)
+    return y * scale.unsqueeze(1).to(y.dtype)
 
 
 def _conv_padding(padding: Any, kernel: Sequence[int], dilation: Any) -> list[tuple[int, int]]:

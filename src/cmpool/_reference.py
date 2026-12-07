@@ -65,7 +65,7 @@ def _sample_outputs(
 ) -> Iterator[tuple[int, list[int], Tensor]]:
     """
     Yield (b, extent, body output (1, C_out, *m)) for each sample, cropped to
-    its extent and padded to the receptive field if needed.
+    its extent and padded to `geometry.min_size` if needed.
     """
     if pad_value is not None and geometry is None:
         raise ValueError("pad_value requires geometry.")
@@ -77,11 +77,11 @@ def _sample_outputs(
         xb = x[(slice(b, b + 1), slice(None), *(slice(0, n) for n in extent))].to(device)
 
         if geometry is not None:
-            short = [max(0, r - n) for r, n in zip(geometry.receptive_field, extent, strict=True)]
+            short = [max(0, m - n) for m, n in zip(geometry.min_size, extent, strict=True)]
             if any(short) and pad_value is None:
                 raise ValueError(
-                    f"Sample {b} (extent {extent}) is shorter than the receptive field "
-                    f"{list(geometry.receptive_field)}. Pass pad_value to pad short samples."
+                    f"Sample {b} (extent {extent}) is shorter than {list(geometry.min_size)}, "
+                    f"the shortest input with an output. Pass pad_value to pad short samples."
                 )
             if any(short):
                 pad = []
@@ -120,7 +120,7 @@ def reference_max_pool(
         output_size: None, or one bin count per spatial dim for adaptive max
             pooling (bins as in `torch.nn.AdaptiveMaxPool*d`). Excludes `k`.
         lengths: (B,) or (B, ndim) valid extents. None means full extent.
-        pad_value: Pad samples shorter than the receptive field to it with this
+        pad_value: Pad samples shorter than `geometry.min_size` to it with this
             value (requires `geometry`). If None, short samples raise (D21).
         geometry: If given, short samples are detected before running the body.
 

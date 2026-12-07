@@ -279,3 +279,25 @@ review.
   per winner). *Why:* on the benchmark inputs 97-100% of winner windows are distinct
   (`docs/experiments/m8b-profile.md`), so it cannot show the measured gain D57 asks for. Revisit
   if a trained model shows many shared winners.
+- **D59** (Proposed, M9): `Geometry` gains padding `(left, right)` per dim, composed like the
+  receptive field. Output `j` reads `[S*j - PL, S*j - PL + R)` clipped to the sample; a sample of
+  length `L` has `floor((L + A) / S)` outputs with `A = PL + PR - R + S`. Branch merges need the
+  same `S` and `A` (same output grid), and the merged window is the hull of the branch windows.
+  Unpadded bodies are unchanged. *Why:* exact counts and windows for padded bodies; ResNet blocks
+  with an identity or 1x1 strided skip merge branches with different receptive fields
+  (`docs/experiments/m9-padded-bodies.md`).
+- **D60** (Proposed, M9): Padded bodies get each sample's end right through masks: static analysis
+  builds a copy of the traced graph that sets each padded op's input to the op's pad value past
+  the sample's end at that layer (`ends` passed as an extra input). Tiles and recompute windows
+  start on the stride grid, are clipped at 0, keep one shape, and drop outputs near artificial
+  edges. Pools run the masked copy for padded bodies (so Python code outside the graph and
+  top-level hooks do not run); unpadded bodies run `body(x)` as before. *Why:* cutting slices at
+  each sample's end gives up to `S` shapes per dim (recompiles, no batching); hooks miss
+  functional calls and modify user modules. Checked exact in float64 on a strided padded ResNet
+  body with ragged lengths in 1D and 2D.
+- **D61** (Proposed, M9): Accepted padding: zero-padded convs (int, tuple, `"same"`), padded max
+  pools, avg pools with `count_include_pad=True`, constant pads. Rejected: reflect/replicate
+  (possible later), circular (not local), `count_include_pad=False`, `ceil_mode=True` (possible
+  later). Amends D13. *Why:* these are exactly the ops a mask can emulate.
+- **D62** (Proposed, M9): Padding needs static analysis: `strict=False` bodies and `@local`
+  modules must be unpadded. *Why:* masks need a graph to go into.

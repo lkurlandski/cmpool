@@ -51,7 +51,7 @@ class Stream:
         geometry: Its (1D) geometry.
         op: "max" for (top-k) max pooling, else the reduction.
         k: For "max": None for global max, or the number of winners.
-        strict, pad_value, tile_size, compile_options: As for the pool.
+        strict, traced, pad_value, tile_size, compile_options: As for the pool.
     """
 
     def __init__(
@@ -62,6 +62,7 @@ class Stream:
         op: Literal["max"] | ReduceOp,
         k: int | None,
         strict: bool,
+        traced: bool,
         pad_value: float | None,
         tile_size: int | Sequence[int] | None,
         compile_options: dict[str, Any] | bool | None,
@@ -76,6 +77,7 @@ class Stream:
         self.op = op
         self.k = k
         self.strict = strict
+        self.traced = traced
         self.pad_value = pad_value
         self.per_tile = geometry.outputs_per_tile(_tile_size(geometry, tile_size))
         self.tile_extent = geometry.input_extent(self.per_tile)[0]
@@ -84,7 +86,9 @@ class Stream:
         self._device = None if param is None else param.device
         self._length = 0  # input positions received
         self._out_start = 0  # first output position of the next tile
-        self._tile: Tensor | None = None  # (B, C_in, tile_extent) buffer for the next tile
+        # (B, C_in, tile_extent) buffer for the next tile; index 0 is input position
+        # `self._in_start(self._out_start)`.
+        self._tile: Tensor | None = None
         self._filled = 0  # positions of the next tile received so far
         self._state: tuple[Tensor, ...] | None = None  # running top-k or reduction partial
 
@@ -126,16 +130,13 @@ class Stream:
                 f"stream's (B, C_in) = {tuple(tile.shape[:2])} and dtype {tile.dtype}. Start a "
                 f"new stream for a different batch."
             )
-        stride = self.geometry.stride[0]
-        step = self.per_tile[0] * stride  # input positions from one tile's start to the next
         offset = self._length  # global input position of chunk[..., 0]
         self._length += chunk.shape[2]
         with torch.no_grad():
             while True:
-                in_start = self._out_start * stride
                 # NOTE: with stride > receptive field, the next tile can start
                 # past the received input; `need` then skips the gap.
-                need = in_start + self._filled - offset  # chunk position needed next
+                need = self._in_start(self._out_start) + self._filled - offset
                 if need >= chunk.shape[2]:
                     break
                 n = min(chunk.shape[2] - need, self.tile_extent - self._filled)
@@ -143,11 +144,29 @@ class Stream:
                 tile[:, :, self._filled : self._filled + n].copy_(chunk[:, :, need : need + n])
                 self._filled += n
                 if self._filled == self.tile_extent:
-                    self._state = self._fold(self._state, tile, None, compiling)
-                    keep = max(self.tile_extent - step, 0)
-                    tile[:, :, :keep] = tile[:, :, self.tile_extent - keep :].clone()
-                    self._filled = keep
+                    # The tile's outputs never read past its end, so they are the
+                    # same whether the input ends there or goes on.
+                    self._state = self._fold(
+                        self._state, tile, self._out_start, None, self.tile_extent, compiling
+                    )
+                    self._filled = self._advance(tile, self._out_start, self._filled)
                     self._out_start += self.per_tile[0]
+
+    def _in_start(self, out_start: int) -> int:
+        """
+        Input position of the start of the tile for outputs from `out_start`.
+        """
+        return self.geometry.input_slice(out_start, out_start + 1)[0][0]
+
+    def _advance(self, tile: Tensor, out_start: int, filled: int) -> int:
+        """
+        Move `tile` (outputs from `out_start`, `filled` positions received) on to
+        the next tile in place, keeping the input they share; returns its filled count.
+        """
+        shift = self._in_start(out_start + self.per_tile[0]) - self._in_start(out_start)
+        keep = max(filled - shift, 0)
+        tile[:, :, :keep] = tile[:, :, shift : shift + keep].clone()
+        return keep
 
     @overload
     def result(self, *, return_indices: Literal[False] = False) -> Tensor: ...
@@ -174,7 +193,7 @@ class Stream:
 
         Raises:
             ValueError: If no input was received, the input is shorter than
-                the receptive field and `pad_value` is None, it has fewer than
+                `geometry.min_size` and `pad_value` is None, it has fewer than
                 `k` output positions, or `return_indices` is set for a
                 reduction.
         """
@@ -186,14 +205,15 @@ class Stream:
             raise ValueError("return_indices is only available for max pooling streams.")
         if self._tile is None:
             raise ValueError("The stream has received no input. Call update() first.")
-        receptive_field = self.geometry.receptive_field[0]
-        if self._length < receptive_field and self.pad_value is None:
+        min_size = self.geometry.min_size[0]
+        if self._length < min_size and self.pad_value is None:
             raise ValueError(
-                f"The stream has {self._length} input positions, fewer than the receptive field "
-                f"{receptive_field}, so it has no output position. Pass pad_value to the pool "
-                f"to pad short inputs."
+                f"The stream has {self._length} input positions, fewer than {min_size}, the "
+                f"shortest input with an output position. Pass pad_value to the pool to pad "
+                f"short inputs."
             )
-        num_outputs = self.geometry.num_outputs(max(self._length, receptive_field))[0]
+        length = max(self._length, min_size)  # padded up with pad_value
+        num_outputs = self.geometry.num_outputs(length)[0]
         topk = 1 if self.k is None else self.k
         if self.op == "max" and num_outputs < topk:
             raise ValueError(
@@ -202,14 +222,19 @@ class Stream:
             )
 
         state = self._state
-        if num_outputs > self._out_start:
-            # The last, partial tile. Input past the end is padding: it reads
-            # as pad_value (which matters only for an input shorter than the
-            # receptive field), and outputs past the end are masked.
-            last = self._tile.clone()
-            last[:, :, self._filled :] = 0 if self.pad_value is None else self.pad_value
+        # The last, partial tiles (more than one when a body pads its end by more
+        # than the stride). Input past the end is padding: it reads as pad_value
+        # (which matters only for an input shorter than min_size), and outputs
+        # past the end are masked.
+        last = self._tile.clone()
+        filled, out_start = self._filled, self._out_start
+        while num_outputs > out_start:
+            last[:, :, filled:] = 0 if self.pad_value is None else self.pad_value
+            end = length - self._in_start(out_start)
             with torch.no_grad():
-                state = self._fold(state, last, num_outputs, compiling)
+                state = self._fold(state, last, out_start, num_outputs, end, compiling)
+            filled = self._advance(last, out_start, filled)
+            out_start += self.per_tile[0]
         assert state is not None
 
         if self.op != "max":
@@ -229,25 +254,35 @@ class Stream:
         self,
         state: tuple[Tensor, ...] | None,
         xt: Tensor,
+        out_start: int,
         num_outputs: int | None,
+        end: int,
         compiling: bool,
     ) -> tuple[Tensor, ...]:
         """
-        Run the body on the full tile `xt` (starting at `self._out_start`) and
-        fold its outputs into `state`. Outputs at or past `num_outputs` (None:
-        no limit) are left out.
+        Run the body on the full tile `xt` for the outputs from `out_start` and
+        fold them into `state`. Outputs at or past `num_outputs` (None: no
+        limit) are left out; `end` is the input's end relative to the tile.
         """
-        _prepare(self.body, xt, self.geometry, self.strict, False, None, None, self._device)
-        run = _body_runner(self.body, self.compile_options, compiling)
-        y = _run_body(run, self.body, xt, self.geometry)
+        _, _, _, _, graph = _prepare(
+            self.body, xt, self.geometry, self.strict, self.traced, None, None, self._device
+        )
         B = xt.shape[0]
-        positions = self._out_start + torch.arange(self.per_tile[0], device=self._device)
+        target = self.body if graph is None else graph  # see functional._max_pool
+        ends = None
+        if graph is not None:
+            ends = torch.full((B, 1), end, dtype=torch.int64, device=self._device)
+        run = _body_runner(target, self.compile_options, compiling)
+        y = _run_body(run, target, xt, self.geometry, ends)
+        offset = out_start - self._in_start(out_start) // self.geometry.stride[0]
+        y = y[:, :, offset : offset + self.per_tile[0]]
+        positions = out_start + torch.arange(self.per_tile[0], device=self._device)
         invalid = torch.zeros(B, self.per_tile[0], dtype=torch.bool, device=self._device)
         if num_outputs is not None:
             invalid |= positions >= num_outputs  # (B, P)
         if self.op == "max":
             best = None if state is None else (state[0], state[1])
             k = 1 if self.k is None else self.k
-            return _merge_topk(best, y, (self._out_start,), invalid, k, (1,))
+            return _merge_topk(best, y, (out_start,), invalid, k, (1,))
         partial = tile_partial(self.op, y.flatten(2), invalid)
         return partial if state is None else merge(self.op, [state, partial])

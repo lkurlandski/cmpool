@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -43,7 +44,14 @@ _PROBE_RTOL = 1e-3
 _PROBED: weakref.WeakKeyDictionary[nn.Module, set[tuple]] = weakref.WeakKeyDictionary()
 
 
-def probe(body: nn.Module, geometry: Geometry, x: Tensor, *, device: torch.device) -> bool:
+def probe(
+    body: nn.Module,
+    geometry: Geometry,
+    x: Tensor,
+    *,
+    device: torch.device,
+    graph: nn.Module | None = None,
+) -> bool:
     """
     Run the empirical probes (body-validation.md section 3) on crops of `x`.
 
@@ -62,21 +70,22 @@ def probe(body: nn.Module, geometry: Geometry, x: Tensor, *, device: torch.devic
         geometry: The geometry to check.
         x: (B, C_in, *N) real input on any device.
         device: Device to run the body on.
+        graph: For a pool with traced=True, the traced graph it runs
+            (`Analysis.graph`); the probes then run it in place of the body.
 
     Returns:
         True if the probes ran (or passed before), False if `x` is smaller
-        than the receptive field in some dim, so nothing was checked.
+        than `geometry.min_size` in some dim, so nothing was checked.
 
     Raises:
         ValueError: If a probe fails, naming the probe and what it saw.
     """
-    receptive_field = geometry.receptive_field
     spatial = tuple(x.shape[2:])
     if len(spatial) != geometry.ndim or any(
-        n < r for n, r in zip(spatial, receptive_field, strict=True)
+        n < m for n, m in zip(spatial, geometry.min_size, strict=True)
     ):
         return False
-    key = (geometry, x.dtype, device)
+    key = (geometry, x.dtype, device, graph is not None)
     passed = _PROBED.setdefault(body, set())
     if key in passed:
         return True
@@ -86,13 +95,22 @@ def probe(body: nn.Module, geometry: Geometry, x: Tensor, *, device: torch.devic
     if crop.shape[0] == 1:
         crop = torch.cat([crop, _shifted(crop)])
     generator = torch.Generator().manual_seed(0)
+    run = body
+    if graph is not None:
+
+        def run(t: Tensor) -> Tensor:  # the whole of t is real input
+            ends = torch.tensor(t.shape[2:], device=t.device).expand(t.shape[0], -1)
+            return graph(t, ends)
+
     with torch.no_grad(), torch.autocast(device.type, enabled=False):
-        _run_probes(body, geometry, crop, generator)
+        _run_probes(run, geometry, crop, generator)
     passed.add(key)
     return True
 
 
-def _run_probes(body: nn.Module, geometry: Geometry, x: Tensor, generator: torch.Generator) -> None:
+def _run_probes(
+    body: Callable[[Tensor], Tensor], geometry: Geometry, x: Tensor, generator: torch.Generator
+) -> None:
     size = tuple(x.shape[2:])
     num_outputs = geometry.num_outputs(size)
     y = body(x)
@@ -100,7 +118,7 @@ def _run_probes(body: nn.Module, geometry: Geometry, x: Tensor, generator: torch
         raise ValueError(
             f"Probe failed (shape): body mapped {tuple(x.shape)} to {tuple(y.shape)}, but "
             f"{geometry} predicts (B, C_out, *{list(num_outputs)}). Fix the geometry; the body "
-            f"must be unpadded and keep the batch dim."
+            f"must keep the batch dim."
         )
     tolerance = _PROBE_RTOL * float(y.abs().max()) + 1e-12
 
@@ -138,18 +156,29 @@ def _run_probes(body: nn.Module, geometry: Geometry, x: Tensor, generator: torch
                     f"local, or the receptive field or stride is wrong."
                 )
 
-        # Tiling: a sub-window of the input gives the matching slice of the output.
+        # Tiling: a slice of the input (as the pool cuts tiles, `input_slice`)
+        # gives the matching outputs of the full input.
         start = [int(torch.randint(n, (), generator=generator)) for n in num_outputs]
         stop = [int(torch.randint(a + 1, n + 1, (), generator=generator))
                 for a, n in zip(start, num_outputs, strict=True)]  # fmt: skip
-        ranges = geometry.input_range(start, stop)
+        # An output reading only padding has an empty hull, maybe past the end:
+        # take at least min_size of real input, starting on the stride grid.
+        ranges = []
+        for (a, b), m, n, s in zip(geometry.input_slice(start, stop), geometry.min_size, size,
+                                   geometry.stride, strict=True):  # fmt: skip
+            a = min(a, (n - m) // s * s)
+            ranges.append((a, min(max(b, a + m), n)))
         tile = body(x[(..., *(slice(a, b) for a, b in ranges))])
+        crop = (slice(o - a // s, p - a // s) for o, p, (a, _), s in
+                zip(start, stop, ranges, geometry.stride, strict=True))  # fmt: skip
+        tile = tile[(..., *crop)]
         expected = y[(..., *(slice(a, b) for a, b in zip(start, stop, strict=True)))]
         if tile.shape != expected.shape or differ(tile, expected).any():
             raise ValueError(
                 f"Probe failed (tiling): running the body on input {ranges} does not give "
                 f"outputs {list(zip(start, stop, strict=True))} of the full input. The body "
-                f"pads, depends on position or on the input size, or the geometry is wrong."
+                f"depends on position or on the input size, pads where cmpool cannot see it, "
+                f"or the geometry is wrong."
             )
 
 

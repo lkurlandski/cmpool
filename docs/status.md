@@ -48,7 +48,16 @@ M9 so far:
   lengths, random tiles; ResNet-style 2D stem and blocks; outputs reading only padding;
   pad_value to min_size; the flag; refresh after replaced submodules and hooks; compile (2
   graphs over 6 input sizes), CPU autocast, GPU constant memory. Full `--all` passes (329).
-  Next: chunk 4 (streams, probes and `check(x)`, 2D demo option, benchmark overhead, docs).
+- Chunk 4a done (streams, probes). Streams take `traced` from their pool: tile starts follow
+  `input_slice` (the step between tiles is no longer constant), outputs are cropped by the
+  offset, full tiles pass their own end as the sample end (their outputs never read past it),
+  and `result` folds as many trailing tiles as the end padding needs. Probes and `check(x)` run
+  the refreshed traced graph for traced pools; the tiling probe cuts slices as tiles do
+  (`input_slice`, at least `min_size` of real input). Tests: random padded bodies and chunkings
+  (thorough profile passes; fixed-step tiles or one trailing tile fail them), wide end padding
+  with pad_value, probes pass on random padded bodies and catch a misdeclared `@local` module,
+  `verify` on traced pools.
+  Next: chunk 4b (2D demo option, benchmark overhead, docs).
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

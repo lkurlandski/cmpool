@@ -164,7 +164,7 @@ def test_result_before_any_input_raises() -> None:
 def test_short_input_without_pad_value_raises() -> None:
     stream = cmpool.MaxPool(nn.Conv1d(1, 1, 3)).stream()
     stream.update(torch.randn(1, 1, 2))
-    with pytest.raises(ValueError, match="fewer than the receptive field"):
+    with pytest.raises(ValueError, match="shortest input with an output"):
         stream.result()
 
 

@@ -13,6 +13,7 @@ from torch import nn
 from cmpool import functional
 from cmpool._geometry import Geometry
 from cmpool.analysis import analyze
+from cmpool.analysis import refresh
 from cmpool.reductions import ReduceOp
 from cmpool.reductions import check_op
 from cmpool.streaming import Stream
@@ -131,13 +132,13 @@ class MaxPool(nn.Module):
                 "Streaming does not support output_size: the grid bins depend on the total "
                 "length, known only at the end. Run the pool on the whole input instead."
             )
-        _no_traced_stream(self.traced)
         return Stream(
             self.body,
             geometry=self.geometry,
             op="max",
             k=self.k,
             strict=self.strict,
+            traced=self.traced,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
             compile_options=self.compile_options,
@@ -152,13 +153,13 @@ class MaxPool(nn.Module):
         forward.
 
         Args:
-            x: (B, C_in, *N) real input, at least the receptive field in every
-                spatial dim.
+            x: (B, C_in, *N) real input, at least `geometry.min_size` in every
+                spatial dim. With traced=True the probes run the traced graph.
 
         Raises:
             ValueError: If a probe fails, or if `x` is too small to probe.
         """
-        _check(self.body, self.geometry, x)
+        _check(self.body, self.geometry, x, self.traced)
 
     def extra_repr(self) -> str:
         return (
@@ -230,13 +231,13 @@ class Reduce(nn.Module):
         """
         Start streaming inference over a 1D input. See `cmpool.MaxPool.stream`.
         """
-        _no_traced_stream(self.traced)
         return Stream(
             self.body,
             geometry=self.geometry,
             op=self.op,
             k=None,
             strict=self.strict,
+            traced=self.traced,
             pad_value=self.pad_value,
             tile_size=self.tile_size,
             compile_options=self.compile_options,
@@ -246,7 +247,7 @@ class Reduce(nn.Module):
         """
         Run the empirical probes on `x` now. See `cmpool.MaxPool.check`.
         """
-        _check(self.body, self.geometry, x)
+        _check(self.body, self.geometry, x, self.traced)
 
     def extra_repr(self) -> str:
         op = f"op={self.op!r}, " if isinstance(self.op, str) else ""  # else a listed submodule
@@ -256,16 +257,14 @@ class Reduce(nn.Module):
         )
 
 
-def _no_traced_stream(traced: bool) -> None:
-    if traced:
-        raise NotImplementedError("Streaming with traced=True is not supported yet (M9).")
-
-
-def _check(body: nn.Module, geometry: Geometry, x: Tensor) -> None:
+def _check(body: nn.Module, geometry: Geometry, x: Tensor, traced: bool) -> None:
     param = next(body.parameters(), None)
     device = x.device if param is None else param.device
-    if not probe(body, geometry, x, device=device):
+    graph = None
+    if traced:  # probe what the pool runs: the traced graph, refreshed as in a forward
+        graph = refresh(body, analyze(body, ndim=geometry.ndim, traced=True)).graph
+    if not probe(body, geometry, x, device=device, graph=graph):
         raise ValueError(
             f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least "
-            f"{list(geometry.receptive_field)} positions per spatial dim."
+            f"{list(geometry.min_size)} positions per spatial dim."
         )

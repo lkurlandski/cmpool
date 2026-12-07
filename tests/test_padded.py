@@ -13,6 +13,7 @@ from torch import nn
 from torch._dynamo.testing import CompileCounter
 
 import cmpool
+import cmpool.streaming
 from cmpool import Geometry
 from cmpool._reference import reference_max_pool
 from cmpool._reference import reference_reduce
@@ -272,9 +273,105 @@ def test_pool_follows_a_replaced_submodule_and_rejects_body_hooks() -> None:
     handle.remove()
 
 
-def test_streams_do_not_support_traced_yet() -> None:
-    with pytest.raises(NotImplementedError):
-        cmpool.MaxPool(nn.Conv1d(1, 2, 3, padding=1), traced=True).stream()
+################################################################################
+# Probes
+################################################################################
+
+
+@given(data=st.data(), ndim=st.sampled_from([1, 2]))
+def test_probes_pass_on_padded_bodies(data: st.DataObject, ndim: int) -> None:
+    body = data.draw(_body(ndim, ties=True), label="body")
+    geometry = _analyzed(body)
+    if geometry is None:
+        return
+    x, _ = _inputs(data, geometry, batch=2)
+    cmpool.MaxPool(body, traced=True).check(x)
+
+
+# Declared with the wrong receptive field (it reads 3 positions), so only probes can tell.
+@cmpool.local(receptive_field=1)
+class _Misdeclared(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(2, 2, 3)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.conv(nn.functional.pad(x, (1, 1), mode="replicate"))
+
+
+def test_probes_catch_a_misdeclared_module_in_a_padded_body() -> None:
+    body = nn.Sequential(nn.Conv1d(1, 2, 3, padding=1), _Misdeclared()).double()
+    pool = cmpool.MaxPool(body, traced=True)
+    with pytest.raises(ValueError, match="Probe failed"):
+        pool.check(torch.randn(2, 1, 30, dtype=torch.float64))
+
+
+def test_verify_accepts_a_traced_pool() -> None:
+    torch.manual_seed(0)
+    body = nn.Sequential(nn.Conv1d(2, 4, 5, 2, 2), nn.Tanh(), _Residual(1, 4, 2)).double()
+    x = torch.randn(3, 2, 70, dtype=torch.float64, requires_grad=True)
+    lengths = torch.tensor([70, 41, 9])
+    for pool in (cmpool.MaxPool(body, traced=True, k=2, tile_size=16),
+                 cmpool.Reduce(body, traced=True, tile_size=16)):  # fmt: skip
+        assert cmpool.verify(pool, x, lengths=lengths, atol=1e-12, rtol=0).ok
+
+
+################################################################################
+# Streams
+################################################################################
+
+
+def _feed(stream: cmpool.streaming.Stream, x: Tensor, sizes: list[int]) -> None:
+    start = 0
+    for t in sizes:
+        stream.update(x[:, :, start : start + t])
+        start += t
+    stream.update(x[:, :, start:])
+
+
+@given(data=st.data(), name=st.sampled_from(["max", "top3", "mean"]), ties=st.booleans())
+def test_stream_matches_forward_for_any_chunking(
+    data: st.DataObject, name: str, ties: bool
+) -> None:
+    body = data.draw(_body(1, ties=ties), label="body")
+    geometry = _analyzed(body)
+    if geometry is None:
+        return
+    tile = data.draw(st.integers(1, 40), label="tile")
+    if name == "mean":
+        pool: cmpool.MaxPool | cmpool.Reduce = cmpool.Reduce(body, traced=True, tile_size=tile)
+    else:
+        k = 3 if name == "top3" else None
+        pool = cmpool.MaxPool(body, traced=True, k=k, tile_size=tile)
+    n = data.draw(st.integers(geometry.min_size[0], geometry.min_size[0] + 60), label="n")
+    if name == "top3" and geometry.num_outputs(n)[0] < 3:
+        return
+    x = torch.randn(2, 2, n, dtype=torch.float64)
+    stream = pool.stream()
+    _feed(stream, x, data.draw(st.lists(st.integers(0, n // 2 + 1), max_size=6), label="sizes"))
+    with torch.no_grad():
+        if isinstance(pool, cmpool.MaxPool):
+            values, indices = pool(x, return_indices=True)
+            stream_values, stream_indices = stream.result(return_indices=True)
+            if not ties:
+                assert torch.equal(stream_indices, indices)
+        else:
+            values, stream_values = pool(x), stream.result()
+    torch.testing.assert_close(stream_values, values, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("n", [1, 2, 5, 9, 30])
+def test_stream_with_wide_end_padding_and_pad_value(n: int) -> None:
+    """A right pad of 9 at stride 1: the last outputs need several trailing tiles."""
+    torch.manual_seed(0)
+    body = nn.Sequential(
+        nn.Conv1d(1, 2, 3), nn.ConstantPad1d((0, 9), 0.5), nn.Conv1d(2, 2, 2, padding=1)
+    ).double()
+    pool = cmpool.MaxPool(body, traced=True, k=2, tile_size=4, pad_value=0.25)
+    x = torch.randn(1, 1, n, dtype=torch.float64)
+    stream = pool.stream()
+    _feed(stream, x, [1, 3])
+    torch.testing.assert_close(stream.result(), pool(x), rtol=0, atol=1e-12)
 
 
 ################################################################################

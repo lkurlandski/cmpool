@@ -20,7 +20,8 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    gaps mostly in `analysis.py`: whole allowlisted handlers such as `_movedim`, `_flatten`,
    `_getattr`, functional `linear`/`layer_norm`/`embedding` and `_constant` never run); a
    mutmut pass over functional/reductions/streaming/_geometry (2370 mutants: 1759 killed, 314
-   survived, 297 timed out; survivors still to triage); special-value probes, which found two
+   survived, 297 timed out; triaged: mostly equivalent, no real hole in the core math beyond
+   special values); special-value probes, which found two
    bugs, both fixed with regression tests that fail without them:
    - Grid bins dropped NaN across tiles (the final merge compared with `>` only); global and
      top-k already followed `torch.max`. Now a NaN wins, ties between NaNs go to the earliest.
@@ -31,7 +32,9 @@ file. Planned order (correctness and structure first, then docs, packaging last)
      2^26 with zero-padded samples; with random-byte junk the embedding backward gets slower on
      the zeros (+28%), which zero-padded data pays already. No-grad passes are unchanged.
    The hypothesis inputs of `test_padded.py` now put NaN/inf past sample ends.
-   Next: triage the mutmut survivors, then the matrix (b) and the rest of the edge cases (c).
+   Matrix and prioritized gap list: `docs/experiments/test-analysis.md` (b, c done).
+   **Next: maintainer reviews the gap list (e)**, then fill gaps in chunks, top priority first
+   (allowlisted `analysis.py` handlers no test runs).
    Lesson from step 1: the equivalence tests draw continuous random inputs through Tanh
    bodies (to avoid ties), so special values never reached the merges. Plan:
    a. Coverage (`pytest-cov`, dev only) to find code no test runs, then a light mutation pass

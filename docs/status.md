@@ -2,7 +2,22 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: reassess before release (D50); M9 done and approved
+## Current milestone: reassess before release (D50)
+
+Reassessment (2026-12-07), agreed with the maintainer:
+
+- Built vs scope: everything in scope is built except tile-parallel multi-GPU (M6).
+- D31, D46, D47, D48, D58 Accepted; D54 marked superseded by D56. No Proposed decisions remain.
+- The release work list is in `docs/scope-and-roadmap.md` ("Release work").
+- Maintainer: if M6 is the last planned feature, build it before the first release rather than
+  after. If the library gets a roadmap of further features, release now and add them one by one.
+
+**Next: decide whether the library is essentially complete or needs a roadmap.** A brainstorm of
+possible directions is under discussion with the maintainer. If complete: build M6 (tile-parallel
+multi-GPU; design section 8 and open question 1), then the release work. If a roadmap: write it
+down, then the release work, with M6 and the rest after.
+
+M9 (padded bodies) is done and approved; its summary follows.
 
 M9 so far:
 
@@ -69,11 +84,6 @@ M9 so far:
 - Maintainer review (2026-12-07): approved. Rough edges must be documented very explicitly, in
   code or docs: the `traced` docstring (`functional.max_pool`) now lists them, numbered, matching
   body-validation.md section 6. Doc fine-tuning can wait.
-
-**Next session: reassess.** Review where the project stands against `docs/scope-and-roadmap.md`
-(the "reassess before release" step, D50): what is built, deferred items, open Proposed
-decisions, rough edges, release readiness. Then propose a plan for what comes next and agree it
-with the maintainer before writing code.
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

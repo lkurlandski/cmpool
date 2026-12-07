@@ -76,7 +76,7 @@ review.
 - **D29** (Accepted): The library is domain-generic; demos use synthetic data. *Why:* Demos show the
   architectures working, not results on a dataset.
 - **D30** (Accepted): License: BSD-3-Clause. *Why:* Matches PyTorch; maintainer had no preference.
-- **D31** (Proposed): Winner deduplication is an optimization, not part of the contract; the default
+- **D31** (Accepted at the reassessment, see D58): Winner deduplication is an optimization, not part of the contract; the default
   recompute uses a fixed number of windows (`B*C_out*k`). *Why:* Deduplication makes the window
   count data-dependent, which hurts compile. Revisit after the M0 compile experiment and benchmarks.
 - **D32** (Accepted): No hosted CI for now. All checks (lint, types, CPU and GPU tests, benchmarks)
@@ -164,7 +164,7 @@ review.
   under no_grad, on the first two samples cropped to 6 outputs per dim, with tolerance 1e-3 of
   the largest output. *Why:* reject rather than guess (no geometry from probes); no surprise
   extra body calls for proven bodies; one cached check otherwise.
-- **D46** (Proposed): Top-k API (M3). `k=None` (default) is global max with output `(B, C_out)`
+- **D46** (Accepted at the reassessment): Top-k API (M3). `k=None` (default) is global max with output `(B, C_out)`
   and indices `(B, C_out, ndim)`; an int `k` (including 1) adds a `k` axis: `(B, C_out, k)` and
   `(B, C_out, k, ndim)`, sorted descending. The search pass uses `max` when `k == 1` and a stable
   sort of each tile otherwise, then merges with the running top-k by position, then stably by
@@ -178,7 +178,7 @@ review.
   opt-in flag for native `torch.topk` with ties broken arbitrarily (indices and gradients may then
   differ from the reference on ties). Packing value and position into a unique int64 key was
   considered and rejected as too complicated for the gain.
-- **D47** (Proposed): Dense reduction API (M4). `cmpool.functional.reduce(body, x, *, op="mean",
+- **D47** (Accepted at the reassessment): Dense reduction API (M4). `cmpool.functional.reduce(body, x, *, op="mean",
   geometry, strict, lengths, pad_value, tile_size, device, compile_options)` and
   `cmpool.Reduce(body, *, op=...)`, `op` one of `"sum"`, `"mean"`, `"logsumexp"` or a
   `cmpool.AttentionPool(C_out)` module (registered as a submodule, its query gets gradients). Output
@@ -191,7 +191,7 @@ review.
   materialized `(B, C, *spatial)` tensor, which the reference uses. *Why:* one name per reduction,
   extension point for learned reductions without a registry; float32 partials avoid silent
   precision loss.
-- **D48** (Proposed): The per-tile checkpoints run with `preserve_rng_state=False`. *Why:* bodies
+- **D48** (Accepted at the reassessment): The per-tile checkpoints run with `preserve_rng_state=False`. *Why:* bodies
   hold no randomness (train-mode Dropout is rejected), and replaying RNG state raises when compiling
   the body first touches the device inside the checkpoint. Supporting Dropout later (design.md
   section 5) means turning it back on. Related caveat, found in testing: if the body's compiled
@@ -247,7 +247,7 @@ review.
   for 3D mean, and more with larger tiles. Under compile, cut tiles would add shapes, and running
   them eagerly would leave inputs smaller than one tile (common with a large default tile) never
   compiled. The maintainer asked for the simplest choice and not to spend more on it now.
-- **D54** (Proposed; D27 left the default to measurement): Default tile size. A tile of 2^19
+- **D54** (Superseded by D56; D27 left the default to measurement): Default tile size. A tile of 2^19
   input elements per sample in 1D, 2^20 (1024^2) in 2D and 2^24 (256^3) in 3D and above;
   each side is raised to at least `4 * (R - S)` (4 halos) and to `R`. *Why:* the M8a sweep
   (`docs/experiments/m8a-profile.md`; B=4, three bodies, max and mean): the old 2^16 was 2-250x
@@ -275,7 +275,7 @@ review.
 - **D57** (Accepted, amends D50): M8b (profile-driven optimizations) comes before M9 (padded
   bodies). Optimizations stay light: each must be simple, robust to future changes, and show a
   measured gain. *Why:* the maintainer's call after the M8a results.
-- **D58** (Proposed): No winner deduplication in the recompute for now (D31 stands: one window
+- **D58** (Accepted at the reassessment): No winner deduplication in the recompute for now (D31 stands: one window
   per winner). *Why:* on the benchmark inputs 97-100% of winner windows are distinct
   (`docs/experiments/m8b-profile.md`), so it cannot show the measured gain D57 asks for. Revisit
   if a trained model shows many shared winners.

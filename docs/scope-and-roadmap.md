@@ -60,7 +60,41 @@ Each milestone ends with tests passing and docs updated. Order after M5 set by D
 - **M8b: Performance, part 2.** Only what M8a's profiles justify: winner deduplication (D31),
   merging overlapping winner windows, an opt-in native `topk` (D46).
 - **Reassess before release** (D50): scope, deferred items, open Proposed decisions.
-- **Release**: docs site, examples, PyPI.
+- **Release**: see "Release work" below.
 - **After release** (D50): **M6, tile-parallel multi-GPU** (one huge input across devices), if
   M8a's benchmarks show one GPU is compute-bound rather than transfer-bound, or users ask for it;
   an optional fused Triton conv + running-max kernel.
+
+## Release work
+
+Agreed at the reassessment (2026-12-07). Done before the first public release, in an order still
+to be planned. Whether M6 comes before or after it depends on whether the library gets a roadmap
+beyond M6 (see `status.md`).
+
+- **Name**: `cmpool` is a working name; settle it and check it is free on PyPI.
+- **Supported versions**: D26 promises torch 2.14 and 2.15, Python >= 3.10; so far everything
+  ran on torch 2.15 / Python 3.13 only. Run the suite on the oldest supported pair.
+- **`-inf` winners** (status.md, known issues): explore a real fix (e.g. tracking validity
+  alongside the value) before settling for documenting it.
+- **Prior work**: research what else exists (constant-memory / streaming / tiled pooling,
+  checkpointing, gigapixel and long-sequence methods) and write a page relating each part of
+  cmpool to it, with citations. Credit Raff et al. for the max-pool recompute idea, not the
+  whole library. Add `CITATION.cff`.
+- **Test analysis**: check the tests cover edge cases exhaustively; list and fill the holes.
+- **Simplify**: review code and tests for what can be simplified or removed.
+- **Organization**: review the package layout and module names for clarity and extensibility.
+- **API and docstrings**: public names, signatures and defaults consistent across `MaxPool`,
+  `Reduce`, the functionals and `Stream`.
+- **Rough edges**: one clear list of unsupported cases, rough edges and footguns, in the docs
+  and in the docstrings they concern.
+- **Real-world demos**: a few limited demonstrations/benchmarks on real ML tasks and datasets
+  (still in `demos/`, D8, D29).
+- **User docs**: README (install, quickstarts, choosing a pool, costs, limits) and a user
+  guide, separate from the design docs; cleaned up and tightened for the public. Docs site or
+  not: to decide.
+- **Dev material**: move development and AI docs (`CLAUDE.md`, `docs/status.md`,
+  `docs/decisions.md`, `docs/workflow.md`, experiments) out of the public tree, e.g. to a `dev`
+  branch.
+- **Packaging**: metadata, version, CHANGELOG, wheel built and installed in a clean venv.
+- **Hosting and CI**: no remote yet; the maintainer sets up hosting and publishing. Hosted CPU CI
+  (would supersede D32): to decide.

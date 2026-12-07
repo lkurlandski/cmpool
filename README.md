@@ -9,6 +9,20 @@ Length with Constant Memory Applied to Malware Detection" (AAAI 2021): a local b
 huge input in tiles without gradients to find max-pooling winners, then re-run with gradients only
 on the winners' input windows, so peak memory does not depend on input size.
 
+## What it costs
+
+Measured on one L40S, batch 4, bf16, against running the body on the whole input
+(`demos/benchmarks/README.md`):
+
+- **Memory** is flat in input size (hundreds of MiB to about 2 GiB, set by the tile size), where
+  the naive forward grows with the input and runs out of memory (45 GiB) at 256M bytes (1D),
+  32768^2 (2D) and 1536^3 (3D).
+- **Max and top-k pooling** are faster than naive on large inputs: 8x faster in 1D at 64M bytes,
+  1.5-1.8x in 2D at 16384^2, and on par in 3D at 1024^3. On small 2D and 3D inputs they are
+  slower than naive.
+- **Mean and attention pooling** take each tile's forward twice (per-tile checkpointing): about
+  half naive's time in 1D, but about 2x slower in 2D and 3x slower in 3D.
+
 ## Development
 
 ```

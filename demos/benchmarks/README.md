@@ -56,6 +56,9 @@ the same body in 3D with one input channel. Raw data: `results/*.json`.
 
 ### Caveats
 
+- These runs used the earlier default tiles (D54: 1024^2 in 2D, 256^3 in 3D). The default is now
+  the sweep's fastest tile (D56: 2048^2, 352^3), which should make 2D and 3D somewhat faster and
+  use more memory (still flat); 1D is unchanged. 2D and 3D are to be rerun.
 - Main runs used GPU 0; the largest 2D/3D mean and attention sizes and the 3D top-4 1536^3
   point were rerun on GPU 3 (same model) after another user's jobs made the first attempt
   unreliable. The main runs' JSON carries a `busy_after` note about GPU 0 that is a false

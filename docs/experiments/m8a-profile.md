@@ -132,6 +132,9 @@ At the default, against naive: 1D max 4-6.5x faster; 1D mean on par to 15% faste
 1-1.5x slower (2D timings are noisy); 2D mean 2.5x slower; 3D max 1.4x and 3D mean 2.8x slower.
 Memory is 7-60x lower than naive at these sizes and stays flat as inputs grow.
 
+Superseded by D56: the default is now the fastest tile measured per number of dims (2^19,
+2048^2, 352^3), trading the memory D54 saved for time.
+
 ## Consequences for M8a
 
 - Chunk 3 (prefetch): justified for 2D/3D by finding 7; measure whether a copy stream hides the

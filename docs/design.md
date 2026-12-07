@@ -23,8 +23,8 @@ k * R), independent of T.
   support (D28) can later change it in one place.
 - **Tile**: a block of *output* positions processed together, plus the input slice (with halo)
   needed to compute them. `tile_size` (D27) is given in input elements per spatial dim and rounded
-  down to whole output positions. The default (D54) is a tile of 2^19 input elements per sample
-  in 1D, 1024^2 in 2D and 256^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and `R`.
+  down to whole output positions. The default (D56) is a tile of 2^19 input elements per sample
+  in 1D, 2048^2 in 2D and 352^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and `R`.
 - **Winner**: `(b, c, position)` selected by the pooling op.
 - **Reference semantics**: the result of running the body + pooling naively, **per sample,
   unbatched**, on each sample's true (unpadded) extent. All equivalence tests compare against this.

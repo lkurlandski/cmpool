@@ -47,10 +47,9 @@ __all__ = [
     "reduce",
 ]
 
-# Default tile volume in input elements per sample, by number of spatial dims
-# (D27, D54). Measured in M8a: the best volume grows with the dims, since halos
-# cost more in more dims.
-_DEFAULT_TILE_VOLUME = {1: 2**19, 2: 2**20, 3: 2**24}
+# Default tile side in input elements, by number of spatial dims (D27, D56): the
+# fastest tile in the M8a sweep for each number of dims.
+_DEFAULT_TILE_SIDE = {1: 2**19, 2: 2048, 3: 352}
 
 
 ################################################################################
@@ -510,8 +509,7 @@ def _tile_size(geometry: Geometry, tile_size: int | Sequence[int] | None) -> int
     """
     if tile_size is not None:
         return tile_size
-    volume = _DEFAULT_TILE_VOLUME.get(geometry.ndim, _DEFAULT_TILE_VOLUME[3])
-    side = round(volume ** (1 / geometry.ndim))
+    side = _DEFAULT_TILE_SIDE.get(geometry.ndim, _DEFAULT_TILE_SIDE[3])
     # At least 4 halos per dim, so overlapping inputs stay a modest share of the tile.
     return tuple(
         max(side, 4 * (r - s), r)

@@ -262,3 +262,16 @@ review.
   with `--gpu`), refuses to run if there is none, and records whether another process appeared
   on it by the end. Other GPUs may be busy. *Why:* a benchmark uses one GPU; on the shared
   server some GPU is nearly always busy, and waiting for all of them stalled the benchmarks.
+- **D56** (Accepted, supersedes D54): The default tile is the fastest one in the M8a sweep for
+  each number of dims: 2^19 input elements per sample in 1D, 2048^2 in 2D, 352^3 in 3D and
+  above, each side still raised to at least `4 * (R - S)` and `R`. Tiles that cover the whole
+  sweep input (4096^2) are left out: they are no longer tiling. Memory cost of the faster tiles
+  at B=4 (`docs/experiments/m8a-profile.md`): 2D about 430-530 MiB (1024^2: 110-135), 3D about
+  1.4-1.7 GiB (256^3: 550-680), still flat in input size. Time cost is stated plainly, as
+  measured: max and top-k are faster than naive on large inputs; dense reductions are slower in
+  2D and 3D; the README and `demos/benchmarks/README.md` say by how much. *Why:* the maintainer
+  wants the best measured tile as the default, and the cost stated as it is. Users short on
+  memory lower `tile_size`.
+- **D57** (Accepted, amends D50): M8b (profile-driven optimizations) comes before M9 (padded
+  bodies). Optimizations stay light: each must be simple, robust to future changes, and show a
+  measured gain. *Why:* the maintainer's call after the M8a results.

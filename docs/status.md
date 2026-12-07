@@ -2,11 +2,11 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M8a (benchmarks, prefetch, tile-size default), in progress
+## Current milestone: M8b (profile-driven optimizations); M8a done
 
-Milestone order from here (D50): M8a (benchmarks, prefetch, tile-size
-default) -> M9 (padded bodies; design note first) -> M8b (profile-driven optimizations) ->
-reassess before release. M6 and the Triton kernel come after release.
+Milestone order from here (D50, D57): M8a (done) -> M8b
+(profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before
+release. M6 and the Triton kernel come after release.
 
 M8a plan: (1) benchmark harness (memory and time vs input size; cmpool vs naive vs plain
 checkpointing; GPU idle check); (2) profile the baseline (host slicing, copies, body, merge,
@@ -57,12 +57,25 @@ the full suite comes after the tile-size default.
   findings in `demos/benchmarks/README.md`; raw JSON in `demos/benchmarks/results/`;
   `plot.py` draws the figures. D55 (Accepted, supersedes D33): benchmarks need one free GPU.
 
-M8a is complete pending maintainer review: D52 (scope), D53 (cut last tile, eager), D54
-(default tile, Proposed), D55 (one free GPU).
+Maintainer review of M8a: default tile = fastest measured (D56, supersedes D54: 2^19,
+2048^2, 352^3); time cost stated plainly in `README.md` ("What it costs"). D52, D53, D55
+Accepted. M8a done.
 
-Next: maintainer review of M8a and of the benchmark write-up (how to present the time cost:
-D52 left it open). Then M9 (padded bodies) per D50, or M8b (profile-driven optimizations:
-winner deduplication would cut 3D top-k memory; host staging limits 2D/3D).
+## Next session: M8b (profile-driven optimizations), before M9
+
+Maintainer: light optimization; keep the balance between simplicity and performance; no
+fragile or complex machinery likely to break with future changes. Each change must show a
+measured gain in the benchmark, or it is dropped.
+
+1. Rerun the 2D and 3D benchmarks with the D56 tiles (> 10 min: ask, run in the background on
+   one free GPU), regenerate figures, update the numbers in both READMEs.
+2. Candidates, from the M8a profile (`docs/experiments/m8a-profile.md`):
+   - Winner deduplication in the recompute (D31): 3D top-4 holds B*C_out*k = 1024 windows of
+     60^3 (1.9 GiB); distinct windows are fewer.
+   - Host staging: 2D/3D are bound by copying strided host slices into pinned memory on the
+     CPU (3D: 1.7 GB per step at ~17 GB/s). Cheap options first (e.g. fewer, larger copies).
+   - Dense reductions run each tile's forward twice (D47); look only for simple savings.
+   Profile first, pick the largest simple win, measure, keep or drop.
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

@@ -75,7 +75,8 @@ up to 3 with kernels from 1). Batch of 1 is drawn in 1D only.
    body is now also pooled in tiles against the reference). Found on the way: the rejection test
    matched its regex against the whole message, which quotes the body's source line, i.e. the
    parametrize line holding the regex itself, so one-line lambda cases could not fail; it now
-   ignores the quoted line (all cases still hold). Was: handlers accepted but never run: `_movedim`, `_unsqueeze`, `_flatten`,
+   ignores the quoted line (all cases still hold). Was: handlers accepted but never run:
+   `_movedim`, `_unsqueeze`, `_flatten`,
    `_unbind`, `_getattr`, `_size`, `_dim`, functional `linear`, `layer_norm`, `embedding`,
    `_constant`, and branches of `_cat`, `_permute`, `_getitem`, `_reduce`, `_pool`. Each needs a
    body that uses it, accepted with the right geometry and matching the reference, or rejected.

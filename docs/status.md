@@ -17,7 +17,23 @@ M9 so far:
   slice size), `Tile.out_offset`. Unpadded geometry unchanged. Tests: a token simulation tracks
   each padding position, with masks at the sample's end and junk past `x`; tiles (and one-output
   windows) match the whole sample for random stacks with pads, crops, ceil_mode and residual
-  merges; output sizes match torch's conv/max/avg pools. Next: chunk 2 (analysis, `traced=`).
+  merges; output sizes match torch's conv/max/avg pools.
+- Chunk 2 done (`analysis.py`). `analyze(traced=)`: padded convs (int, tuple, "same",
+  functional), padded/ceil_mode max and avg pools (count_include_pad either way, divisor_override),
+  constant pads (modules, `F.pad`) are inferred; without `traced=True` the first padded layer is
+  rejected with a message naming the flag. Merges use `Geometry.merge`. Rejected with their own
+  reasons: reflect/replicate (not yet), circular (not local), resampling, negative `F.pad`;
+  padding seen with strict=False (modules, layers before the unknown op, or a padded geometry)
+  and padded `@local` modules (P2). `Analysis.graph`: traced copy called as `(x, ends)` with
+  `_mask_end` before each padded op and `_avg_divisor` after padded avg pools (masks are inserted
+  before divisor fixes; the reverse hid pools from later masks). Contract checks: train vs eval
+  trace, attribute writes during tracing (once per body); `refresh(body, analysis)` raises on
+  body/global hooks and re-analyzes after replaced modules, tensors or forwards (for chunk 3).
+  Masks count positions from the slice start without a min_size gate (samples are at least
+  min_size long). Tests: hypothesis over random padded 1D/2D stacks incl. residual blocks
+  (masked graph on ragged batches with junk equals per-sample torch on the whole input and on
+  stride-aligned slices; thorough profile passes; disabling masks or the divisor fix fails it).
+  Next: chunk 3 (pool code: `traced=` on functional/modules, slice-and-crop tiles, recompute).
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

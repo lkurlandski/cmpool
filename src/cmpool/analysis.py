@@ -8,6 +8,15 @@ its spatial positions relative to the input. Only allowlisted operations are
 accepted; anything else raises a `ValueError` naming the module path, the reason
 and a fix. Values not derived from the input (parameters, constants) are
 evaluated for real, so their shapes can be checked when they meet the input.
+
+Padded layers (D59-D62) are accepted only with `traced=True`. The pool then runs
+a copy of the traced graph (`Analysis.graph`) instead of the body's `forward`:
+in front of each padded op it sets the op's input past each sample's end to the
+op's pad value (`_mask_end`), so a tile that runs past a sample's end behaves as
+if the sample ended there. That needs every padded op in the graph, so opaque
+parts (`@local`, strict=False) must be unpadded. The traced graph is a snapshot
+(the `torch.jit.trace` contract), so `_check_contract` and `refresh` reject or
+refresh what would make it differ from `forward`.
 """
 
 from __future__ import annotations
@@ -21,6 +30,7 @@ import weakref
 from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
+from dataclasses import replace
 from typing import Any
 from typing import NoReturn
 from typing import TypeVar
@@ -33,6 +43,8 @@ from torch.nn import functional as F
 from torch.nn.modules import batchnorm
 from torch.nn.modules import conv
 from torch.nn.modules import dropout
+from torch.nn.modules import module as module_hooks
+from torch.nn.modules import padding as padding_layers
 from torch.nn.modules import pooling
 
 from cmpool._geometry import Geometry
@@ -41,6 +53,7 @@ __all__ = [
     "Analysis",
     "analyze",
     "local",
+    "refresh",
 ]
 
 
@@ -62,8 +75,9 @@ def local(
     Static analysis does not look inside declared modules; it trusts the
     declaration. Use it for blocks the analysis cannot follow (custom ops,
     untraceable control flow). The module must map (B, C_in, *n) to
-    (B, C_out, *m) like any body. The declaration applies to this exact class,
-    not to subclasses.
+    (B, C_out, *m) like any body, without padding (cmpool cannot see inside it
+    to handle padding at each sample's end). The declaration applies to this
+    exact class, not to subclasses.
 
     Args:
         receptive_field: Receptive field per spatial dim (an int means 1D).
@@ -105,11 +119,21 @@ class Analysis:
             eval mode whenever the body is pooled.
         proven: Static analysis proved the body valid. If False (only with
             `strict=False`), the geometry is the user's and probes must check it.
+        padding: The padded layers, as "path (type)", in graph order.
+        graph: The traced graph with a mask in front of each padded op, called
+            as `graph(x, ends)` with `ends` the (B, ndim) int64 end of each
+            sample relative to the start of `x` (module docstring). Set when
+            `proven`.
+        refs: (path, module, forward) of every module the trace called, to tell
+            when the body changed since (`refresh`). Modules are weak refs.
     """
 
     geometry: Geometry
     mode_sensitive: tuple[tuple[str, nn.Module], ...]
     proven: bool = True
+    padding: tuple[str, ...] = ()
+    graph: fx.GraphModule | None = None
+    refs: tuple[tuple[str, weakref.ref, Any], ...] = ()
 
 
 # body -> requested ndim (None: inferred) -> analysis. Weak keys: an entry dies with its body.
@@ -125,9 +149,10 @@ class _Unproven(ValueError):
     which states only `problem` (the fix offers strict=False).
     """
 
-    def __init__(self, message: str, problem: str) -> None:
+    def __init__(self, message: str, problem: str, padding: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.problem = problem
+        self.padding = tuple(padding)  # padded layers seen before the problem
 
 
 def analyze(
@@ -136,12 +161,13 @@ def analyze(
     ndim: int | None = None,
     geometry: Geometry | None = None,
     strict: bool = True,
+    traced: bool = False,
 ) -> Analysis:
     """
     Prove that `body` is a valid body and infer its geometry.
 
     The result is cached per body, so modify a body before its first use, not
-    after.
+    after (with `traced=True`, `refresh` notices replaced modules).
 
     Args:
         body: The body module.
@@ -152,6 +178,10 @@ def analyze(
             follow is accepted with a warning (but bodies with known-invalid
             operations are still rejected). `geometry` is then required, and
             the result is not `proven`.
+        traced: The caller runs `Analysis.graph` instead of `forward`. Required
+            for padded bodies; checks once per body that the traced graph does
+            not depend on train/eval mode and that tracing writes no module
+            attributes (both would make the graph differ from `forward`).
 
     Returns:
         An `Analysis`.
@@ -165,11 +195,17 @@ def analyze(
     if ndim is None and geometry is not None:
         ndim = geometry.ndim
     # Keyed by the requested ndim (None: inferred), so a cache hit never retraces.
+    if traced and not strict:
+        raise ValueError(
+            "traced=True needs a body that static analysis can follow, so it cannot be "
+            "combined with strict=False."
+        )
     cached = _ANALYSES.setdefault(body, {})
     if ndim not in cached:
         root = _Root(body)
+        tracer = _Tracer()
         try:
-            graph = _Tracer().trace(root)
+            graph = tracer.trace(root)
         except Exception as error:
             problem = f"torch.fx could not trace the body, so it cannot be analyzed: {error}"
             cached[ndim] = _Unproven(
@@ -182,9 +218,12 @@ def analyze(
             inferred = _infer_ndim(root, graph) if ndim is None else ndim
             if inferred not in cached:
                 try:
-                    cached[inferred] = _Interpreter(root, inferred).run(graph)
+                    found = _Interpreter(root, inferred).run(graph)
                 except _Unproven as error:
                     cached[inferred] = error
+                else:
+                    graph_module = _masked_graph(root, graph)
+                    cached[inferred] = replace(found, graph=graph_module, refs=tracer.refs())
             cached[ndim] = cached[inferred]
     analysis = cached[ndim]
     if isinstance(analysis, _Unproven):
@@ -194,6 +233,15 @@ def analyze(
             raise ValueError(
                 f"{analysis}\nWith strict=False, pass geometry= as well: static analysis "
                 f"could not infer it."
+            )
+        padded = list(analysis.padding) + _padded_modules(body)
+        if padded or geometry.padded:
+            where = padded[0] if padded else f"geometry={geometry}"
+            raise ValueError(
+                f"{where} pads, but static analysis cannot follow the body ({analysis.problem}) "
+                f"Padding is handled at each sample's end in the traced graph, so every "
+                f"padded layer must be visible to static analysis. Make the body analyzable, "
+                f"or remove the padding."
             )
         warnings.warn(
             f"Static analysis could not prove the body valid, so cmpool relies on empirical "
@@ -211,7 +259,148 @@ def analyze(
             f"geometry={geometry} does not match {analysis.geometry}, which static analysis "
             f"inferred from the body. Leave geometry out to use the inferred one."
         )
+    if analysis.padding and not traced:
+        raise ValueError(
+            f"{analysis.padding[0]} pads its input. Padded bodies need traced=True: cmpool then "
+            f"runs the body as its traced graph, which applies the padding at each sample's "
+            f"real end. Pass traced=True to the pool (and read its rules), or use padding=0."
+        )
+    if traced and body not in _CONTRACT_CHECKED:
+        _check_contract(body)
+        _CONTRACT_CHECKED.add(body)
     return analysis
+
+
+_CONTRACT_CHECKED: weakref.WeakSet[nn.Module] = weakref.WeakSet()
+
+
+def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
+    """
+    The analysis to run `body` with `traced=True` now: `analysis` itself, or a
+    fresh one if a module or tensor the traced graph uses was replaced, or a
+    `forward` it traced was reassigned, since `analysis` was made.
+
+    Raises:
+        ValueError: If the body module or all modules have hooks, which the
+            traced graph would not run.
+    """
+    hooks = {
+        "forward": body._forward_hooks or module_hooks._global_forward_hooks,
+        "forward pre": body._forward_pre_hooks or module_hooks._global_forward_pre_hooks,
+        "backward": body._backward_hooks or module_hooks._global_backward_hooks,
+        "backward pre": body._backward_pre_hooks or module_hooks._global_backward_pre_hooks,
+    }
+    for kind, found in hooks.items():
+        if found:
+            raise ValueError(
+                f"The body module (or every module) has {kind} hooks. With traced=True cmpool "
+                f"runs the body's traced graph, which calls the body's submodules but not the "
+                f"body itself, so these hooks would not run. Register them on submodules, or "
+                f"leave traced=False if the body is unpadded."
+            )
+    root = _Root(body)
+    for path, ref, forward in analysis.refs:
+        module = ref()
+        try:
+            current = root.get_submodule(path)
+        except AttributeError:
+            current = None
+        if current is None or current is not module or _forward_of(current) != forward:
+            return _reanalyze(body, analysis)
+    graph = analysis.graph
+    assert graph is not None
+    for node in graph.graph.nodes:
+        if node.op == "get_attr" and _fetch(graph, node.target) is not _fetch(root, node.target):
+            return _reanalyze(body, analysis)
+    return analysis
+
+
+def _reanalyze(body: nn.Module, analysis: Analysis) -> Analysis:
+    _ANALYSES.pop(body, None)
+    _CONTRACT_CHECKED.discard(body)
+    return analyze(body, ndim=analysis.geometry.ndim, traced=True)
+
+
+def _forward_of(module: nn.Module) -> Any:
+    """
+    What `module(x)` runs: an instance-level forward (by id) or the class's.
+    """
+    own = vars(module).get("forward")
+    return ("instance", id(own)) if own is not None else type(module).forward
+
+
+def _check_contract(body: nn.Module) -> None:
+    """
+    Raise if the traced graph would differ from `forward`: it depends on
+    train/eval mode, or tracing writes module attributes (counters, cached
+    activations), which running the graph would not do.
+    """
+    modules = dict(body.named_modules())
+    before = {name: _attributes(m) for name, m in modules.items()}
+    training = {name: m.training for name, m in modules.items()}
+    graphs = []
+    try:
+        for mode in (True, False):
+            body.train(mode)
+            graphs.append(str(_Tracer().trace(_Root(body))))
+    finally:
+        for name, m in modules.items():
+            m.training = training[name]
+    if graphs[0] != graphs[1]:
+        raise ValueError(
+            "The body's traced graph differs between train and eval mode (its forward branches "
+            "on self.training outside a BatchNorm/Dropout module). With traced=True the graph "
+            "is traced once, so the branch would stay fixed. Move the mode-dependent part into "
+            "a module static analysis knows, or remove it."
+        )
+    for name, m in modules.items():
+        after = _attributes(m)
+        changed = sorted(k for k in before[name].keys() | after.keys()
+                         if before[name].get(k) != after.get(k))  # fmt: skip
+        if changed:
+            path = f"body.{name}" if name else "body"
+            raise ValueError(
+                f"{path} ({type(m).__name__}) changes its attribute {changed[0]!r} in forward. "
+                f"With traced=True cmpool runs the body's traced graph, so this would happen "
+                f"only once, at tracing. Move the side effect out of forward."
+            )
+
+
+def _attributes(module: nn.Module) -> dict[str, Any]:
+    """
+    Identity of each attribute (and of the items of mutable containers).
+    """
+    out = {}
+    for key, value in vars(module).items():
+        if key == "training":
+            continue
+        items = None
+        if isinstance(value, (list, tuple, set)):
+            items = tuple(id(v) for v in value)
+        elif isinstance(value, dict):
+            items = tuple((k, id(v)) for k, v in value.items())
+        out[key] = (id(value), items)
+    return out
+
+
+def _padded_modules(body: nn.Module) -> list[str]:
+    """
+    Padded layers among a body's modules, as "path (type)".
+    """
+    out = []
+    for name, module in body.named_modules():
+        padded = isinstance(module, (padding_layers._ConstantPadNd,
+                                     padding_layers._ReflectionPadNd,
+                                     padding_layers._ReplicationPadNd,
+                                     padding_layers._CircularPadNd))  # fmt: skip
+        if isinstance(module, conv._ConvNd):
+            padded = module.padding not in ("valid", (0,) * len(module.kernel_size))
+        elif isinstance(module, (pooling._MaxPoolNd, pooling._AvgPoolNd)):
+            ndim = _layer_ndim(module)
+            padded = any(_tuple(module.padding, ndim)) or module.ceil_mode
+        if padded:
+            out.append(f"{f'body.{name}' if name else 'body'} ({type(module).__name__})")
+    return out
 
 
 class _Root(nn.Module):
@@ -237,6 +426,10 @@ class _Tracer(fx.Tracer):
     def __init__(self) -> None:
         super().__init__()
         self._path = ""
+        self._refs: dict[str, tuple[str, weakref.ref, Any]] = {}
+
+    def refs(self) -> tuple[tuple[str, weakref.ref, Any], ...]:
+        return tuple(self._refs.values())
 
     def is_leaf_module(self, m: nn.Module, module_qualified_name: str) -> bool:
         return _declared(m) is not None or super().is_leaf_module(m, module_qualified_name)
@@ -244,6 +437,7 @@ class _Tracer(fx.Tracer):
     def call_module(self, m: nn.Module, forward: Callable, args: Any, kwargs: Any) -> Any:
         outer = self._path
         self._path = self.path_of_module(m)
+        self._refs[self._path] = (self._path, weakref.ref(m), _forward_of(m))
         try:
             return super().call_module(m, forward, args, kwargs)
         finally:
@@ -426,11 +620,16 @@ _NORM_REASON = "normalizes across spatial positions, so outputs depend on the wh
 _NORM_FIX = (
     "Use LayerNorm over channels, or declare the block with @cmpool.local if you know it's local."
 )
-_PADDING_REASON = (
-    "pads its input or resamples it, and padded bodies are not supported yet: tiles "
-    "would see padding at tile edges that are not the input's edges"
+_RESAMPLE_REASON = "resamples its input, so output positions do not map to input windows"
+_RESAMPLE_FIX = "Remove it from the body."
+_COPY_PAD_REASON = (
+    "pads by copying values (reflect/replicate), which cmpool does not support yet: at each "
+    "sample's end the padding would have to copy that sample's values"
 )
-_PADDING_FIX = "Use padding=0 (ceil_mode=False) and pad the input yourself if you need borders."
+_CIRCULAR_REASON = (
+    "pads circularly, so the first outputs read the last inputs and outputs are not local"
+)
+_PAD_MODE_FIX = "Pad with zeros or a constant (padding_mode='zeros', mode='constant')."
 _SIZE_REASON = (
     "uses the input's spatial size (e.g. positional encodings or size-dependent slicing), so "
     "outputs depend on position or on the input size"
@@ -447,10 +646,10 @@ _REJECTED_MODULES: tuple[tuple[tuple[type, ...], str, str], ...] = (
       nn.TransformerEncoderLayer, nn.TransformerDecoderLayer, nn.TransformerEncoder,
       nn.TransformerDecoder, nn.Transformer, nn.modules.rnn.RNNBase),
      _GLOBAL_REASON, _GLOBAL_FIX),
-    ((conv._ConvTransposeNd, nn.Upsample, nn.modules.padding._ConstantPadNd,
-      nn.modules.padding._ReflectionPadNd, nn.modules.padding._ReplicationPadNd,
-      nn.modules.padding._CircularPadNd),
-     _PADDING_REASON, _PADDING_FIX),
+    ((conv._ConvTransposeNd, nn.Upsample), _RESAMPLE_REASON, _RESAMPLE_FIX),
+    ((padding_layers._ReflectionPadNd, padding_layers._ReplicationPadNd), _COPY_PAD_REASON,
+     _PAD_MODE_FIX),
+    ((padding_layers._CircularPadNd,), _CIRCULAR_REASON, _PAD_MODE_FIX),
 )
 _REJECTED_FUNCTIONS: dict[Any, tuple[str, str]] = {
     F.group_norm: (_NORM_REASON, _NORM_FIX),
@@ -465,8 +664,7 @@ _REJECTED_FUNCTIONS: dict[Any, tuple[str, str]] = {
     F.dropout3d: ("is functional dropout, whose mode cannot be checked", "Use nn.Dropout3d."),
     F.alpha_dropout: ("is functional dropout, whose mode cannot be checked",
                       "Use nn.AlphaDropout."),
-    F.pad: (_PADDING_REASON, _PADDING_FIX),
-    F.interpolate: (_PADDING_REASON, _PADDING_FIX),
+    F.interpolate: (_RESAMPLE_REASON, _RESAMPLE_FIX),
     F.scaled_dot_product_attention: (_GLOBAL_REASON, _GLOBAL_FIX),
     F.adaptive_max_pool1d: (_GLOBAL_REASON, _GLOBAL_FIX),
     F.adaptive_max_pool2d: (_GLOBAL_REASON, _GLOBAL_FIX),
@@ -498,6 +696,7 @@ class _Interpreter:
         self.ndim = ndim
         self.env: dict[fx.Node, Any] = {}
         self.mode_sensitive: dict[int, tuple[str, nn.Module]] = {}
+        self.padding: list[str] = []
 
     def run(self, graph: fx.Graph) -> Analysis:
         for node in graph.nodes:
@@ -525,22 +724,50 @@ class _Interpreter:
                 f"{self.ndim} spatial dims in order, but it returns {got}. Permute "
                 f"the channels to channels-first before returning."
             )
-        return Analysis(out.geometry, tuple(self.mode_sensitive.values()))
+        return Analysis(
+            out.geometry, tuple(self.mode_sensitive.values()), padding=tuple(self.padding)
+        )
 
-    def _fail(self, node: fx.Node, reason: str, fix: str) -> NoReturn:
+    def _where(self, node: fx.Node) -> str:
         if node.op == "call_module":
             where = str(node.target)
             what = type(self.root.get_submodule(where)).__name__
         else:
             where = node.meta.get("cmpool_path", "body")
             what = _target_name(node)
+        return f"{where} ({what})"
+
+    def _fail(self, node: fx.Node, reason: str, fix: str) -> NoReturn:
         at = ""
         if node.op != "call_module" and "cmpool_source" in node.meta:
             at = f"\n  at {node.meta['cmpool_source']}"
-        message = f"{where} ({what}) {reason}. {fix}{at}"
+        message = f"{self._where(node)} {reason}. {fix}{at}"
         if fix in (_UNKNOWN_FIX, _RESHAPE_FIX):
-            raise _Unproven(message, f"{where} ({what}) {reason}.{at}")
+            raise _Unproven(message, f"{self._where(node)} {reason}.{at}", self.padding)
         raise ValueError(message)
+
+    def _layer(self, node: fx.Node, x: _Tensor, layer: Geometry, fill: float,
+               avg: tuple | None = None) -> _Tensor:  # fmt: skip
+        """
+        Apply one conv, pool or pad layer. A padded one gets a mask in front of
+        it in the traced graph (`_masked_graph`): fill is its pad value, and
+        `avg` the avg pool settings whose divisor needs fixing.
+        """
+        if layer.padded:
+            source = next((n for n in node.all_input_nodes if self.env.get(n) is x), None)
+            if source is None:
+                self._fail(node, "is called with arguments cmpool cannot follow", _UNKNOWN_FIX)
+            node.meta["cmpool_mask"] = (source, _counts(x.geometry), fill, avg)
+            self.padding.append(self._where(node))
+        return _Tensor(x.axes, x.geometry.then(layer))
+
+    def _pool_geometry(self, node: fx.Node, kernel: tuple[int, ...], stride: tuple[int, ...],
+                       dilation: tuple[int, ...], padding: tuple[int, ...],
+                       ceil_mode: bool) -> Geometry:  # fmt: skip
+        try:
+            return Geometry.conv(kernel, stride, dilation, padding, ceil_mode=ceil_mode)
+        except ValueError as error:
+            self._fail(node, f"has an invalid geometry ({error})", "Fix its arguments.")
 
     # -- dispatch ---------------------------------------------------------------
 
@@ -618,6 +845,14 @@ class _Interpreter:
         path = str(node.target)
         declared = _declared(module)
         if declared is not None:
+            inner = _padded_modules(module)
+            if inner:
+                self._fail(
+                    node,
+                    f"is declared with @cmpool.local but pads inside ({inner[0]})",
+                    "Declared modules must be unpadded: cmpool cannot see inside them to handle "
+                    "padding at each sample's end. Let static analysis read the block instead",
+                )
             self._channels_first(node, x, declared.ndim)
             for name, sub in module.named_modules():
                 if isinstance(sub, (batchnorm._BatchNorm, dropout._DropoutNd)):
@@ -628,30 +863,34 @@ class _Interpreter:
                 self._fail(node, reason, fix)
 
         if isinstance(module, conv._ConvNd):
-            if isinstance(module.padding, str):
-                padded = module.padding != "valid"
-            else:
-                padded = any(p != 0 for p in module.padding)
-            if padded:
-                self._fail(node, _PADDING_REASON, _PADDING_FIX)
-            self._channels_first(node, x, len(module.kernel_size))
-            layer = Geometry.conv(module.kernel_size, module.stride, module.dilation)
-            return _Tensor(x.axes, x.geometry.then(layer))
+            ndim = len(module.kernel_size)
+            self._channels_first(node, x, ndim)
+            pad = _conv_padding(module.padding, module.kernel_size, module.dilation)
+            layer = Geometry.conv(module.kernel_size, module.stride, module.dilation, pad)
+            if layer.padded and module.padding_mode != "zeros":
+                circular = module.padding_mode == "circular"
+                self._fail(node, _CIRCULAR_REASON if circular else _COPY_PAD_REASON,
+                           _PAD_MODE_FIX)  # fmt: skip
+            return self._layer(node, x, layer, 0.0)
         if isinstance(module, (pooling._MaxPoolNd, pooling._AvgPoolNd)):
             ndim = _layer_ndim(module)
-            padding = getattr(module, "padding", 0)
-            if any(p != 0 for p in _tuple(padding, ndim)) or getattr(module, "ceil_mode", False):
-                self._fail(node, _PADDING_REASON, _PADDING_FIX)
             if getattr(module, "return_indices", False):
                 self._fail(node, "returns indices", "Use return_indices=False in the body.")
             self._channels_first(node, x, ndim)
-            stride = module.stride or module.kernel_size
-            layer = Geometry.conv(
-                _tuple(module.kernel_size, ndim),
-                _tuple(stride, ndim),
-                _tuple(getattr(module, "dilation", 1), ndim),
+            kernel = _tuple(module.kernel_size, ndim)
+            stride = _tuple(module.stride or module.kernel_size, ndim)
+            padding = _tuple(module.padding, ndim)
+            dilation = _tuple(getattr(module, "dilation", 1), ndim)
+            layer = self._pool_geometry(
+                node, kernel, stride, dilation, padding, bool(module.ceil_mode)
             )
-            return _Tensor(x.axes, x.geometry.then(layer))
+            if isinstance(module, pooling._MaxPoolNd):
+                return self._layer(node, x, layer, -float("inf"))
+            avg = (kernel, stride, padding, module.ceil_mode, module.count_include_pad,
+                   getattr(module, "divisor_override", None))  # fmt: skip
+            return self._layer(node, x, layer, 0.0, avg)
+        if isinstance(module, padding_layers._ConstantPadNd):
+            return self._pad(node, (x, module.padding, "constant", module.value), {})
         if isinstance(module, _POINTWISE_MODULES):
             return x
         if isinstance(module, nn.PReLU):
@@ -746,13 +985,7 @@ class _Interpreter:
         ]
         geometry = tensors[0].geometry
         for t in tensors[1:]:
-            if t.geometry != geometry:
-                self._fail(
-                    node,
-                    f"merges branches with different geometry ({geometry} and {t.geometry})",
-                    "Give every branch the same receptive field and stride, e.g. crop the "
-                    "skip branch of a residual block with x[..., a:-b].",
-                )
+            geometry = self._merge(node, geometry, t.geometry)
         constants = [v for v in leaves if isinstance(v, Tensor)]
         rank = max(len(t.axes) for t in tensors)
         if any(c.dim() > rank for c in constants):
@@ -801,19 +1034,32 @@ class _Interpreter:
             self._axis(node, _Tensor((*first.axes, _FEATURE), first.geometry), dim)
         else:
             self._feature_axis(node, first, dim)
+        geometry = first.geometry
         for t in values[1:]:
-            if t.axes != first.axes or t.geometry != first.geometry:
+            if t.axes != first.axes:
                 self._fail(
                     node,
-                    f"joins tensors with different layouts or geometry ({_describe(first.axes)} "
-                    f"{first.geometry} and {_describe(t.axes)} {t.geometry})",
-                    "Give every branch the same receptive field and stride (crop with "
-                    "x[..., a:-b]).",
+                    f"joins tensors with different layouts ({_describe(first.axes)} and "
+                    f"{_describe(t.axes)})",
+                    "Make the layouts match.",
                 )
+            geometry = self._merge(node, geometry, t.geometry)
         if not stack:
-            return first
+            return _Tensor(first.axes, geometry)
         d = dim % (len(first.axes) + 1)
-        return _Tensor((*first.axes[:d], _FEATURE, *first.axes[d:]), first.geometry)
+        return _Tensor((*first.axes[:d], _FEATURE, *first.axes[d:]), geometry)
+
+    def _merge(self, node: fx.Node, a: Geometry, b: Geometry) -> Geometry:
+        try:
+            return a.merge(b)
+        except ValueError:
+            self._fail(
+                node,
+                f"merges branches with different output grids ({a} and {b})",
+                "Give every branch the same stride and number of outputs, e.g. crop the skip "
+                "branch of an unpadded residual block with x[..., a:-b], or pad both branches "
+                "alike",
+            )
 
     # -- layout -------------------------------------------------------------------
 
@@ -1063,36 +1309,182 @@ class _Interpreter:
         if not isinstance(weight, Tensor):
             self._fail(node, "has a weight derived from the input", _UNKNOWN_FIX)
         ndim = weight.dim() - 2
-        if isinstance(padding, str):
-            padded = padding != "valid"
-        else:
-            padded = any(p != 0 for p in _tuple(padding, ndim))
-        if padded:
-            self._fail(node, _PADDING_REASON, _PADDING_FIX)
         self._channels_first(node, x, ndim)
-        layer = Geometry.conv(tuple(weight.shape[2:]), _tuple(stride, ndim), _tuple(dilation, ndim))
-        return _Tensor(x.axes, x.geometry.then(layer))
+        kernel, dilation = tuple(weight.shape[2:]), _tuple(dilation, ndim)
+        pad = _conv_padding(padding, kernel, dilation)
+        layer = Geometry.conv(kernel, _tuple(stride, ndim), dilation, pad)
+        return self._layer(node, x, layer, 0.0)
 
     def _pool(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
         ndim = _FUNCTIONAL_NDIM[node.target]
         is_max = node.target in (F.max_pool1d, F.max_pool2d, F.max_pool3d)
         names = ("input", "kernel_size", "stride", "padding")
-        names += ("dilation", "ceil_mode", "return_indices") if is_max else ("ceil_mode",)
+        if is_max:
+            names += ("dilation", "ceil_mode", "return_indices")
+        else:
+            names += ("ceil_mode", "count_include_pad", "divisor_override")
         bound = _bind(args, kwargs, names, stride=None, padding=0, dilation=1, ceil_mode=False,
-                      return_indices=False)  # fmt: skip
+                      return_indices=False, count_include_pad=True,
+                      divisor_override=None)  # fmt: skip
         x, kernel, stride, padding = bound[:4]
         dilation = bound[4] if is_max else 1
         ceil_mode = bound[5] if is_max else bound[4]
         x = self._tensor(node, x)
-        if any(p != 0 for p in _tuple(padding, ndim)) or ceil_mode:
-            self._fail(node, _PADDING_REASON, _PADDING_FIX)
         if is_max and bound[6]:
             self._fail(node, "returns indices", "Use return_indices=False in the body.")
         self._channels_first(node, x, ndim)
         kernel = _tuple(kernel, ndim)
         stride = kernel if stride is None or stride == [] else _tuple(stride, ndim)
-        layer = Geometry.conv(kernel, stride, _tuple(dilation, ndim))
-        return _Tensor(x.axes, x.geometry.then(layer))
+        padding = _tuple(padding, ndim)
+        layer = self._pool_geometry(node, kernel, stride, _tuple(dilation, ndim), padding,
+                                    ceil_mode)  # fmt: skip
+        if is_max:
+            return self._layer(node, x, layer, -float("inf"))
+        return self._layer(node, x, layer, 0.0,
+                           (kernel, stride, padding, ceil_mode, bound[5], bound[6]))  # fmt: skip
+
+    def _pad(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
+        x, pad, mode, value = _bind(args, kwargs, ("input", "pad", "mode", "value"),
+                                    mode="constant", value=None)  # fmt: skip
+        x = self._tensor(node, x)
+        if mode != "constant":
+            self._fail(node, _CIRCULAR_REASON if mode == "circular" else _COPY_PAD_REASON,
+                       _PAD_MODE_FIX)  # fmt: skip
+        pad = list(pad)
+        if len(pad) % 2 or len(pad) > 2 * self.ndim:
+            self._fail(node, f"pads {len(pad) // 2} dims, more than the spatial ones",
+                       "Pad spatial dims only.")  # fmt: skip
+        if min(pad, default=0) < 0:
+            self._fail(node, "crops with negative padding",
+                       "Crop with slicing (x[..., a:-b]) instead.")  # fmt: skip
+        self._channels_first(node, x, self.ndim)
+        # F.pad lists (left, right) pairs from the last dim backwards.
+        pairs = []
+        for d in range(self.ndim):
+            i = self.ndim - 1 - d
+            pairs.append((pad[2 * i], pad[2 * i + 1]) if 2 * i + 1 < len(pad) else (0, 0))
+        layer = Geometry.conv((1,) * self.ndim, padding=pairs)
+        return self._layer(node, x, layer, 0.0 if value is None else float(value))
+
+
+################################################################################
+# Traced graph with masks
+################################################################################
+
+
+def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
+    """
+    Copy of the traced graph, called as (x, ends), with a mask in front of each
+    padded op and a divisor fix after each padded avg pool (`Analysis.graph`).
+    """
+    first = next(n for n in graph.nodes if n.op == "placeholder")
+    with graph.inserting_after(first):
+        ends = graph.placeholder("ends")
+    # NOTE: all masks first, then the divisor fixes: a fix redirects the pool's
+    # users, which would hide the pool from a later mask looking for its input.
+    fixes = []
+    for node in list(graph.nodes):
+        spec = node.meta.get("cmpool_mask")
+        if spec is None:
+            continue
+        source, counts, fill, avg = spec
+        with graph.inserting_before(node):
+            masked = graph.call_function(_mask_end, (source, ends, counts, fill))
+        node.replace_input_with(source, masked)
+        if avg is not None and avg[-1] is None:  # no divisor_override
+            fixes.append((node, masked, counts, avg))
+    for node, masked, counts, avg in fixes:
+        with graph.inserting_after(node):
+            fixed = graph.call_function(_avg_divisor, (node, masked, ends, counts, avg))
+        node.replace_all_uses_with(fixed, delete_user_cb=lambda user, f=fixed: user is not f)
+    graph.lint()
+    return fx.GraphModule(root, graph)
+
+
+def _counts(geometry: Geometry) -> tuple[tuple[int, int], ...]:
+    """
+    (shift, stride) per dim: a sample ending at e, relative to a slice start on
+    the stride grid, has floor((e + shift) / stride) positions here. Samples
+    are at least the body's min_size long (the pool pads or rejects shorter
+    ones), so no layer before this one is empty.
+    """
+    return tuple(
+        (left + right - r + s, s)
+        for (left, right), r, s in zip(
+            geometry.padding, geometry.receptive_field, geometry.stride, strict=True
+        )
+    )
+
+
+def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
+    """
+    (B, ndim) number of positions of each sample at a layer, relative to the
+    slice start (`_counts`); can be negative for samples that end before it.
+    """
+    shift = torch.tensor([c[0] for c in counts], device=ends.device)
+    stride = torch.tensor([c[1] for c in counts], device=ends.device)
+    return torch.div(ends + shift, stride, rounding_mode="floor")
+
+
+def _mask_end(x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
+              fill: float) -> Tensor:  # fmt: skip
+    """
+    Set the positions of x past each sample's end to `fill` (the next op's pad
+    value), so that op pads there as it would at the sample's real end.
+    """
+    valid = _valid(ends, counts)
+    B, ndim = valid.shape
+    keep = torch.ones((), dtype=torch.bool, device=x.device)
+    for d in range(ndim):
+        shape = [B] + [1] * ndim
+        shape[1 + d] = x.shape[2 + d]
+        position = torch.arange(x.shape[2 + d], device=x.device)
+        keep = keep & (position < valid[:, d : d + 1]).view(shape)
+    return x.masked_fill(~keep.unsqueeze(1), fill)
+
+
+def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
+                 avg: tuple) -> Tensor:  # fmt: skip
+    """
+    Rescale an avg pool's output from the divisor it used on this slice to the
+    one it would use at each sample's real end.
+
+    torch divides by the window's overlap with [-p, n + p) (count_include_pad)
+    or with [0, n) (not), where n is the input size; past the end, masked zeros
+    add nothing to the sum, so only the divisor differs.
+    """
+    kernel, stride, padding, _, include, _ = avg
+    valid = _valid(ends, counts)
+    B, ndim = valid.shape
+    scale = torch.ones((), dtype=y.dtype, device=y.device)
+    for d in range(ndim):
+        k, s, p, n = kernel[d], stride[d], padding[d], x.shape[2 + d]
+        start = torch.arange(y.shape[2 + d], device=y.device) * s - p  # (n_out,)
+        end = valid[:, d : d + 1]  # (B, 1)
+        if include:
+            used = torch.clamp(start + k, max=n + p) - start
+            want = torch.minimum(start + k, end + p) - start
+        else:
+            used = torch.clamp(start + k, max=n) - torch.clamp(start, min=0)
+            want = torch.minimum(start + k, end) - torch.clamp(start, min=0)
+        shape = [B] + [1] * ndim
+        shape[1 + d] = y.shape[2 + d]
+        scale = scale * (used / want.clamp(min=1)).to(y.dtype).view(shape)
+    return y * scale.unsqueeze(1)
+
+
+def _conv_padding(padding: Any, kernel: Sequence[int], dilation: Any) -> list[tuple[int, int]]:
+    """
+    A conv's padding as (left, right) pairs; "same" puts the odd element on
+    the right, as torch does.
+    """
+    ndim = len(kernel)
+    if padding == "valid":
+        return [(0, 0)] * ndim
+    if padding == "same":
+        total = [d * (k - 1) for k, d in zip(kernel, _tuple(dilation, ndim), strict=True)]
+        return [(t // 2, t - t // 2) for t in total]
+    return [(p, p) for p in _tuple(padding, ndim)]
 
 
 def _tuple(value: Any, ndim: int) -> tuple[int, ...]:
@@ -1138,6 +1530,7 @@ _FUNCTIONS: dict[Any, Callable[..., Any]] = {
     F.conv1d: _I._conv, F.conv2d: _I._conv, F.conv3d: _I._conv,
     F.max_pool1d: _I._pool, F.max_pool2d: _I._pool, F.max_pool3d: _I._pool,
     F.avg_pool1d: _I._pool, F.avg_pool2d: _I._pool, F.avg_pool3d: _I._pool,
+    F.pad: _I._pad,
 } | {getattr(torch, name): _I._reduce for name in _REDUCE_NAMES}
 _METHODS: dict[str, Callable[..., Any]] = {
     "permute": _I._permute, "transpose": _I._transpose, "swapaxes": _I._transpose,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 import torch
 from hypothesis import given
@@ -13,6 +15,7 @@ from torch.nn import functional as F
 import cmpool
 from cmpool import Geometry
 from cmpool.analysis import analyze
+from cmpool.analysis import refresh
 
 ################################################################################
 # Geometry inference
@@ -251,11 +254,20 @@ _conv = nn.Conv1d(3, 3, 3)
         (nn.Sequential(_conv, nn.InstanceNorm1d(3)), r"InstanceNorm1d\) normalizes"),
         (nn.Sequential(_conv, nn.AdaptiveMaxPool1d(1)), "mixes information across"),
         (nn.Sequential(_conv, nn.LSTM(3, 3)), "mixes information across"),
-        (nn.Conv1d(3, 3, 3, padding=1), r"body \(Conv1d\) pads"),
-        (nn.Conv1d(3, 3, 3, padding="same"), "pads"),
-        (nn.Sequential(_conv, nn.MaxPool1d(2, ceil_mode=True)), "pads"),
-        (nn.Sequential(_conv, nn.ConvTranspose1d(3, 3, 2)), "pads its input or resamples"),
-        (_module(lambda s, x: F.pad(s.c(x), (1, 1)), c=_conv), r"F\.pad\) pads"),
+        (nn.Conv1d(3, 3, 3, padding=1), r"body \(Conv1d\) pads its input\. .*traced=True"),
+        (nn.Conv1d(3, 3, 3, padding="same"), "need traced=True"),
+        (nn.Sequential(_conv, nn.MaxPool1d(2, ceil_mode=True)), "need traced=True"),
+        (_module(lambda s, x: F.pad(s.c(x), (1, 1)), c=_conv), r"F\.pad\) pads its input"),
+        (nn.Sequential(_conv, nn.ConvTranspose1d(3, 3, 2)), "resamples its input"),
+        (nn.Sequential(_conv, nn.Upsample(scale_factor=2)), "resamples its input"),
+        (nn.Sequential(_conv, nn.ReflectionPad1d(1)), r"copying values .* not support yet"),
+        (nn.Sequential(_conv, nn.ReplicationPad1d(1)), "copying values"),
+        (nn.Sequential(_conv, nn.CircularPad1d(1)), "not local"),
+        (nn.Conv1d(3, 3, 3, padding=1, padding_mode="reflect"), "copying values"),
+        (nn.Conv1d(3, 3, 3, padding=1, padding_mode="circular"), "pads circularly"),
+        (_module(lambda s, x: F.pad(s.c(x), (1, 1), mode="reflect"), c=_conv), "copying"),
+        (_module(lambda s, x: F.pad(s.c(x), (-1, 1)), c=_conv), "negative padding"),
+        (_module(lambda s, x: F.pad(s.c(x), (1, 1, 1, 1)), c=_conv), "more than the spatial"),
         (nn.Sequential(_conv, nn.BatchNorm1d(3, track_running_stats=False)), "batch statis"),
         (_module(lambda s, x: F.dropout(s.c(x), 0.1), c=_conv), "functional dropout"),
         (_module(lambda s, x: s.c(x) + torch.randn_like(x[..., 2:]), c=_conv), "random"),
@@ -278,10 +290,10 @@ _conv = nn.Conv1d(3, 3, 3)
         (_module(lambda s, x: s.c(x).max(), c=_conv), "all axes"),
         (_module(lambda s, x: s.c(x).view(1, 3, -1), c=_conv), "reshapes"),
         (_module(lambda s, x: s.c(x).squeeze(), c=_conv), "without a dim"),
-        (_module(lambda s, x: s.c(x) + x[..., 1:-1][..., :-1], c=_conv), "different geometry"),
+        (_module(lambda s, x: s.c(x) + x[..., 1:-1][..., :-1], c=_conv), "different output grids"),
         (
             _module(lambda s, x: torch.cat([s.c(x), x[..., :-1]], dim=1), c=_conv),
-            "different layouts or geometry",
+            "different output grids",
         ),
         (_module(lambda s, x: torch.cat([s.c(x), s.c(x)], dim=2), c=_conv), "spatial axis"),
         (_module(lambda s, x: s.c(x).mT, c=_conv), "must return one tensor of shape"),
@@ -348,3 +360,269 @@ def test_declaration_does_not_apply_to_subclasses() -> None:
 def test_local_rejects_non_modules() -> None:
     with pytest.raises(TypeError, match=r"nn\.Module subclasses"):
         cmpool.local(receptive_field=3)(object)  # ty: ignore[invalid-argument-type]
+
+
+################################################################################
+# Padded bodies (traced=True)
+################################################################################
+
+_PAD = {1: nn.ConstantPad1d, 2: nn.ConstantPad2d}
+
+
+class _PaddedResidual(nn.Module):
+    """ResNet basic block, plain or downsampling (strided conv plus 1x1 strided skip)."""
+
+    def __init__(self, ndim: int, stride: int) -> None:
+        super().__init__()
+        self.a = _CONV[ndim](3, 3, 3, stride=stride, padding=1)
+        self.b = _CONV[ndim](3, 3, 3, padding=1)
+        self.skip = _CONV[ndim](3, 3, 1, stride=stride) if stride > 1 else nn.Identity()
+
+    def forward(self, x: Tensor) -> Tensor:
+        return torch.relu(self.b(torch.relu(self.a(x))) + self.skip(x))
+
+
+@st.composite
+def _padded_layer(draw: st.DrawFn, ndim: int) -> nn.Module:
+    kind = draw(st.sampled_from(["conv", "same", "max", "avg", "pad", "res"]))
+    k, s, d = draw(st.integers(1, 4)), draw(st.integers(1, 3)), draw(st.integers(1, 2))
+    p = draw(st.integers(0, k // 2))
+    if kind == "conv":
+        return _CONV[ndim](3, 3, k, stride=s, dilation=d, padding=draw(st.integers(0, 2)))
+    if kind == "same":
+        return _CONV[ndim](3, 3, k, dilation=d, padding="same")
+    if kind == "max":
+        return _MAX[ndim](k, s, p, dilation=d, ceil_mode=draw(st.booleans()))
+    if kind == "avg":
+        return _AVG[ndim](k, s, p, ceil_mode=draw(st.booleans()),
+                          count_include_pad=draw(st.booleans()))  # fmt: skip
+    if kind == "pad":
+        sides = draw(st.lists(st.integers(0, 2), min_size=2 * ndim, max_size=2 * ndim))
+        return _PAD[ndim](tuple(sides), draw(st.floats(-1, 1)))  # ty: ignore[invalid-argument-type]
+    return _PaddedResidual(ndim, s)
+
+
+@st.composite
+def _padded_body(draw: st.DrawFn, ndim: int) -> nn.Module:
+    layers = draw(st.lists(_padded_layer(ndim), min_size=1, max_size=4))
+    return nn.Sequential(_CONV[ndim](2, 3, 1), *layers).double().eval()
+
+
+def _junk(x: Tensor, size: tuple[int, ...]) -> Tensor:
+    """x placed in a random tensor of `size` per spatial dim (cut if larger)."""
+    out = torch.randn(*x.shape[:2], *size, dtype=x.dtype)
+    common = tuple(slice(0, min(a, b)) for a, b in zip(x.shape[2:], size, strict=True))
+    out[(slice(None), slice(None), *common)] = x[(slice(None), slice(None), *common)]
+    return out
+
+
+@pytest.mark.filterwarnings("ignore:Using padding='same' with even kernel")
+@given(data=st.data(), ndim=st.sampled_from([1, 2]))
+def test_masked_graph_matches_each_sample_on_slices(data: st.DataObject, ndim: int) -> None:
+    """
+    The traced graph with masks, on a ragged batch with junk past each sample's
+    end (and past x), matches the body run per sample on its true extent: on the
+    whole input and on stride-aligned slices (the tiles of the pool).
+    """
+    body = data.draw(_padded_body(ndim), label="body")
+    try:
+        analysis = analyze(body, traced=True)
+    except ValueError as error:
+        assert "invalid geometry" in str(error)  # e.g. dilated ceil_mode pools
+        return
+    g, graph = analysis.geometry, analysis.graph
+    assert graph is not None
+    span = 30 if ndim == 1 else 14
+    size = tuple(data.draw(st.integers(m, m + span), label="size") for m in g.min_size)
+    lengths = [
+        tuple(data.draw(st.integers(m, n)) for m, n in zip(g.min_size, size, strict=True))
+        for _ in range(3)
+    ]
+    x = torch.randn(3, 2, *size, dtype=torch.float64)
+    expected = []
+    for b, length in enumerate(lengths):
+        y = body(x[(b, slice(None), *map(slice, length))][None])[0]
+        assert tuple(y.shape[1:]) == g.num_outputs(length)
+        expected.append(y)
+    ends = torch.tensor(lengths)
+
+    y = graph(_junk(x, tuple(n + 5 for n in size)), ends)
+    for b, want in enumerate(expected):
+        got = y[(b, slice(None), *map(slice, want.shape[1:]))]
+        # A dilated max pool window can read only padding: -inf (then NaN) in both.
+        torch.testing.assert_close(got, want, equal_nan=True)
+
+    # A slice for outputs [start, start + count), as the pool's tiles cut it.
+    n_max = g.num_outputs(size)
+    start = tuple(data.draw(st.integers(0, n - 1), label="start") for n in n_max)
+    count = tuple(data.draw(st.integers(1, 4), label="count") for _ in range(ndim))
+    rng = g.input_slice(start, tuple(a + c for a, c in zip(start, count, strict=True)))
+    lo = tuple(a for a, _ in rng)
+    extent = g.input_extent(count)
+    piece = x[
+        (slice(None), slice(None), *(slice(a, a + e) for a, e in zip(lo, extent, strict=True)))
+    ]
+    y = graph(_junk(piece, extent), ends - torch.tensor(lo))
+    offset = tuple(a // s for a, s in zip(lo, g.stride, strict=True))
+    for b, want in enumerate(expected):
+        box = [
+            range(a, min(a + c, n)) for a, c, n in zip(start, count, want.shape[1:], strict=True)
+        ]
+        for j in itertools.product(*box):
+            q = tuple(ji - o for ji, o in zip(j, offset, strict=True))
+            got = y[(b, slice(None), *q)]
+            torch.testing.assert_close(got, want[(slice(None), *j)], equal_nan=True)
+
+
+def test_padded_examples_infer_geometry() -> None:
+    assert analyze(_PaddedResidual(1, 1), traced=True).geometry == Geometry(5, 1, 2)
+    assert analyze(_PaddedResidual(2, 2), traced=True).geometry == Geometry((7, 7), 2, 3)
+    same = nn.Conv1d(3, 3, 4, padding="same")
+    assert analyze(same, traced=True).geometry == Geometry(4, 1, [(1, 2)])
+    functional = _module(
+        lambda s, x: F.conv1d(x, s.w, padding="same"), w=nn.Parameter(torch.zeros(3, 3, 4))
+    )
+    assert analyze(functional, traced=True).geometry == Geometry(4, 1, [(1, 2)])
+    pool = nn.Sequential(_conv, nn.AvgPool1d(2, ceil_mode=True, count_include_pad=False))
+    assert analyze(pool, traced=True).geometry == Geometry.conv(3).then(
+        Geometry.conv(2, 2, ceil_mode=True)
+    )
+    analysis = analyze(_PaddedResidual(1, 2), traced=True)
+    assert analysis.padding == ("body.a (Conv1d)", "body.b (Conv1d)")
+
+
+def test_unpadded_body_runs_traced_too() -> None:
+    body = nn.Sequential(nn.Conv1d(2, 3, 3), nn.ReLU(), nn.Conv1d(3, 3, 2, 2))
+    analysis = analyze(body, traced=True)
+    assert analysis.padding == ()
+    assert analysis.graph is not None
+    x = torch.randn(2, 2, 20)
+    torch.testing.assert_close(analysis.graph(x, torch.tensor([[20], [13]])), body(x))
+
+
+@pytest.mark.parametrize(
+    ("make", "match"),
+    [
+        (
+            lambda: (_PaddedResidual(1, 1), {"strict": False, "traced": True}),
+            "cannot be combined with strict",
+        ),
+        (
+            lambda: (
+                _module(lambda s, x: s.c(torch.fft.rfft(x).real), c=nn.Conv1d(3, 3, 3, padding=1)),
+                {"strict": False, "geometry": Geometry(3, 1, 1)},
+            ),
+            r"body\.c \(Conv1d\) pads, but static analysis cannot follow",
+        ),
+        (
+            lambda: (
+                _module(lambda s, x: torch.fft.rfft(x).real, c=_conv),
+                {"strict": False, "geometry": Geometry(3, 1, 1)},
+            ),
+            r"geometry=.* pads, but static analysis cannot follow",
+        ),
+        (
+            lambda: (
+                _module(lambda s, x: torch.fft.rfft(s.c(F.pad(x, (1, 1)))).real, c=_conv),
+                {"strict": False, "geometry": Geometry(3)},
+            ),
+            r"F\.pad\) pads, but",
+        ),
+    ],
+    ids=["traced-strict", "padded-module", "padded-geometry", "padded-before-unknown"],
+)
+def test_padding_must_be_visible_to_static_analysis(make, match) -> None:
+    body, kwargs = make()
+    with pytest.raises(ValueError, match=match):
+        analyze(body, **kwargs)
+
+
+def test_local_modules_must_be_unpadded() -> None:
+    @cmpool.local(receptive_field=3)
+    class Block(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.c = nn.Conv1d(3, 3, 3, padding=1)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.c(x)[..., 1:-1]
+
+    with pytest.raises(ValueError, match=r"declared with @cmpool\.local but pads inside"):
+        analyze(nn.Sequential(_conv, Block()), traced=True)
+
+
+################################################################################
+# The traced-graph contract
+################################################################################
+
+
+def test_branch_on_training_is_rejected() -> None:
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.c(x)
+        return y + 1 if self.training else y
+
+    body = _module(forward, c=nn.Conv1d(3, 3, 3, padding=1)).eval()
+    with pytest.raises(ValueError, match="differs between train and eval"):
+        analyze(body, traced=True)
+    assert not body.training  # mode restored
+
+
+@pytest.mark.parametrize("effect", ["counter", "append"])
+def test_attribute_writes_in_forward_are_rejected(effect: str) -> None:
+    def forward(self, x: Tensor) -> Tensor:
+        if effect == "counter":
+            self.calls += 1
+        else:
+            self.seen.append(x)
+        return self.c(x)
+
+    body = _module(forward, c=nn.Conv1d(3, 3, 3, padding=1))
+    vars(body).update(calls=0, seen=[])
+    with pytest.raises(ValueError, match="changes its attribute"):
+        analyze(body, traced=True)
+
+
+def test_refresh_rejects_hooks_on_the_body() -> None:
+    body = nn.Sequential(nn.Conv1d(3, 3, 3, padding=1))
+    analysis = analyze(body, traced=True)
+    assert refresh(body, analysis) is analysis
+    handle = body.register_forward_hook(lambda m, i, o: o)
+    with pytest.raises(ValueError, match="forward hooks"):
+        refresh(body, analysis)
+    handle.remove()
+    handle = torch.nn.modules.module.register_module_forward_pre_hook(lambda m, i: None)
+    try:
+        with pytest.raises(ValueError, match="forward pre hooks"):
+            refresh(body, analysis)
+    finally:
+        handle.remove()
+    body[0].register_forward_hook(lambda m, i, o: o)  # submodule hooks run in the graph
+    assert refresh(body, analysis) is analysis
+
+
+def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
+    body = nn.Sequential(nn.Conv1d(3, 3, 3, padding=1), nn.ReLU())
+    analysis = analyze(body, traced=True)
+    body[0] = nn.Conv1d(3, 3, 5, padding=2)
+    fresh = refresh(body, analysis)
+    assert fresh is not analysis
+    assert fresh.geometry == Geometry(5, 1, 2)
+    assert fresh.graph is not None and fresh.graph.get_submodule("body.0") is body[0]
+    assert refresh(body, fresh) is fresh
+
+    body[1].forward = lambda x: x * 2
+    assert refresh(body, fresh) is not fresh
+
+    functional = _module(
+        lambda s, x: F.conv1d(x, s.w, padding=1), w=nn.Parameter(torch.zeros(3, 3, 3))
+    )
+    analysis = analyze(functional, traced=True)
+    functional.w = nn.Parameter(torch.ones(3, 3, 3))
+    fresh = refresh(functional, analysis)
+    assert fresh is not analysis
+    x = torch.randn(1, 3, 8)
+    assert fresh.graph is not None
+    torch.testing.assert_close(fresh.graph(x, torch.tensor([[8]])), functional(x))
+    with torch.no_grad():
+        functional.get_parameter("w").add_(1)  # in place: the graph sees it
+    assert refresh(functional, fresh) is fresh

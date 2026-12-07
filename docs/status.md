@@ -15,7 +15,24 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    top-k sorts valid positions first, and invalid candidates get their flat position offset by
    2^62 so merges rank them last. Regression tests fail without the fix (7/15). Cost (L40S, one
    GPU): memory unchanged; 1D and 3D within noise; 2D max +~2%, top-4 +~4%.
-2. Test analysis: map edge cases to tests, fill the holes (safety net for the refactors).
+2. **Next session: test analysis.** Map edge cases to tests, fill the holes (safety net for the
+   refactors). Lesson from step 1: the equivalence tests draw continuous random inputs through Tanh
+   bodies (to avoid ties), so special values never reached the merges. Plan:
+   a. Coverage (`pytest-cov`, dev only) to find code no test runs, then a light mutation pass
+      (e.g. `mutmut`) on the core paths (merges, masks, tiling, recompute, streams) to find code
+      that runs but whose breakage no test notices.
+   b. A written matrix in `docs/experiments/test-analysis.md`: rows are ops (max, top-k, grid,
+      sum, mean, logsumexp, attention, streams), columns are axes (1D/2D/3D, ragged lengths per
+      dim, tile sizes incl. 1 and non-dividing, pad_value, traced/padded, host input, dtypes and
+      autocast, compile); each cell names its test or is a gap.
+   c. Edge cases to check across that matrix: special values (+-inf, NaN, exact ties, all-equal,
+      huge/tiny, float64 vs low precision); geometry limits (sample of exactly min_size, one
+      output, k equal to the valid count, grid finer than the outputs, stride > receptive field,
+      short in one dim only, batch of 1, a tile holding no valid output for some sample).
+   d. Prefer widening the shared hypothesis strategies (e.g. draw inputs with injected -inf and
+      ties, ragged lengths everywhere) over one-off tests; keep the CPU suite fast.
+   e. Show the matrix and gap list to the maintainer, then fill gaps in chunks; any bug found
+      gets a regression test that fails without its fix.
 3. Organization, simplification, API audit: one written proposal (layout, module names, what to
    cut, API changes) for the maintainer before changing code, then refactor chunks.
 4. Oldest supported versions: suite on torch 2.14 / Python 3.10.

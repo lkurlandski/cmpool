@@ -1,6 +1,6 @@
 # M9 design note: padded bodies
 
-Status: proposal (D59-D62, Proposed), discussed with the maintainer; approval pending. Nothing is
+Status: accepted (D59-D62). Nothing is
 built yet beyond the checks below.
 
 ## Goal
@@ -34,15 +34,18 @@ values past the end are not zero, while the reference pads each layer with zeros
 
 ## Proposal
 
-### Explicit opt-in (D62)
+### Explicit opt-in: `traced=True` (D62)
 
-Padded bodies need `padded_body=True` on `MaxPool`, `Reduce` and the functionals (streams inherit
-it from their pool). Without it, a padded layer is rejected as today, and the message names the
-flag and its contract. With it:
+`traced=True` on `MaxPool`, `Reduce` and the functionals (streams inherit it from their pool) runs
+the body as its traced graph instead of `forward`. The name says what changes: how the body is run.
+Padded bodies require it; a padded layer without it is rejected, and the message says in one line
+why (padded layers need the traced graph to handle each sample's end) and names the flag. Any
+other analyzable body may use it too: with no padded ops there are no masks, and the graph equals
+the body under the same checks. It is not the default path, and the docs say to use it only when
+required. Future features that need the graph use the same flag. With it:
 
-- the body must pass static analysis (`strict=False` raises), and it must contain a padded layer
-  (otherwise it raises: unpadded bodies have one way to run);
-- the pool runs the traced graph with masks, not `forward` (see below), and adds checks:
+- the body must pass static analysis (`strict=False` raises);
+- the pool runs the traced graph (with masks, if padded), not `forward`, and adds checks:
   - at construction: trace in train and in eval mode, and raise if the graphs differ (a branch on
     `self.training` would be frozen); raise if tracing wrote module attributes (counters, caches
     of activations would not be updated later);
@@ -58,8 +61,8 @@ Why explicit: this is the `torch.jit.trace` contract (a snapshot), which is stri
 `torch.compile`'s (guards, recompiles and replayed side effects keep Python semantics). Checked on
 torch 2.15 with a toy body: the traced graph keeps the old branch for a toggled flag, a train/eval
 branch, a replaced submodule, and ignores a hook on the body module; `torch.compile` handles all
-of them. Users should opt into the stricter contract knowingly, and only padded bodies need it.
-Unpadded bodies run `forward` exactly as today.
+of them. Users should opt into the stricter contract knowingly. Without the flag, bodies run
+`forward` exactly as today.
 
 ### Geometry (D59)
 
@@ -184,6 +187,8 @@ stays flat in the input size.
 - **Only zero the input past each sample's end.** Wrong after the first layer.
 - **Run every analyzed body as traced.** One way to run bodies, but stricter than `torch.compile`
   for everyone when only padded bodies need it.
+- **A flag named after padding (`padded_body=True`), allowed only on padded bodies.** Names the
+  use case instead of what changes, and needs an extra rule for unpadded bodies.
 
 ## Feasibility checks (done)
 
@@ -203,7 +208,7 @@ Ad hoc scripts, not kept.
 
 1. `_geometry.py`: padding in `Geometry` (composition, `ceil_mode`, counts, windows, aligned
    slices, hull merge); property tests against an extended brute-force dependency simulation.
-2. `analysis.py`: `padded_body`, the padded ops above, the new merge rule, the masked graph copy
+2. `analysis.py`: `traced`, the padded ops above, the new merge rule, the masked graph copy
    and its construction-time checks; hypothesis test over random padded stacks (inferred geometry
    predicts real output sizes; masked copy on ragged batches equals the per-sample body).
 3. `functional.py` / `reductions.py` / modules: slice-and-crop tiles, masked runner, per-forward

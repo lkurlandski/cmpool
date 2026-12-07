@@ -279,31 +279,33 @@ review.
   per winner). *Why:* on the benchmark inputs 97-100% of winner windows are distinct
   (`docs/experiments/m8b-profile.md`), so it cannot show the measured gain D57 asks for. Revisit
   if a trained model shows many shared winners.
-- **D59** (Proposed, M9): `Geometry` gains padding `(left, right)` per dim, composed like the
+- **D59** (Accepted, M9): `Geometry` gains padding `(left, right)` per dim, composed like the
   receptive field. Output `j` reads `[S*j - PL, S*j - PL + R)` clipped to the sample; a sample of
   length `L` has `floor((L + A) / S)` outputs with `A = PL + PR - R + S` (`ceil_mode` pools fit
   the same form). Branch merges need the same `S` and `A` (same output grid), and the merged
   window is the hull of the branch windows. Unpadded bodies are unchanged. *Why:* exact counts and
   windows for padded bodies; ResNet blocks merge branches with different receptive fields
   (`docs/experiments/m9-padded-bodies.md`).
-- **D60** (Proposed, M9): Each sample's end is handled by masks: a copy of the traced graph sets
+- **D60** (Accepted, M9): Each sample's end is handled by masks: a copy of the traced graph sets
   each padded op's input to the op's pad value past the sample's end at that layer (avg pools get
   a computed divisor). Tiles and recompute windows start on the stride grid, are clipped at 0,
   keep one shape, and drop outputs near artificial edges. Padded bodies run this masked copy;
   unpadded bodies run `forward` as before. *Why:* cutting slices at each sample's end gives up to
   `S` shapes per dim; hooks miss functional calls and modify user modules; masks inside
   `torch.compile`'s graph break where compile falls back to Python. Checked exact in float64.
-- **D61** (Proposed, M9): Scope follows two principles. P1 (locality): an output depends only on a
+- **D61** (Accepted, M9): Scope follows two principles. P1 (locality): an output depends only on a
   bounded input window and where it meets the sample's edges; circular and size-dependent
   ("SAME") padding break it and are rejected. P2: cmpool must see every padded op, so opaque parts
   (`strict=False`, `@local`) must be unpadded. Built: zero-padded convs, constant pads, padded and
   `ceil_mode` max/avg pools (`count_include_pad` either way). Not built until needed: reflect,
   replicate. Amends D13. *Why:* measured on 1436 timm/torchvision models, this covers every
   padding kind they use except TF "SAME" ports; reflect/replicate occur in none.
-- **D62** (Proposed, M9): Padded bodies need an explicit `padded_body=True`. Without it a padded
-  layer is rejected, with a message naming the flag. With it the body must be fully analyzable and
-  contain a padded layer, and cmpool checks the traced-graph contract: train and eval traces must
-  match, tracing must not write module attributes, no forward hooks on the body module or global
-  ones, and replaced submodules/tensors or `forward` trigger re-analysis. *Why:* the traced graph
-  follows the `torch.jit.trace` contract, stricter than `torch.compile`'s; users opt into it
-  knowingly, and only where padding needs it.
+- **D62** (Accepted, M9): `traced=True` runs the body as its traced graph instead of `forward`.
+  Padded bodies require it (without it a padded layer is rejected, with a message saying why and
+  naming the flag); any other fully analyzable body may use it; `strict=False` with it raises.
+  With it cmpool checks the traced-graph contract: train and eval traces must match, tracing must
+  not write module attributes, no forward hooks on the body module or global ones, and replaced
+  submodules/tensors or `forward` trigger re-analysis. Not the default; docs say to use it only
+  when required. *Why:* the traced graph follows the `torch.jit.trace` contract, stricter than
+  `torch.compile`'s, so users opt in knowingly; naming the flag after how the body runs (not after
+  padding) gives it one meaning and lets future features that need the graph reuse it.

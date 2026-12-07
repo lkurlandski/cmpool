@@ -6,10 +6,11 @@ Updated at the end of every work chunk. Keep it short.
 
 M9 so far:
 
-- Design note `docs/experiments/m9-padded-bodies.md` (D59-D62, Proposed), revised after the
+- Design note `docs/experiments/m9-padded-bodies.md` (D59-D62, Accepted), revised after the
   maintainer's review: principles P1 (locality) and P2 (cmpool sees every padded op), explicit
-  `padded_body=True` with traced-graph checks, `ceil_mode` and `count_include_pad=False` now
-  supported (survey of 1436 timm/torchvision models). Waiting for final approval, then chunk 1.
+  `traced=True` with traced-graph checks, `ceil_mode` and `count_include_pad=False` now
+  supported (survey of 1436 timm/torchvision models). Approved by the maintainer.
+  Next: chunk 1 (padding in `_geometry.py`).
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

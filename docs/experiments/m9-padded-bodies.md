@@ -1,7 +1,6 @@
 # M9 design note: padded bodies
 
-Status: accepted (D59-D62). Nothing is
-built yet beyond the checks below.
+Status: accepted (D59-D62). Chunk 1 (geometry) is built; see `docs/status.md`.
 
 ## Goal
 
@@ -156,7 +155,8 @@ in the sense the tiles need).
 ### Other changes
 
 - `pad_value` (D21) pads a sample with no outputs up to the shortest input that has one
-  (`S - A`, which is 1 for a `"same"` body), instead of up to `R`.
+  (`Geometry.min_size`, 1 for a `"same"` body), instead of up to `R`. `min_size` is stored, not
+  derived: an unpadded layer before a padded one can need more input than `R - PL - PR`.
 - `geometry.input_window(j)` clips the window at 0 (a negative slice start would wrap around).
   Explicit `geometry=` must match the inferred one, padding included.
 - The reference and `verify` need no change beyond the new count formula.

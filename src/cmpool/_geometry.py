@@ -1,11 +1,13 @@
 """
-Framework-free geometry: receptive fields, strides, windows and tiling.
+Framework-free geometry: receptive fields, strides, padding, windows and tiling.
 
 Must not import torch (D2). All values are tuples with one entry per spatial dim.
 
-For an unpadded body (v1), output position p reads the input window
-[stride * p, stride * p + receptive_field). `Geometry.input_range` is the only
-place that maps outputs to inputs, so padding support (D28) changes it there.
+Output position p reads the input window
+[stride * p - pad_left, stride * p - pad_left + receptive_field), clipped to the
+input (D59). Positions outside the input are padding: a padded layer adds them at
+the edges of whatever it is given, so a tile's input slice starts on the stride
+grid and its outputs next to artificial edges are dropped (`input_slice`).
 """
 
 from __future__ import annotations
@@ -41,18 +43,30 @@ def _as_tuple(value: int | Sequence[int], ndim: int | None, name: str) -> tuple[
 @dataclass(frozen=True)
 class Geometry:
     """
-    Receptive field and total stride of a body, per spatial dim.
+    Receptive field, total stride and total padding of a body, per spatial dim.
 
     Args:
         receptive_field: Receptive field per spatial dim (an int means 1D).
         stride: Total stride per spatial dim (an int is broadcast).
+        padding: Total (left, right) padding per spatial dim, in input elements.
+            An int is broadcast to both sides of every dim; a sequence gives one
+            int (both sides) or one (left, right) pair per dim.
+        min_size: Shortest input per dim that has an output. Defaults to the
+            shortest input one layer with this geometry accepts; a chain of
+            layers can need more (`then` computes it).
     """
 
     receptive_field: tuple[int, ...]
     stride: tuple[int, ...]
+    padding: tuple[tuple[int, int], ...]
+    min_size: tuple[int, ...]
 
     def __init__(
-        self, receptive_field: int | Sequence[int], stride: int | Sequence[int] = 1
+        self,
+        receptive_field: int | Sequence[int],
+        stride: int | Sequence[int] = 1,
+        padding: int | Sequence[int | tuple[int, int]] = 0,
+        min_size: int | Sequence[int] | None = None,
     ) -> None:
         rf = _as_tuple(receptive_field, None, "receptive_field")
         st = _as_tuple(stride, len(rf), "stride")
@@ -60,12 +74,31 @@ class Geometry:
             raise ValueError("Geometry needs at least one spatial dim.")
         if min(rf) < 1 or min(st) < 1:
             raise ValueError(f"receptive_field and stride must be >= 1, got {rf} and {st}.")
+        pad = _as_pairs(padding, len(rf))
+        shortest = tuple(max(1, r - a - b) for r, (a, b) in zip(rf, pad, strict=True))
+        ms = shortest if min_size is None else _as_tuple(min_size, len(rf), "min_size")
+        if any(m < lo for m, lo in zip(ms, shortest, strict=True)):
+            raise ValueError(f"min_size must be at least {shortest} for this geometry, got {ms}.")
         object.__setattr__(self, "receptive_field", rf)
         object.__setattr__(self, "stride", st)
+        object.__setattr__(self, "padding", pad)
+        object.__setattr__(self, "min_size", ms)
+
+    def __repr__(self) -> str:
+        parts = [f"receptive_field={self.receptive_field}", f"stride={self.stride}"]
+        if self.padded:
+            parts.append(f"padding={self.padding}")
+        if self.min_size != self.receptive_field:
+            parts.append(f"min_size={self.min_size}")
+        return f"Geometry({', '.join(parts)})"
 
     @property
     def ndim(self) -> int:
         return len(self.receptive_field)
+
+    @property
+    def padded(self) -> bool:
+        return any(a or b for a, b in self.padding)
 
     @classmethod
     def identity(cls, ndim: int) -> Geometry:
@@ -77,18 +110,39 @@ class Geometry:
         kernel_size: int | Sequence[int],
         stride: int | Sequence[int] = 1,
         dilation: int | Sequence[int] = 1,
+        padding: int | Sequence[int | tuple[int, int]] = 0,
         *,
+        ceil_mode: bool = False,
         ndim: int | None = None,
     ) -> Geometry:
         """
-        Geometry of one unpadded conv or local pooling layer.
+        Geometry of one conv or local pooling layer, as torch defines it.
+
+        `ceil_mode` (pools) keeps a last window that overhangs the right edge as
+        long as it starts inside the input or the left padding. That is the same
+        as a different right padding, which is how it is stored.
         """
         k = _as_tuple(kernel_size, ndim, "kernel_size")
         s = _as_tuple(stride, len(k), "stride")
         d = _as_tuple(dilation, len(k), "dilation")
         if min(k) < 1 or min(d) < 1:
             raise ValueError(f"kernel_size and dilation must be >= 1, got {k} and {d}.")
-        return cls(tuple((ki - 1) * di + 1 for ki, di in zip(k, d, strict=True)), s)
+        rf = tuple((ki - 1) * di + 1 for ki, di in zip(k, d, strict=True))
+        pad = _as_pairs(padding, len(k))
+        if ceil_mode:
+            if any(2 * max(a, b) > r for (a, b), r in zip(pad, rf, strict=True)):
+                raise ValueError(
+                    f"ceil_mode needs padding <= half the kernel (as torch's pools), got {pad}."
+                )
+            # NOTE: with that bound only the one extra ceil window can start
+            # past the input, so torch's single "drop the last window" check
+            # and the rule below agree.
+            # Kept windows start at t*s - left with t*s <= n + left - 1 (starts
+            # inside) and t*s <= n + left + right - r + s - 1 (torch's ceil).
+            pad = tuple(
+                (a, min(r - 1, b + si - 1)) for (a, b), r, si in zip(pad, rf, s, strict=True)
+            )
+        return cls(rf, s, pad)
 
     @classmethod
     def crop(
@@ -112,16 +166,18 @@ class Geometry:
         """
         Geometry of `other` applied after `self`.
         """
-        if other.ndim != self.ndim:
-            raise ValueError(f"Expected {self.ndim} spatial dims, got {other.ndim}.")
-        rf = []
-        st = []
-        for r1, s1, r2, s2 in zip(
-            self.receptive_field, self.stride, other.receptive_field, other.stride, strict=True
-        ):
-            rf.append(r1 + (r2 - 1) * s1)
-            st.append(s1 * s2)
-        return Geometry(rf, st)
+        self._check_ndim(other)
+        rf, st, pad, ms = [], [], [], []
+        for d in range(self.ndim):
+            s1 = self.stride[d]
+            rf.append(self.receptive_field[d] + (other.receptive_field[d] - 1) * s1)
+            st.append(s1 * other.stride[d])
+            (a1, b1), (a2, b2) = self.padding[d], other.padding[d]
+            pad.append((a1 + a2 * s1, b1 + b2 * s1))
+            # Shortest input whose output reaches other's min_size:
+            # floor((n + A) / s1) >= m  <=>  n >= m * s1 - A.
+            ms.append(max(self.min_size[d], other.min_size[d] * s1 - self._shift(d)))
+        return Geometry(rf, st, pad, ms)
 
     @classmethod
     def chain(cls, layers: Sequence[Geometry]) -> Geometry:
@@ -135,14 +191,47 @@ class Geometry:
             out = out.then(layer)
         return out
 
+    def merge(self, other: Geometry) -> Geometry:
+        """
+        Geometry of two branches merged position by position (add, cat over
+        channels).
+
+        Raises:
+            ValueError: If the branches have different output grids (stride, or
+                number of outputs for some input size).
+        """
+        self._check_ndim(other)
+        if self.stride != other.stride or any(
+            self._shift(d) != other._shift(d) for d in range(self.ndim)
+        ):
+            raise ValueError(f"Branches have different output grids: {self} and {other}.")
+        # The merged window is the hull of both windows.
+        pad = tuple(
+            (max(a1, a2), max(b1, b2))
+            for (a1, b1), (a2, b2) in zip(self.padding, other.padding, strict=True)
+        )
+        rf = tuple(
+            max(r1 - a1, r2 - a2) + a
+            for r1, (a1, _), r2, (a2, _), (a, _) in zip(
+                self.receptive_field,
+                self.padding,
+                other.receptive_field,
+                other.padding,
+                pad,
+                strict=True,
+            )
+        )
+        ms = tuple(max(m1, m2) for m1, m2 in zip(self.min_size, other.min_size, strict=True))
+        return Geometry(rf, self.stride, pad, ms)
+
     def num_outputs(self, input_size: int | Sequence[int]) -> tuple[int, ...]:
         """
         Number of output positions per dim for an input of `input_size`.
         """
         n = _as_tuple(input_size, self.ndim, "input_size")
         return tuple(
-            (ni - r) // s + 1 if ni >= r else 0
-            for ni, r, s in zip(n, self.receptive_field, self.stride, strict=True)
+            (ni + self._shift(d)) // self.stride[d] if ni >= self.min_size[d] else 0
+            for d, ni in enumerate(n)
         )
 
     def input_range(
@@ -151,42 +240,112 @@ class Geometry:
         out_stop: int | Sequence[int],
     ) -> tuple[tuple[int, int], ...]:
         """
-        Input (start, stop) per dim read by the outputs [out_start, out_stop).
+        Input (start, stop) per dim read by the outputs [out_start, out_stop),
+        not clipped to the input (padding lies outside it).
         Requires 0 <= out_start < out_stop in every dim.
         """
         a = _as_tuple(out_start, self.ndim, "out_start")
         b = _as_tuple(out_stop, self.ndim, "out_stop")
         out = []
-        for ai, bi, r, s in zip(a, b, self.receptive_field, self.stride, strict=True):
+        for ai, bi, r, s, (left, _) in zip(
+            a, b, self.receptive_field, self.stride, self.padding, strict=True
+        ):
             if ai < 0 or bi <= ai:
                 raise ValueError(f"Need 0 <= out_start < out_stop, got [{ai}, {bi}).")
-            out.append((s * ai, s * (bi - 1) + r))
+            out.append((s * ai - left, s * (bi - 1) - left + r))
         return tuple(out)
-
-    def input_extent(self, num_outputs: int | Sequence[int]) -> tuple[int, ...]:
-        """
-        Input size per dim that yields exactly `num_outputs` (>= 1) outputs.
-        """
-        n = _as_tuple(num_outputs, self.ndim, "num_outputs")
-        return tuple(stop - start for start, stop in self.input_range((0,) * self.ndim, n))
 
     def input_window(self, output_index: int | Sequence[int]) -> tuple[slice, ...]:
         """
-        Input slices read by one output position.
+        Input slices read by one output position. The start is clipped at 0
+        (the rest of the window is padding); slicing clips the stop.
         """
         p = _as_tuple(output_index, self.ndim, "output_index")
         stop = tuple(pi + 1 for pi in p)
-        return tuple(slice(a, b) for a, b in self.input_range(p, stop))
+        return tuple(slice(max(0, a), b) for a, b in self.input_range(p, stop))
+
+    def input_slice(
+        self,
+        out_start: int | Sequence[int],
+        out_stop: int | Sequence[int],
+    ) -> tuple[tuple[int, int], ...]:
+        """
+        Input (start, stop) per dim to run the body on for the outputs
+        [out_start, out_stop): the hull of their windows, with the start moved
+        down onto the stride grid and clipped at 0.
+
+        The body's output on such a slice holds global output
+        `q + start // stride` at index `q`. Outputs whose windows reach past the
+        slice's start (when it is not 0) or stop (when it is not the input's
+        end) see padding the full input does not have, so the caller keeps only
+        [out_start, out_stop).
+        """
+        rng = self.input_range(out_start, out_stop)
+        return tuple((max(0, a - self._slack(d)), b) for d, (a, b) in enumerate(rng))
+
+    def input_extent(self, num_outputs: int | Sequence[int]) -> tuple[int, ...]:
+        """
+        Input size per dim of a slice for `num_outputs` (>= 1) consecutive
+        outputs that does not start at 0 (`input_slice`). Every such slice has
+        this size, so the body sees one shape. For an unpadded body it is the
+        input size that yields exactly `num_outputs`.
+        """
+        n = _as_tuple(num_outputs, self.ndim, "num_outputs")
+        if min(n) < 1:
+            raise ValueError(f"num_outputs must be >= 1, got {n}.")
+        return tuple(
+            s * (ni - 1) + r + self._slack(d)
+            for d, (ni, r, s) in enumerate(zip(n, self.receptive_field, self.stride, strict=True))
+        )
 
     def outputs_per_tile(self, tile_size: int | Sequence[int]) -> tuple[int, ...]:
         """
         Output positions per tile for a tile of `tile_size` input elements per
-        dim, rounded down to whole outputs but at least one.
+        dim, rounded down to whole outputs (`input_extent`) but at least one.
         """
         t = _as_tuple(tile_size, self.ndim, "tile_size")
         if min(t) < 1:
             raise ValueError(f"tile_size must be >= 1, got {t}.")
-        return tuple(max(1, n) for n in self.num_outputs(t))
+        one = self.input_extent((1,) * self.ndim)
+        return tuple(
+            max(1, (ti - e) // s + 1) for ti, e, s in zip(t, one, self.stride, strict=True)
+        )
+
+    def _shift(self, d: int) -> int:
+        """
+        A in num_outputs = floor((n + A) / stride), for dim d.
+        """
+        (left, right), r, s = self.padding[d], self.receptive_field[d], self.stride[d]
+        return left + right - r + s
+
+    def _slack(self, d: int) -> int:
+        """
+        How far a slice starts before the first window: the left padding rounded
+        up to the stride grid, minus the left padding.
+        """
+        left, s = self.padding[d][0], self.stride[d]
+        return -(-left // s) * s - left
+
+    def _check_ndim(self, other: Geometry) -> None:
+        if other.ndim != self.ndim:
+            raise ValueError(f"Expected {self.ndim} spatial dims, got {other.ndim}.")
+
+
+def _as_pairs(
+    value: int | Sequence[int | tuple[int, int]], ndim: int
+) -> tuple[tuple[int, int], ...]:
+    entries = [value] * ndim if isinstance(value, int) else list(value)
+    if len(entries) != ndim:
+        raise ValueError(f"padding has {len(entries)} dims, expected {ndim}.")
+    pairs = []
+    for e in entries:
+        pair = (e, e) if isinstance(e, int) else tuple(e)
+        if len(pair) != 2 or not all(isinstance(v, int) and not isinstance(v, bool) for v in pair):
+            raise TypeError(f"padding entries must be ints or (left, right) pairs, got {e!r}.")
+        if min(pair) < 0:
+            raise ValueError(f"padding must be >= 0, got {e!r}.")
+        pairs.append(pair)
+    return tuple(pairs)
 
 
 ################################################################################
@@ -197,12 +356,15 @@ class Geometry:
 @dataclass(frozen=True)
 class Tile:
     """
-    A box of output positions and the input box it reads.
+    A box of output positions and the input slice the body runs on for it.
 
-    `out_start`/`out_stop` are clipped to the output grid, and the input box
-    always lies inside the input. `full_outputs` is the plan's constant
-    outputs-per-tile; a clipped tile can be padded up to it so the body always
-    sees one shape.
+    `out_start`/`out_stop` are clipped to the output grid. The input slice is
+    `Geometry.input_slice`: its stop can pass the input's end (the windows'
+    right padding; an output can even read only padding), so callers cut it
+    there.
+    `out_offset` is where `out_start` sits in the body's output on the slice.
+    `full_outputs` is the plan's constant outputs-per-tile; a clipped tile can
+    be padded up to it so the body always sees one shape.
     """
 
     index: tuple[int, ...]
@@ -210,6 +372,7 @@ class Tile:
     out_stop: tuple[int, ...]
     in_start: tuple[int, ...]
     in_stop: tuple[int, ...]
+    out_offset: tuple[int, ...]
     full_outputs: tuple[int, ...]
 
     @property
@@ -276,12 +439,17 @@ class TilePlan:
             out_stop = tuple(
                 min(a + t, n) for a, t, n in zip(out_start, per, num_outputs, strict=True)
             )
-            rng = self.geometry.input_range(out_start, out_stop)
+            rng = self.geometry.input_slice(out_start, out_stop)
+            in_start = tuple(a for a, _ in rng)
             yield Tile(
                 index=index,
                 out_start=out_start,
                 out_stop=out_stop,
-                in_start=tuple(a for a, _ in rng),
+                in_start=in_start,
                 in_stop=tuple(b for _, b in rng),
+                out_offset=tuple(
+                    o - a // s
+                    for o, a, s in zip(out_start, in_start, self.geometry.stride, strict=True)
+                ),
                 full_outputs=per,
             )

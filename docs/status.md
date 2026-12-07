@@ -10,7 +10,14 @@ M9 so far:
   maintainer's review: principles P1 (locality) and P2 (cmpool sees every padded op), explicit
   `traced=True` with traced-graph checks, `ceil_mode` and `count_include_pad=False` now
   supported (survey of 1436 timm/torchvision models). Approved by the maintainer.
-  Next: chunk 1 (padding in `_geometry.py`).
+- Chunk 1 done. `Geometry` has `padding` ((left, right) per dim) and `min_size`; `conv(padding=,
+  ceil_mode=)` (ceil_mode stored as right padding; raises past torch's half-kernel bound),
+  `merge` (same stride and output count, hull window), `input_range` unclipped, `input_window`
+  clipped at 0, `input_slice` (hull, start on the stride grid, clipped at 0), `input_extent` (one
+  slice size), `Tile.out_offset`. Unpadded geometry unchanged. Tests: a token simulation tracks
+  each padding position, with masks at the sample's end and junk past `x`; tiles (and one-output
+  windows) match the whole sample for random stacks with pads, crops, ceil_mode and residual
+  merges; output sizes match torch's conv/max/avg pools. Next: chunk 2 (analysis, `traced=`).
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

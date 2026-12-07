@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import re
+from typing import Any
 
 import pytest
 import torch
@@ -13,7 +15,9 @@ from torch import nn
 from torch.nn import functional as F
 
 import cmpool
+import cmpool.functional
 from cmpool import Geometry
+from cmpool._reference import reference_max_pool
 from cmpool.analysis import analyze
 from cmpool.analysis import refresh
 
@@ -190,22 +194,146 @@ class _Opaque(nn.Module):
         return self.conv(x)
 
 
-@pytest.mark.parametrize(
-    ("body", "geometry"),
-    [
-        (_Gated(), Geometry(4, 4)),
-        (_Residual(), Geometry(5)),
-        (_ChannelsLast(), Geometry(3, 2)),
-        (_Functional(), Geometry(13, 6)),
-        (_Concat(), Geometry(3)),
-        (_Crop2d(), Geometry((4, 5), (1, 2))),
-        (nn.Sequential(nn.Conv1d(3, 3, 3), _Opaque(), nn.ReLU()), Geometry(9, 2)),
-        (nn.Conv1d(3, 3, 1), Geometry(1)),
-    ],
-    ids=lambda v: type(v).__name__,
-)
-def test_valid_body_is_accepted_with_its_geometry(body, geometry) -> None:
+class _Layouts(nn.Module):
+    """
+    Channels moved last and back, functional layer_norm and linear, stack,
+    flatten, unsqueeze, None-indexing and both forms of permute.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 4, 3, stride=2)
+        self.weight = nn.Parameter(torch.randn(5, 4))
+        self.bias = nn.Parameter(torch.randn(5))
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = torch.movedim(self.conv(x), 1, -1)  # (B, N, 4)
+        h = F.linear(F.layer_norm(h, (4,)), self.weight, self.bias).movedim(-1, 1)  # (B, 5, N)
+        s = torch.stack([h, h.mT.mT.tanh()], dim=2).flatten(1, 2)  # (B, 10, N)
+        u = s.unsqueeze(2).permute(dims=(0, 1, 3, 2)).permute([0, 1, 3, 2])  # (B, 10, 1, N)
+        return u[:, :, 0] + s[:, None].sum(dim=1)
+
+
+class _Parts(nn.Module):
+    """
+    Unflatten and unbind channels, elementwise max of two parts, keepdim
+    reduce, and a part of a chunk.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 6, 2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.conv(x).unflatten(1, (2, 3))  # (B, 2, 3, N)
+        a, b = h.unbind(1)
+        m = h.amax(dim=1, keepdim=True).squeeze(1)  # (B, 3, N)
+        part = h.chunk(3, dim=2)[0][:, :, 0]  # (B, 2, N)
+        return torch.cat([torch.max(a, b), m, part], dim=1)
+
+
+class _Sizes(nn.Module):
+    """
+    Reads channel sizes, dims, dtype and device; builds constants in forward.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 4, 3)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.conv(x)
+        scale = torch.arange(h.shape[1], dtype=h.dtype, device=h.device).view(1, h.size(1), 1)
+        total = h.flatten(1, h.dim() - 2).sum(dim=h.ndim - 2, keepdim=True)
+        return h * scale + total * torch.ones(1, 1, 1) * 2 + h.size()[1]
+
+
+class _Embed(nn.Module):
+    """
+    Functional embedding of tokens picked from the channel axis.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.table = nn.Parameter(torch.randn(256, 4))
+        self.conv = nn.Conv1d(4, 4, 2, stride=2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.conv(F.embedding(x[:, 0].long(), self.table).transpose(1, 2))
+
+
+class _Misc(nn.Module):
+    """
+    Channel modules (PReLU per channel, GLU, Flatten, Unflatten), functional
+    avg pool, max with dim, matmul with a vector, casts, .data, and constants
+    computed from buffers by methods and modules.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 4, 3, padding="valid")
+        self.prelu = nn.PReLU(4)
+        self.glu = nn.GLU(dim=1)
+        self.unflatten = nn.Unflatten(1, (2, 1))
+        self.flatten = nn.Flatten(1, 2)
+        self.linear = nn.Linear(2, 2)
+        self.vec: Tensor
+        self.register_buffer("vec", torch.randn(2))
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = F.avg_pool1d(self.glu(self.prelu(self.conv(x))), 2, 1)  # (B, 2, N)
+        v, _ = torch.max(h, dim=1, keepdim=True)
+        h = self.flatten(self.unflatten(h)).unflatten(1, (2,))
+        w = (h.mT @ self.vec).unsqueeze(1)  # (B, 1, N)
+        bias = self.linear(self.vec).sum() + self.vec.mean()
+        return torch.clone(h.data) * w + v + bias
+
+
+# (body, geometry, input channels, token input)
+_VALID = [
+    (_Gated(), Geometry(4, 4), 1, True),
+    (_Residual(), Geometry(5), 3, False),
+    (_ChannelsLast(), Geometry(3, 2), 3, False),
+    (_Functional(), Geometry(13, 6), 3, False),
+    (_Concat(), Geometry(3), 3, False),
+    (_Crop2d(), Geometry((4, 5), (1, 2)), 3, False),
+    (nn.Sequential(nn.Conv1d(3, 3, 3), _Opaque(), nn.ReLU()), Geometry(9, 2), 3, False),
+    (nn.Conv1d(3, 3, 1), Geometry(1), 3, False),
+    (_Layouts(), Geometry(3, 2), 3, False),
+    (_Parts(), Geometry(2), 3, False),
+    (_Sizes(), Geometry(3), 3, False),
+    (_Embed(), Geometry(2, 2), 1, True),
+    (_Misc(), Geometry(4), 3, False),
+]
+
+
+_IDS = [type(case[0]).__name__ for case in _VALID]
+
+
+@pytest.mark.parametrize(("body", "geometry", "channels", "tokens"), _VALID, ids=_IDS)
+def test_valid_body_is_accepted_with_its_geometry(body, geometry, channels, tokens) -> None:
     assert analyze(body).geometry == geometry
+
+
+@pytest.mark.parametrize(("body", "geometry", "channels", "tokens"), _VALID, ids=_IDS)
+def test_valid_body_pooled_in_tiles_matches_reference(body, geometry, channels, tokens) -> None:
+    """Acceptance must be right: a wrong geometry would make tiles disagree with the whole."""
+    body = body.double().eval()
+    torch.manual_seed(0)
+    size = tuple(
+        r + 3 * s + 5 for r, s in zip(geometry.receptive_field, geometry.stride, strict=True)
+    )
+    if tokens:
+        x = torch.randint(0, 256, (2, channels, *size)).double()
+    else:
+        x = torch.randn(2, channels, *size, dtype=torch.float64)
+    short = tuple(r + s for r, s in zip(geometry.receptive_field, geometry.stride, strict=True))
+    lengths = torch.tensor([size, short])
+    modes: list[dict[str, Any]] = [{}, {"k": 2}, {"output_size": (2,) * geometry.ndim}]
+    for mode in modes:
+        values = cmpool.functional.max_pool(body, x, lengths=lengths, tile_size=2, **mode)
+        expected, _ = reference_max_pool(body, x, lengths=lengths, geometry=geometry, **mode)
+        torch.testing.assert_close(values, expected, rtol=0, atol=1e-12)
 
 
 def test_mode_sensitive_modules_are_recorded_with_paths() -> None:
@@ -302,12 +430,43 @@ _conv = nn.Conv1d(3, 3, 3)
         (nn.Sequential(_conv, nn.PixelShuffle(1)), "not on the static-analysis allowlist"),
         (_module(lambda s, x: torch.fft.rfft(s.c(x)).real, c=_conv), "not on the static"),
         (nn.Sequential(_conv, nn.Conv2d(3, 3, 1)), "has 2 spatial dims, but the body"),
+        (_module(lambda s, x: torch.where(s.c(x) > 0), c=_conv), "positions over the whole"),
+        (_module(lambda s, x: s.m(s.c(x), x), c=_conv, m=nn.Identity()), "called with argu"),
+        (nn.Sequential(_conv, nn.MaxPool1d(2, return_indices=True)), "returns indices"),
+        (
+            _module(lambda s, x: F.max_pool1d(s.c(x), 2, return_indices=True), c=_conv),
+            r"max_pool1d_with_indices\) is not on the static-analysis allowlist",
+        ),
+        (nn.Sequential(_conv, nn.Softmax()), "has dim=None"),
+        (_module(lambda s, x: s.c(x).softmax(dim=None), c=_conv), "has dim=None"),
+        (nn.Sequential(_conv, nn.Softmax(dim=2)), "along a spatial axis"),
+        (_module(lambda s, x: s.c(x).softmax(dim=0), c=_conv), "along the batch axis"),
+        (_module(lambda s, x: s.c(x).flatten(1.5), c=_conv), "uses dim=1.5"),
+        (_module(lambda s, x: s.c(x) + torch.zeros(1, 1, 1, 1), c=_conv), "more dims"),
+        (_module(lambda s, x: s.c(x) + s.c(x).mT, c=_conv), "lines up axes that differ"),
+        (
+            _module(lambda s, x: s.c(x) * s.w[5], c=_conv, w=nn.Parameter(torch.ones(2))),
+            "could not evaluate",
+        ),
+        (_module(lambda s, x: torch.cat([s.c(x), torch.zeros(1, 1, 1)], 1), c=_conv), "constant"),
+        (_module(lambda s, x: torch.cat([s.c(x), s.c(x).mT], 1), c=_conv), "different layouts"),
+        (_module(lambda s, x: s.c(x).permute(0, 0, 2), c=_conv), "invalid permutation"),
+        (_module(lambda s, x: s.c(x) * s.c(x).itemsize, c=_conv), "reads the attribute"),
+        (
+            _module(lambda s, x: s.c(x) * s.w[x.shape[1]], c=_conv, w=nn.Parameter(torch.ones(5))),
+            "indexes with a value derived",
+        ),
+        (_module(lambda s, x: s.c(x)[0, 0, 0, 0], c=_conv), "invalid index"),
+        (_module(lambda s, x: s.c(x).mT @ s.c(x), c=_conv), "multiplies values derived"),
+        (_module(lambda s, x: F.conv1d(s.c(x), s.c(x)), c=_conv), "weight derived"),
     ],
     ids=lambda v: v if isinstance(v, str) else "",
 )
 def test_invalid_body_is_rejected_with_reason(body, match) -> None:
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(ValueError) as info:
         analyze(body)
+    # Leave out the quoted source line: for the lambdas above it holds `match` itself.
+    assert re.search(match, str(info.value).split("\n  at ")[0])
 
 
 def test_error_points_at_the_source_line() -> None:

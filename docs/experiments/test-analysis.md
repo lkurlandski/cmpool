@@ -22,6 +22,8 @@ CPU tests without compile, DDP and train-mode tests, which mutmut's wrappers bre
 - Redundant code (candidates for step 3): `_merge_bins` fills non-members with `-inf` before
   `_first_max`, which masks them again; `tile_partial` zeroes invalid positions for attention
   before masking their scores (it does guard against non-finite junk outputs, keep it).
+- Dead code (step 3): `_pool`'s `return_indices` check; torch dispatches functional max pools
+  with `return_indices=True` to `max_poolNd_with_indices`, which is rejected as not allowlisted.
 - Real, minor: no test checks `x.dim()` against `geometry.ndim`, `reduce` with a contradicting
   `geometry`, `AttentionPool(1)`, or that partials leave autocast on CPU (GPU tests do).
 - Real, fixed: the core merges had no special-value tests; see below.
@@ -69,7 +71,11 @@ up to 3 with kernels from 1). Batch of 1 is drawn in 1D only.
 
 ## Gaps, by priority
 
-1. `analysis.py` handlers accepted but never run: `_movedim`, `_unsqueeze`, `_flatten`,
+1. Done: `analysis.py` 84% -> 98% (four new accepted bodies, 23 rejection cases; every valid
+   body is now also pooled in tiles against the reference). Found on the way: the rejection test
+   matched its regex against the whole message, which quotes the body's source line, i.e. the
+   parametrize line holding the regex itself, so one-line lambda cases could not fail; it now
+   ignores the quoted line (all cases still hold). Was: handlers accepted but never run: `_movedim`, `_unsqueeze`, `_flatten`,
    `_unbind`, `_getattr`, `_size`, `_dim`, functional `linear`, `layer_norm`, `embedding`,
    `_constant`, and branches of `_cat`, `_permute`, `_getitem`, `_reduce`, `_pool`. Each needs a
    body that uses it, accepted with the right geometry and matching the reference, or rejected.

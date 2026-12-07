@@ -32,9 +32,9 @@ file. Planned order (correctness and structure first, then docs, packaging last)
      2^26 with zero-padded samples; with random-byte junk the embedding backward gets slower on
      the zeros (+28%), which zero-padded data pays already. No-grad passes are unchanged.
    The hypothesis inputs of `test_padded.py` now put NaN/inf past sample ends.
-   Matrix and prioritized gap list: `docs/experiments/test-analysis.md` (b, c done).
-   **Next: maintainer reviews the gap list (e)**, then fill gaps in chunks, top priority first
-   (allowlisted `analysis.py` handlers no test runs).
+   Matrix and prioritized gap list: `docs/experiments/test-analysis.md` (b, c done). The
+   maintainer skipped the review (e) and left the gap order to me. Gap 1 (analysis.py) done.
+   **Next: gaps 2-5** in that file.
    Lesson from step 1: the equivalence tests draw continuous random inputs through Tanh
    bodies (to avoid ties), so special values never reached the merges. Plan:
    a. Coverage (`pytest-cov`, dev only) to find code no test runs, then a light mutation pass

@@ -22,14 +22,35 @@
     "torch": "2.15.0+cu132",
     "cmpool": "0.0.1",
     "python": "3.13.9",
-    "busy_after": "GPU 0 is at 98% utilization"
+    "busy_after": "GPU 0 is at 98% utilization",
+    "cmpool_rerun": {
+      "date": "2026-12-07",
+      "commit": "c7627ed",
+      "note": "cmpool rows rerun with the D56 default tiles and the unfold window gather; naive and checkpoint rows are from the earlier run (their code did not change)",
+      "args": {
+        "case": "volume3d",
+        "op": "topk",
+        "methods": [
+          "cmpool"
+        ],
+        "sizes": null,
+        "batch_size": 4,
+        "tile_sizes": null,
+        "fp32": false,
+        "warmup": 2,
+        "repeats": 5,
+        "gpu": null,
+        "skip_free_check": false
+      },
+      "busy_after": null
+    }
   },
   "results": [
     {
       "size": 128,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.10193077940493822,
+      "time_s": 0.052375593688338995,
       "peak_mib": 1899.3310546875,
       "oom": false
     },
@@ -53,7 +74,7 @@
       "size": 256,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.11173647223040462,
+      "time_s": 0.05535718984901905,
       "peak_mib": 1899.3310546875,
       "oom": false
     },
@@ -77,7 +98,7 @@
       "size": 512,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.1685495530255139,
+      "time_s": 0.09440074907615781,
       "peak_mib": 1899.3310546875,
       "oom": false
     },
@@ -101,7 +122,7 @@
       "size": 768,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.2615367118269205,
+      "time_s": 0.18569991691038013,
       "peak_mib": 1899.3310546875,
       "oom": false
     },
@@ -125,7 +146,7 @@
       "size": 1024,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.4735729550011456,
+      "time_s": 0.3489065910689533,
       "peak_mib": 1899.3310546875,
       "oom": false
     },

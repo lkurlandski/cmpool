@@ -24,15 +24,38 @@
     "torch": "2.15.0+cu132",
     "cmpool": "0.0.1",
     "python": "3.13.9",
-    "busy_after": null
+    "busy_after": null,
+    "cmpool_rerun": {
+      "date": "2026-12-07",
+      "commit": "c7627ed",
+      "note": "cmpool rows rerun with the D56 default tiles and the unfold window gather; naive and checkpoint rows are from the earlier run (their code did not change)",
+      "args": {
+        "case": "image2d",
+        "op": "topk",
+        "methods": [
+          "cmpool"
+        ],
+        "sizes": [
+          32768
+        ],
+        "batch_size": 4,
+        "tile_sizes": null,
+        "fp32": false,
+        "warmup": 2,
+        "repeats": 5,
+        "gpu": null,
+        "skip_free_check": false
+      },
+      "busy_after": null
+    }
   },
   "results": [
     {
       "size": 32768,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 1.1778463670052588,
-      "peak_mib": 135.80224609375,
+      "time_s": 0.6860783481970429,
+      "peak_mib": 543.50390625,
       "oom": false
     },
     {

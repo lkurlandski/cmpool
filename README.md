@@ -18,10 +18,10 @@ Measured on one L40S, batch 4, bf16, against running the body on the whole input
   the naive forward grows with the input and runs out of memory (45 GiB) at 256M bytes (1D),
   32768^2 (2D) and 1536^3 (3D).
 - **Max and top-k pooling** are faster than naive on large inputs: 8x faster in 1D at 64M bytes,
-  1.5-1.8x in 2D at 16384^2, and on par in 3D at 1024^3. On small 2D and 3D inputs they are
+  2.3-2.6x in 2D at 16384^2, and 1.2-1.4x in 3D at 1024^3. On small 2D and 3D inputs they are
   slower than naive.
 - **Mean and attention pooling** take each tile's forward twice (per-tile checkpointing): about
-  half naive's time in 1D, but about 2x slower in 2D and 3x slower in 3D.
+  half naive's time in 1D, but about 1.6x slower in 2D and 2.6x slower in 3D.
 
 ## Development
 

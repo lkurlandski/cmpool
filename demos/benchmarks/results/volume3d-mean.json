@@ -22,14 +22,35 @@
     "torch": "2.15.0+cu132",
     "cmpool": "0.0.1",
     "python": "3.13.9",
-    "busy_after": "GPU 0 is at 98% utilization"
+    "busy_after": "GPU 0 is at 98% utilization",
+    "cmpool_rerun": {
+      "date": "2026-12-07",
+      "commit": "c7627ed",
+      "note": "cmpool rows rerun with the D56 default tiles and the unfold window gather; naive and checkpoint rows are from the earlier run (their code did not change)",
+      "args": {
+        "case": "volume3d",
+        "op": "mean",
+        "methods": [
+          "cmpool"
+        ],
+        "sizes": null,
+        "batch_size": 4,
+        "tile_sizes": null,
+        "fp32": false,
+        "warmup": 2,
+        "repeats": 5,
+        "gpu": null,
+        "skip_free_check": false
+      },
+      "busy_after": null
+    }
   },
   "results": [
     {
       "size": 128,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.005171705968677998,
+      "time_s": 0.015621405094861984,
       "peak_mib": 67.27685546875,
       "oom": false
     },
@@ -53,7 +74,7 @@
       "size": 256,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.017067591659724712,
+      "time_s": 0.020896892994642258,
       "peak_mib": 550.37646484375,
       "oom": false
     },
@@ -77,8 +98,8 @@
       "size": 512,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.15610816609114408,
-      "peak_mib": 550.73291015625,
+      "time_s": 0.12577821221202612,
+      "peak_mib": 1449.11767578125,
       "oom": false
     },
     {
@@ -101,8 +122,8 @@
       "size": 768,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.5046814437955618,
-      "peak_mib": 550.76123046875,
+      "time_s": 0.4593051578849554,
+      "peak_mib": 1449.12744140625,
       "oom": false
     },
     {
@@ -125,8 +146,8 @@
       "size": 1024,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 1.2058626618236303,
-      "peak_mib": 550.81103515625,
+      "time_s": 1.1352853258140385,
+      "peak_mib": 1449.15576171875,
       "oom": false
     },
     {

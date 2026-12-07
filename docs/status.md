@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M8b (profile-driven optimizations); M8a done
+## Current milestone: M8b (profile-driven optimizations) done, in review; next M9
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before
@@ -86,8 +86,13 @@ M8b so far (2026-12-07; details in `docs/experiments/m8b-profile.md`):
 - Dense reductions: nothing simple to save.
 - Kept: recompute windows gathered through an `unfold` view (one index per window, not per
   element). 3D max 69 -> 54 ms, 3D top-4 144 -> 94 ms; 1D/2D within noise.
-- Next: item 1 (2D/3D benchmark rerun with D56 tiles, now also including this change), then
-  update figures and both READMEs. Then M8b is done unless the rerun shows something new.
+- Item 1 done: 2D/3D cmpool rows rerun (D56 tiles + gather), merged into the results JSON
+  (naive/checkpoint rows unchanged), figures and both READMEs updated. At the largest size naive
+  fits, cmpool time / naive: 2D max 0.66 -> 0.38x, top-4 0.56 -> 0.43x, mean 1.85 -> 1.64x,
+  attention 2.08 -> 1.59x; 3D max 1.03 -> 0.70x, top-4 1.10 -> 0.81x, mean/attention 2.8 ->
+  2.6x. Memory still flat (2D 432-544 MiB, 3D 1.4-1.9 GiB).
+
+M8b done; awaiting maintainer review. Next: M9 (padded bodies; design note first).
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

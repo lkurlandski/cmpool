@@ -12,7 +12,7 @@ Status: draft. Scope decisions are logged in `decisions.md`.
 - Streaming inference (1D).
 - Multi-GPU: DDP compatibility; tile-parallel search for single huge inputs.
 - `torch.compile` compatibility (first-class, tested from M1).
-- Exact support for internally padded bodies (D28), planned before release (D50).
+- Exact support for internally padded bodies (D28), built in M9 with `traced=True` (D59-D62).
 
 ## In the repo, not in the package (`demos/`)
 
@@ -55,8 +55,8 @@ Each milestone ends with tests passing and docs updated. Order after M5 set by D
 - **M8a: Performance, part 1.** Benchmarks in `demos/` (D52: memory and time vs input size,
   against a naive forward and plain gradient checkpointing; max, mean and attention in 1D, 2D
   and 3D), prefetch with pinned memory and CUDA streams, default tile size.
-- **M9: Padded bodies** (D28). Starts with a short design note or experiment; if exact support
-  proves very hard, release without it and document the restriction.
+- **M9: Padded bodies** (D28). Built: zero/constant padding, `ceil_mode`, all avg pool divisors,
+  with `traced=True` (D59-D62, `docs/experiments/m9-padded-bodies.md`).
 - **M8b: Performance, part 2.** Only what M8a's profiles justify: winner deduplication (D31),
   merging overlapping winner windows, an opt-in native `topk` (D46).
 - **Reassess before release** (D50): scope, deferred items, open Proposed decisions.

@@ -9,7 +9,11 @@ quarter of the image, adaptive to each image's size); the 4 values per channel g
 a linear head. Images stay on the host as uint8 in pinned memory; only tiles and
 winner windows reach the device.
 
-Run: uv run python demos/image2d/train.py [--pool grid] [--max-side 8192] [--steps 100]
+`--padded` gives the 3x3 convs padding=1, so the pool runs with `traced=True`
+(the body runs as its traced graph, which pads at each image's real edges).
+
+Run: uv run python demos/image2d/train.py [--pool grid] [--padded] [--max-side 8192]
+    [--steps 100]
 """
 
 from __future__ import annotations
@@ -32,16 +36,16 @@ class ConvBody(nn.Module):
     (B, 3, H, W) uint8 pixels -> (B, channels, h, w). Receptive field 60, stride 16.
     """
 
-    def __init__(self, channels: int = 64) -> None:
+    def __init__(self, channels: int = 64, padding: int = 0) -> None:
         super().__init__()
         self.layers = nn.Sequential(
             nn.Conv2d(3, 16, 4, stride=4),
             nn.GELU(),
-            nn.Conv2d(16, 32, 3, stride=2),
+            nn.Conv2d(16, 32, 3, stride=2, padding=padding),
             nn.GELU(),
-            nn.Conv2d(32, channels, 3, stride=2),
+            nn.Conv2d(32, channels, 3, stride=2, padding=padding),
             nn.GELU(),
-            nn.Conv2d(channels, channels, 3),
+            nn.Conv2d(channels, channels, 3, padding=padding),
         )
 
     def forward(self, x: Tensor) -> Tensor:
@@ -49,10 +53,11 @@ class ConvBody(nn.Module):
 
 
 class Classifier(nn.Module):
-    def __init__(self, pool: str, channels: int = 64) -> None:
+    def __init__(self, pool: str, channels: int = 64, padded: bool = False) -> None:
         super().__init__()
         mode = {"k": FEATURES} if pool == "topk" else {"output_size": 2}
-        self.pool = cmpool.MaxPool(ConvBody(channels), tile_size=1024, **mode)
+        body = ConvBody(channels, padding=int(padded))
+        self.pool = cmpool.MaxPool(body, traced=padded, tile_size=1024, **mode)
         self.head = nn.Sequential(
             nn.Linear(channels * FEATURES, channels), nn.ReLU(), nn.Linear(channels, 1)
         )
@@ -89,12 +94,13 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--pool", choices=["topk", "grid"], default="topk")
+    parser.add_argument("--padded", action="store_true", help="padded convs (traced=True)")
     parser.add_argument("--compile", action="store_true")
     args = parser.parse_args()
 
     device = torch.device("cuda")
     torch.manual_seed(0)
-    model = Classifier(args.pool).to(device)
+    model = Classifier(args.pool, padded=args.padded).to(device)
     print(f"body geometry: {model.pool.geometry}")
     forward = torch.compile(model) if args.compile else model
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)

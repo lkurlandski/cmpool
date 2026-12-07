@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M9 (padded bodies); M8b done and approved
+## Current milestone: M9 (padded bodies), built, awaiting review; M8b done and approved
 
 M9 so far:
 
@@ -57,7 +57,16 @@ M9 so far:
   (thorough profile passes; fixed-step tiles or one trailing tile fail them), wide end padding
   with pad_value, probes pass on random padded bodies and catch a misdeclared `@local` module,
   `verify` on traced pools.
-  Next: chunk 4b (2D demo option, benchmark overhead, docs).
+- Chunk 4b done. `demos/image2d/train.py --padded` (padding=1 convs, traced=True). Benchmark
+  case `image2d-padded` and `--traced` (`demos/benchmarks/README.md`, "Padded bodies"): the
+  traced graph alone costs nothing measurable; padding costs 6-9% on large 2D inputs, same peak
+  memory. The first run was 1.3-1.6x slower: `_valid` built its constants with `torch.tensor(...,
+  device=)`, a host copy that synced the stream per padded op per tile; now Python scalars, and a
+  GPU test checks that cmpool's syncs do not grow with the number of tiles. Docs: design.md
+  (geometry, tiles, recompute, lengths, API, streams), body-validation.md (P1/P2, padded
+  composition and merges, support table, section 6 on the `traced=True` contract and rough
+  edges), README ("Bodies"), roadmap.
+  M9 is complete pending the maintainer's review.
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

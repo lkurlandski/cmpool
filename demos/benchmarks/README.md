@@ -54,6 +54,29 @@ the same body in 3D with one input channel. Raw data: `results/*.json`.
   its full input and output, and the first layers' outputs dominate. Checkpointing fewer,
   larger segments would differ in the constant but still grow with the input.
 
+### Padded bodies (M9)
+
+`image2d-padded` is the 2D body with `padding=1` on its three 3x3 convs, run with `traced=True`;
+`--traced` runs the unpadded body through the traced graph too. cmpool only, bf16, batch 4, GPU 0,
+2026-12-07 (raw data: `results/m9-*.json`). Time per training step; peak memory was the same for
+all three (528-536 MiB for max, 432 MiB for mean).
+
+| op, side | unpadded | unpadded, traced | padded, traced |
+|---|---|---|---|
+| max, 4096^2 | 19 ms | 26 ms | 20 ms |
+| max, 8192^2 | 46 ms | 49 ms | 52 ms |
+| max, 16384^2 | 161 ms | 163 ms | 175 ms |
+| mean, 4096^2 | 46 ms | 47 ms | 58 ms |
+| mean, 8192^2 | 169 ms | 169 ms | 183 ms |
+| mean, 16384^2 | 664 ms | 664 ms | 702 ms |
+
+Running the traced graph costs nothing measurable (the 4096^2 max difference is within this
+run's noise for steps under ~20 ms). Padding costs 6-9% on large inputs (the masks before each
+padded op and a few more outputs per tile); the body itself costs the same either way (naive:
+418 vs 427 ms at 16384^2). The first measurement was 1.3-1.6x slower: each mask copied two small
+constants from host memory, which synchronized the stream once per padded op per tile (fixed;
+a GPU test checks that syncs do not grow with the number of tiles).
+
 ### Caveats
 
 - The 2D and 3D cmpool rows were rerun on 2026-12-07 (commit c7627ed) with the default tiles

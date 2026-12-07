@@ -9,6 +9,25 @@ Length with Constant Memory Applied to Malware Detection" (AAAI 2021): a local b
 huge input in tiles without gradients to find max-pooling winners, then re-run with gradients only
 on the winners' input windows, so peak memory does not depend on input size.
 
+## Bodies
+
+A body is a local feature extractor: convs, pools, pointwise ops, residual and gated merges
+(`docs/body-validation.md`). cmpool proves it valid by static analysis when the pool is made, and
+infers its receptive field and stride.
+
+Bodies that pad (conv `padding`, `ceil_mode` pools, constant pads) need `traced=True`:
+
+```python
+pool = cmpool.MaxPool(resnet_stem_and_blocks, traced=True, k=4)
+```
+
+The pool then runs the body as its traced graph, which pads at each sample's real edges, so
+results match running the body on each sample alone. The graph is a snapshot, as with
+`torch.jit.trace`: cmpool rejects or follows the changes it can detect (hooks, train/eval
+branches, replaced submodules), and the rest is listed in `docs/body-validation.md` section 6.
+Unpadded bodies do not need the flag. Reflect, replicate, circular and size-dependent ("SAME")
+padding are not supported.
+
 ## What it costs
 
 Measured on one L40S, batch 4, bf16, against running the body on the whole input

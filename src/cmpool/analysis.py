@@ -1428,9 +1428,12 @@ def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
     (B, ndim) number of positions of each sample at a layer, relative to the
     slice start (`_counts`); can be negative for samples that end before it.
     """
-    shift = torch.tensor([c[0] for c in counts], device=ends.device)
-    stride = torch.tensor([c[1] for c in counts], device=ends.device)
-    return torch.div(ends + shift, stride, rounding_mode="floor")
+    # NOTE: python scalars, not torch.tensor(..., device=...): a copy from host
+    # memory would synchronize the stream on every call.
+    return torch.stack(
+        [torch.div(ends[:, d] + shift, stride, rounding_mode="floor")
+         for d, (shift, stride) in enumerate(counts)], dim=1,
+    )  # fmt: skip
 
 
 def _mask_end(x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+import traceback
+import warnings
+from typing import Any
 
 import pytest
 import torch
@@ -437,3 +440,41 @@ def test_peak_device_memory_is_independent_of_input_size() -> None:
     small = peak(200_000)
     large = peak(1_600_000)
     assert large / small < 1.1, (small, large)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", ["top2", "mean"])
+def test_device_syncs_do_not_grow_with_the_number_of_tiles(name: str, monkeypatch) -> None:
+    """The masks must not copy from host memory per call (each copy syncs the stream)."""
+    torch.manual_seed(0)
+    body = nn.Sequential(
+        nn.Conv1d(4, 8, 4, 2, padding=1), nn.ReLU(), nn.Conv1d(8, 8, 3, padding=1),
+        nn.AvgPool1d(2, ceil_mode=True),
+    ).cuda()  # fmt: skip
+    if name == "mean":
+        pool: cmpool.MaxPool | cmpool.Reduce = cmpool.Reduce(body, traced=True, tile_size=64)
+    else:
+        pool = cmpool.MaxPool(body, traced=True, k=2, tile_size=64)
+
+    def syncs(n: int) -> int:
+        x = torch.randn(2, 4, n).pin_memory()
+        lengths = torch.tensor([n, n // 2])
+        pool(x, lengths=lengths).sum().backward()  # warm up
+        torch.cuda.synchronize()
+        count = 0
+
+        def record(*args: Any, **kwargs: Any) -> None:  # only syncs from cmpool's own code
+            nonlocal count
+            count += any("src/cmpool" in f.filename for f in traceback.extract_stack())
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            monkeypatch.setattr(warnings, "showwarning", record)
+            torch.cuda.set_sync_debug_mode("warn")
+            try:
+                pool(x, lengths=lengths).sum().backward()
+            finally:
+                torch.cuda.set_sync_debug_mode(0)
+        return count
+
+    assert syncs(4000) == syncs(500)

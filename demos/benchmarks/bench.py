@@ -5,7 +5,8 @@ Compares three ways to pool a body over a large input, all starting from the sam
 uint8 input in pinned host memory:
 
 - cmpool: `cmpool.MaxPool` (op max, or topk: the top 4 per channel) or `cmpool.Reduce`
-  (op mean or attention).
+  (op mean or attention). Padded cases (`*-padded`) run with `traced=True`; `--traced` runs
+  an unpadded body that way too, to separate the traced graph's cost from padding's.
 - naive: copy the whole input to the device, run the body, then pool.
 - checkpoint: as naive, but the body runs under `checkpoint_sequential` with
   one segment per layer.
@@ -118,6 +119,18 @@ def make_case(name: str) -> tuple[nn.Sequential, int, int, int]:
             nn.Conv2d(64, 64, 3),
         )
         return body, 3, 64, 2
+    if name == "image2d-padded":  # the 2D demo body with padding=1: R = 60, S = 16, P = 25
+        body = nn.Sequential(
+            Scale(),
+            nn.Conv2d(3, 16, 4, stride=4),
+            nn.GELU(),
+            nn.Conv2d(16, 32, 3, stride=2, padding=1),
+            nn.GELU(),
+            nn.Conv2d(32, 64, 3, stride=2, padding=1),
+            nn.GELU(),
+            nn.Conv2d(64, 64, 3, padding=1),
+        )
+        return body, 3, 64, 2
     if name == "volume3d":  # the 2D body in 3D, one input channel: receptive field 60, stride 16
         body = nn.Sequential(
             Scale(),
@@ -137,6 +150,7 @@ DEFAULT_SIZES = {
     "seq1d-gated": [2**20, 2**22, 2**24, 2**26, 2**28],
     "seq1d-deep": [2**20, 2**22, 2**24, 2**26, 2**28],
     "image2d": [1024, 2048, 4096, 8192, 16384],
+    "image2d-padded": [1024, 2048, 4096, 8192, 16384],
     "volume3d": [128, 256, 512, 768, 1024],
 }
 
@@ -196,7 +210,11 @@ def pick_gpu(index: int | None) -> torch.device:
 
 
 def make_forward(
-    method: str, body: nn.Sequential, op: str | cmpool.AttentionPool, tile_size: int | None
+    method: str,
+    body: nn.Sequential,
+    op: str | cmpool.AttentionPool,
+    tile_size: int | None,
+    traced: bool = False,
 ) -> Callable[[Tensor], Tensor]:
     """
     Returns a function from pinned host input (B, C_in, *N) to pooled (B, C_out), or
@@ -205,10 +223,10 @@ def make_forward(
     device = next(body.parameters()).device
     if method == "cmpool":
         if op == "max":
-            return cmpool.MaxPool(body, tile_size=tile_size)
+            return cmpool.MaxPool(body, traced=traced, tile_size=tile_size)
         if op == "topk":
-            return cmpool.MaxPool(body, k=TOP_K, tile_size=tile_size)
-        return cmpool.Reduce(body, op=cast(ReduceOp, op), tile_size=tile_size)
+            return cmpool.MaxPool(body, traced=traced, k=TOP_K, tile_size=tile_size)
+        return cmpool.Reduce(body, op=cast(ReduceOp, op), traced=traced, tile_size=tile_size)
 
     def forward(x: Tensor) -> Tensor:
         x = x.to(device, non_blocking=True)
@@ -277,6 +295,9 @@ def main() -> None:
         "--tile-sizes", type=int, nargs="+", help="cmpool tile sizes per dim; default: cmpool's"
     )
     parser.add_argument("--fp32", action="store_true", help="no bf16 autocast")
+    parser.add_argument(
+        "--traced", action="store_true", help="cmpool with traced=True (always for *-padded)"
+    )
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--gpu", type=int, help="CUDA device index; default: the first free GPU")
@@ -317,7 +338,8 @@ def main() -> None:
             if (method, tile) in failed:
                 row["oom"] = None  # skipped after a smaller size ran out of memory
             else:
-                forward = make_forward(method, body, op, tile)
+                traced = args.traced or args.case.endswith("-padded")
+                forward = make_forward(method, body, op, tile, traced)
                 try:
                     row["time_s"], row["peak_mib"] = measure(
                         forward, model, x,

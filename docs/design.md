@@ -16,15 +16,20 @@ k * R), independent of T.
   body contract (see `body-validation.md`). Input is always channels-first `(B, C, *spatial)` (D18).
   Token inputs use `(B, 1, N)` integer tensors, and the body itself squeezes, embeds and transposes.
   The embedding must stay inside the body, or its O(T*E) output would need grad.
-- **Geometry**: per spatial dim, receptive field `R` and total stride `S`. With unpadded bodies
-  (v1), output position `p` reads input window `[S*p, S*p + R)`, and `num_outputs = floor((N - R) /
-  S) + 1` for `N >= R`. The input slice for `n` consecutive outputs has length `S*(n - 1) + R`
-  (valid even when `R < S`). This calculation lives in one function in `_geometry.py`, so padding
-  support (D28) can later change it in one place.
+- **Geometry**: per spatial dim, receptive field `R`, total stride `S`, padding `(PL, PR)` and
+  `min_size` (D59). Output position `p` reads input window `[S*p - PL, S*p - PL + R)`, clipped to
+  the sample, and `num_outputs = floor((N + PL + PR - R + S) / S)` for `N >= min_size`. Unpadded
+  bodies have `PL = PR = 0` and `min_size = R`: window `[S*p, S*p + R)`, `floor((N - R) / S) + 1`
+  outputs. Every input slice for `n` consecutive outputs has length `S*(n - 1) + R` plus, when
+  padded, the slack that puts its start on the stride grid (`Geometry.input_extent`; valid even
+  when `R < S`).
 - **Tile**: a block of *output* positions processed together, plus the input slice (with halo)
   needed to compute them. `tile_size` (D27) is given in input elements per spatial dim and rounded
   down to whole output positions. The default (D56) is a tile of 2^19 input elements per sample
-  in 1D, 2048^2 in 2D and 352^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and `R`.
+  in 1D, 2048^2 in 2D and 352^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and one
+  output's slice. For a padded body, a tile's slice starts on the stride grid (clipped at 0) and
+  the body's outputs next to the slice's artificial edges are cropped off (the exactness rule,
+  `docs/experiments/m9-padded-bodies.md`).
 - **Winner**: `(b, c, position)` selected by the pooling op.
 - **Reference semantics**: the result of running the body + pooling naively, **per sample,
   unbatched**, on each sample's true (unpadded) extent. All equivalence tests compare against this.
@@ -47,7 +52,8 @@ Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
    data-dependent `U`. It is an optimization to
    benchmark, not part of the contract (D31, Proposed).
 4. **Recompute** (grad enabled): run `f` on the gathered windows, where each produces exactly one
-   output position, and select channel `c` for each winner. Scatter into the output tensor. These
+   output position (padded bodies: a few, of which the winner's is picked), and select channel `c`
+   for each winner. Scatter into the output tensor. These
    values carry gradients to body parameters (and to `x`, if it requires grad).
 5. **Debug check** (optional flag): assert recompute values ~= search values.
 
@@ -70,10 +76,12 @@ Notes:
 
 ### Variable lengths
 
-`lengths`: `(B,)` for 1D or `(B, ndim)` for N-d. Output position `p` is valid iff its window lies
-fully inside the sample's valid extent (this matches the reference semantics for an unpadded body).
-A sample with no valid output position (shorter than `R`) raises an error, unless the user passes
-`pad_value=`, which pads it to `R` with that value (D21). Top-k raises when a sample has fewer than
+`lengths`: `(B,)` for 1D or `(B, ndim)` for N-d. Output position `p` is valid iff the body run on
+the sample alone has it: for an unpadded body, iff its window lies fully inside the sample's valid
+extent; for a padded body, `p < floor((L + A) / S)`, where the traced graph's masks make each
+padded op pad at the sample's own end (D60). A sample with no valid output position (shorter than
+`min_size`) raises an error, unless the user passes `pad_value=`, which pads it to `min_size` with
+that value (D21). Top-k raises when a sample has fewer than
 `k` valid positions, matching `torch.topk`.
 
 ## 4. Pooling variants
@@ -138,10 +146,11 @@ values = cmpool.functional.max_pool(
     *,
     geometry=None,               # cmpool.Geometry; inferred by static analysis if None
     strict=True,                 # False: allow ops static analysis can't follow; probes check
+    traced=False,                # run the traced graph; required for padded bodies (D62)
     k=None,                      # None: global max; int: top-k (adds a k axis)
     output_size=None,            # adaptive grid; None -> global
     lengths=None,                # (B,) or (B, ndim)
-    pad_value=None,              # pad too-short samples to R; None -> error
+    pad_value=None,              # pad too-short samples to min_size; None -> error
     tile_size=None,              # input elements per dim (rounded down); None -> heuristic
     device=None,                 # compute device; default: body's parameter device
     compile_options=None,        # None: follow caller's compile; dict: always; False: never
@@ -151,13 +160,14 @@ values = cmpool.functional.max_pool(
 values = cmpool.functional.reduce(  # dense reductions, (B, C_out) float32 (float64 body: float64)
     body, x, *,
     op="mean",                   # "sum" | "mean" | "logsumexp" | cmpool.AttentionPool(C_out)
-    geometry=None, strict=True, lengths=None, pad_value=None, tile_size=None, device=None,
+    geometry=None, strict=True, traced=False, lengths=None, pad_value=None, tile_size=None,
+    device=None,
     compile_options=None,        # all as for max_pool
 )
 
 # Modules
-pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, geometry=None,
-                      compile_options=None)
+pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, traced=False,
+                      geometry=None, compile_options=None)
 values, idx = pool(x, lengths=lengths, return_indices=True)
 pool.geometry          # cmpool.Geometry
 pool.check(x)          # run empirical probes on input x now (body-validation.md)
@@ -166,7 +176,7 @@ pool.check(x)          # run empirical probes on input x now (body-validation.md
 class Block(nn.Module): ...
 
 red = cmpool.Reduce(body, op="logsumexp" | "mean" | "sum" | cmpool.AttentionPool(C_out),
-                    tile_size=..., strict=True, geometry=None, pad_value=None,
+                    tile_size=..., strict=True, traced=False, geometry=None, pad_value=None,
                     compile_options=None)
 values = red(x, lengths=lengths)   # (B, C_out); red.check(x) as for MaxPool
 
@@ -200,14 +210,16 @@ cannot stream: its bins depend on the total length (D51).
 - `update(chunk)` copies the chunk into a device buffer of one full tile (blocking copies, so the
   caller may reuse a pinned chunk buffer). Each time the buffer is full the body runs on it, the
   outputs fold into a running state (top-k winners via the same merge as the search pass, or a
-  reduction partial via `reductions.merge`), and the tile's trailing input (`R - S` elements of
-  halo) moves to the front. With `S > R` the next tile starts past the received input and the gap
-  is skipped. The body sees one input shape, so a compiled body compiles once.
+  reduction partial via `reductions.merge`), and the input the next tile shares with it (`R - S`
+  elements of halo, unpadded) moves to the front. Tile starts follow `Geometry.input_slice`, as in
+  the pool. With `S > R` the next tile starts past the received input and the gap is skipped.
+  The body sees one input shape, so a compiled body compiles once.
 - `result(return_indices=False)` runs the last, partial tile (padded, outputs past the end
-  masked) on a copy of the state, so it can be called mid-stream and the stream continues.
+  masked; several tiles when a padded body pads its end by more than its stride) on a copy of the
+  state, so it can be called mid-stream and the stream continues.
   Max-pool values come from the search outputs; there is no recompute, since the input is gone.
 - All samples in a stream have the same length (no `lengths`); stream ragged inputs one per
-  stream. `pad_value` pads a stream shorter than `R` as in the pool.
+  stream. `pad_value` pads a stream shorter than `min_size` as in the pool.
 - Device memory is one tile plus the state, whatever the stream length (GPU test).
 - `update` and `result` behave like the pool's forward under compile and autocast: dynamo skips
   them (graph break), `compile_options` applies to the body as in the pool (None compiles it only
@@ -279,6 +291,6 @@ D42):
 ## 11. Open questions
 
 1. Tile-parallel API shape (decide at M6, after release, D50).
-2. Exact support for internally padded bodies (deferred until the core is complete, D28).
+2. ~~Exact support for internally padded bodies (D28).~~ Built in M9 (D59-D62, `traced=True`).
 3. Dropout in max-pool bodies: rejected for now (D16); revisit if a sound approach turns up.
 4. Whether to keep winner deduplication (D31, after the compile experiment and benchmarks).

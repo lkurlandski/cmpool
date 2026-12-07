@@ -6,10 +6,10 @@ Updated at the end of every work chunk. Keep it short.
 
 M9 so far:
 
-- Design note `docs/experiments/m9-padded-bodies.md` (D59-D62, Proposed): padding in `Geometry`,
-  aligned slice-and-crop tiles, per-layer masks for each sample's end in a masked copy of the
-  traced graph. Feasibility checked (exact in float64, strided padded ResNet body, ragged
-  lengths, 1D/2D). **Waiting for the maintainer** before building (public API and semantics).
+- Design note `docs/experiments/m9-padded-bodies.md` (D59-D62, Proposed), revised after the
+  maintainer's review: principles P1 (locality) and P2 (cmpool sees every padded op), explicit
+  `padded_body=True` with traced-graph checks, `ceil_mode` and `count_include_pad=False` now
+  supported (survey of 1436 timm/torchvision models). Waiting for final approval, then chunk 1.
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

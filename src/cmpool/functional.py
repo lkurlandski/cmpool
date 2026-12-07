@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from collections.abc import Sequence
 from typing import Any
 from typing import Literal
+from typing import NamedTuple
 from typing import overload
 
 import torch
@@ -135,8 +136,9 @@ def max_pool(
     Global, top-k or adaptive-grid max pooling over `body(x)` in constant memory.
 
     Matches the reference semantics (design.md section 2): each sample is pooled
-    over its own valid extent, and ties go to the earliest position in raster
-    order.
+    over its own valid extent (input past its end, even NaN or inf, changes
+    neither values nor gradients), a NaN beats every number as in `torch.max`,
+    and ties (NaNs included) go to the earliest position in raster order.
 
     Args:
         body: Valid body (body-validation.md) mapping (B, C_in, *n) to
@@ -481,7 +483,7 @@ def _prepare(
     lengths: Tensor | None,
     pad_value: float | None,
     device: torch.device | str | None,
-) -> tuple[Geometry, torch.device, Tensor, tuple[Tensor, float] | None, nn.Module | None]:
+) -> tuple[Geometry, torch.device, Tensor, _Fill | None, nn.Module | None]:
     """
     Validate the arguments common to all pools and resolve them.
 
@@ -490,8 +492,8 @@ def _prepare(
         device: The compute device.
         extents: (B, ndim) int64 CPU valid extent per sample, padded up to
             `geometry.min_size` for short samples when `pad_value` is given.
-        fill: None, or ((B, ndim) true extents on `device`, pad_value) when
-            some sample is padded: input beyond a true extent reads as pad_value.
+        fill: A `_Fill` when some sample is shorter than `x` or padded,
+            else None.
         graph: With `traced`, the traced graph to run in place of the body
             (`Analysis.graph`, called as graph(x, ends)); else None.
     """
@@ -536,13 +538,40 @@ def _prepare(
             f"{list(geometry.min_size)}, the shortest input with an output position. Pass "
             f"pad_value to pad short samples."
         )
-    # Short samples are padded up to min_size: their valid extent grows, and
-    # input beyond their true extent reads as pad_value.
     fill = None
-    if pad_value is not None and bool(short.any()):
-        fill = (extents.to(device), pad_value)
+    padded = pad_value is not None and bool(short.any())
+    if padded or bool((extents < torch.tensor(x.shape[2:])).any()):
+        lowest = tuple(extents.min(dim=0).values.tolist())
+        fill = _Fill(extents.to(device), lowest, 0.0 if pad_value is None else pad_value, padded)
+    if padded:
         extents = torch.maximum(extents, min_size)
     return geometry, device, extents, fill, (analysis.graph if traced else None)
+
+
+class _Fill(NamedTuple):
+    """
+    Input beyond each sample's true extent reads as `value`.
+
+    Short samples padded up to min_size (`padded`) read pad_value there. Past
+    the end of other samples, the input feeds no valid output, so its values
+    never matter; but it is junk that may be NaN or inf, and 0 * inf in the
+    backward of a layer that reads it gives NaN gradients. So it reads as
+    `value` whenever gradients flow; without them it is left alone (cheaper).
+    """
+
+    limits: Tensor  # (B, ndim) true extents on the compute device
+    lowest: tuple[int, ...]  # smallest true extent per dim
+    value: float  # pad_value, else 0
+    padded: bool  # some sample is padded up to min_size
+
+    def needed(self) -> bool:
+        return self.padded or torch.is_grad_enabled()
+
+    def reaches(self, start: Sequence[int], extent: Sequence[int]) -> bool:
+        """
+        Whether a box at `start` of size `extent` reaches past some sample's end.
+        """
+        return any(a + e > m for a, e, m in zip(start, extent, self.lowest, strict=True))
 
 
 def _tile_plan(geometry: Geometry, x: Tensor, tile_size: int | Sequence[int] | None) -> TilePlan:
@@ -581,7 +610,7 @@ def _run_tile(
     x: Tensor,
     plan: TilePlan,
     tile: Tile,
-    fill: tuple[Tensor, float] | None,
+    fill: _Fill | None,
     ends: Tensor | None,
     device: torch.device,
     moved: Tensor | None = None,
@@ -616,8 +645,10 @@ def _run_tile(
     for a, b, e in zip(reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True):
         pad += [0, e - (b - a)]
     xt = F.pad(xt, pad)
-    if fill is not None:
-        xt = xt.masked_fill(_beyond(tile.in_start, fill[0], tile_extent).unsqueeze(1), fill[1])
+    if fill is not None and fill.needed() and fill.reaches(tile.in_start, tile_extent):
+        xt = xt.masked_fill(
+            _beyond(tile.in_start, fill.limits, tile_extent).unsqueeze(1), fill.value
+        )
     if ends is not None:
         ends = _relative(ends, tile.in_start)
     y = _run_body(run, body, xt, plan.geometry, ends)
@@ -732,7 +763,7 @@ def _search(
     x: Tensor,
     geometry: Geometry,
     extents: Tensor,
-    fill: tuple[Tensor, float] | None,
+    fill: _Fill | None,
     ends: Tensor | None,
     tile_size: int | Sequence[int] | None,
     k: int,
@@ -972,7 +1003,10 @@ def _merge_bins(
     flat = flat + (~seen).flatten(1).unsqueeze(1) * _INVALID
     if best is None:
         return values, flat
-    better = (values > best[0]) | ((values == best[0]) & (flat < best[1]))
+    # A NaN beats every number, as in `_first_max`; equal values (NaN too) go by position.
+    nan, best_nan = values.isnan(), best[0].isnan()
+    tied = (values == best[0]) | (nan & best_nan)
+    better = (values > best[0]) | (nan & ~best_nan) | (tied & (flat < best[1]))
     return torch.where(better, values, best[0]), torch.where(better, flat, best[1])
 
 
@@ -987,7 +1021,7 @@ def _recompute(
     x: Tensor,
     geometry: Geometry,
     winners: Tensor,
-    fill: tuple[Tensor, float] | None,
+    fill: _Fill | None,
     ends: Tensor | None,
     device: torch.device,
 ) -> Tensor:
@@ -1033,9 +1067,10 @@ def _recompute(
     else:
         windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
     windows = _to_device(windows.contiguous(), device)  # one layout for compile
-    if fill is not None:
-        limits = fill[0].view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
-        windows = windows.masked_fill(_beyond(starts, limits, size).unsqueeze(1), fill[1])
+    # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
+    if fill is not None and fill.needed() and (geometry.padded or fill.padded):
+        limits = fill.limits.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
+        windows = windows.masked_fill(_beyond(starts, limits, size).unsqueeze(1), fill.value)
     if ends is not None:
         ends = ends.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim) - starts
 

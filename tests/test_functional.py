@@ -362,6 +362,27 @@ def test_grid_bins_of_neg_inf_keep_their_own_positions(tile_size) -> None:
     assert i.flatten().tolist() == [0, 10, 20]
 
 
+@pytest.mark.parametrize("mode", [{}, {"k": 3}, {"output_size": (2,)}, {"output_size": (4,)}])
+@pytest.mark.parametrize("tile_size", [1, 2, 3, 11])
+def test_nan_wins_as_in_torch_max(mode, tile_size) -> None:
+    # Sample 0: NaN at its last position, after finite values in earlier
+    # tiles. Sample 1: all NaN (ties between NaNs go to the earliest).
+    # Sample 2: NaN only past its end, which must not win.
+    x = torch.randn(3, 1, 11, dtype=torch.float64)
+    x[0, :, -1] = math.nan
+    x[1] = math.nan
+    x[2, :, 6:] = math.nan
+    lengths = torch.tensor([11, 11, 6])
+    body, geometry = _identity_body(1), Geometry(1)
+    v, i = max_pool(
+        body, x, geometry=geometry, lengths=lengths, tile_size=tile_size, return_indices=True,
+        **mode,
+    )  # fmt: skip
+    rv, ri = reference_max_pool(body, x, geometry=geometry, lengths=lengths, **mode)
+    assert torch.equal(i, ri)
+    torch.testing.assert_close(v, rv, rtol=0, atol=0, equal_nan=True)
+
+
 ################################################################################
 # Lengths and padding
 ################################################################################

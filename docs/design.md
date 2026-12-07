@@ -43,10 +43,11 @@ Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
    input it needs (see section 2), move it to the compute device, run `f`, then update the running
    `(values, indices)` per `(b, c)` (or per `(b, c, k)` / per bin, see section 4). Invalid
    positions (past a sample's end, or outside a bin) rank below every valid one, even a valid
-   `-inf`. Ties: **earliest position wins** (strict `>` when merging, in raster order). A
-   compiled body gets the last tile per dim padded to the full tile shape and masked, so it only
-   ever sees one tile shape (no recompiles); an eager body gets the last tile cut to the outputs it
-   holds, which saves up to a tile of work per dim (D53).
+   `-inf`. A NaN beats every number, as in `torch.max`. Ties (NaNs included): **earliest position
+   wins** (strict `>` when merging, in raster order). A compiled body gets the last tile per dim
+   padded to the full tile shape and masked, so it only ever sees one tile shape (no recompiles);
+   an eager body gets the last tile cut to the outputs it holds, which saves up to a tile of work
+   per dim (D53).
 3. **Gather**: collect the input windows for all winners. Shape: `(U, C_in, *R)`. By default `U =
    B*C_out*k` (`k = prod(G)` for a grid), a fixed size, so compile sees static shapes.
    Deduplicating by `(b, position)` (channels often share winners) gives a smaller,
@@ -83,7 +84,9 @@ extent; for a padded body, `p < floor((L + A) / S)`, where the traced graph's ma
 padded op pad at the sample's own end (D60). A sample with no valid output position (shorter than
 `min_size`) raises an error, unless the user passes `pad_value=`, which pads it to `min_size` with
 that value (D21). Top-k raises when a sample has fewer than
-`k` valid positions, matching `torch.topk`.
+`k` valid positions, matching `torch.topk`. Input past a sample's end is junk the result never
+depends on, not even its gradients when the junk is NaN or inf: the body reads it as `pad_value`
+(0 without one), since `0 * inf` in the backward of a layer that reads it would give NaN.
 
 ## 4. Pooling variants
 
@@ -247,7 +250,8 @@ cannot stream: its bins depend on the total length (D51).
   precision on CPU.
 - **Tiling invariance**: results are identical across tile sizes, including tiles smaller than the
   receptive field and tiles that don't divide N.
-- **Ties**: constructed inputs with ties check the earliest-wins rule.
+- **Ties and special values**: constructed inputs with ties check the earliest-wins rule; inputs
+  with NaN, +-inf (as values, and as junk past a sample's end) check values, indices and gradients.
 - **Constant memory** (GPU): the ratio of `torch.cuda.max_memory_allocated` at input sizes T and 8T
   stays below ~1.1 with input kept on the host.
 - **Streaming**: matches the non-streaming result for random chunkings.

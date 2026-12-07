@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import cast
 
 import pytest
@@ -178,6 +179,21 @@ def test_tiles_without_valid_positions_give_finite_gradients(name) -> None:
     assert torch.isfinite(values).all()
     grads = [p.grad for p in [x, *body.parameters()]]
     assert all(g is not None and torch.isfinite(g).all() for g in grads)
+
+
+@pytest.mark.parametrize("junk", [math.nan, math.inf])
+@pytest.mark.parametrize("name", ["sum", "logsumexp", "attention"])
+def test_non_finite_input_past_the_end_leaves_gradients_finite(junk, name) -> None:
+    # Tiles run the body on the junk past sample 1's end too; their outputs are
+    # masked, but 0 * inf in the backward of the layers would still give NaN.
+    layers = [(5, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(2, 2, 60, dtype=torch.float64)
+    x[1, :, 17:] = junk
+    _assert_matches_reference(
+        body, x, _op(name, 4), geometry=_geometry(layers), lengths=torch.tensor([60, 17]),
+        tile_size=8,
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize("tile_size", [1, 7, 23, 1000, None])

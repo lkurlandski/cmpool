@@ -82,7 +82,13 @@ def _body(draw: st.DrawFn, ndim: int, ties: bool) -> nn.Module:
     return nn.Sequential(*layers).double().eval()
 
 
-def _inputs(data: st.DataObject, geometry: Geometry, batch: int) -> tuple[Tensor, Tensor]:
+def _inputs(
+    data: st.DataObject, geometry: Geometry, batch: int, junk: bool = True
+) -> tuple[Tensor, Tensor]:
+    """
+    A ragged batch. With `junk`, input past each sample's end may be non-finite,
+    which must change neither values nor gradients.
+    """
     span = 40 if geometry.ndim == 1 else 12
     size = tuple(data.draw(st.integers(m, m + span), label="size") for m in geometry.min_size)
     lengths = [
@@ -90,6 +96,11 @@ def _inputs(data: st.DataObject, geometry: Geometry, batch: int) -> tuple[Tensor
         for _ in range(batch)
     ]
     x = torch.randn(batch, 2, *size, dtype=torch.float64)
+    value = data.draw(st.sampled_from([None, math.nan, math.inf]), label="junk") if junk else None
+    if value is not None:
+        for b, length in enumerate(lengths):
+            for d, n in enumerate(length):
+                x[(b, slice(None), *[slice(None)] * d, slice(n, None))] = value
     return x, torch.tensor(lengths)
 
 
@@ -287,7 +298,7 @@ def test_probes_pass_on_padded_bodies(data: st.DataObject, ndim: int) -> None:
     geometry = _analyzed(body)
     if geometry is None:
         return
-    x, _ = _inputs(data, geometry, batch=2)
+    x, _ = _inputs(data, geometry, batch=2, junk=False)
     cmpool.MaxPool(body, traced=True).check(x)
 
 

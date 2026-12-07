@@ -77,17 +77,17 @@ measured gain in the benchmark, or it is dropped.
    - Dense reductions run each tile's forward twice (D47); look only for simple savings.
    Profile first, pick the largest simple win, measure, keep or drop.
 
-M8b so far (2026-12-07; GPUs all held by another user, so CPU measurements only, in
-`docs/experiments/m8b-profile.md`):
+M8b so far (2026-12-07; details in `docs/experiments/m8b-profile.md`):
 
 - Winner deduplication: dropped (D58, Proposed). 97-100% of winner windows are distinct on the
-  benchmark inputs.
-- Host staging: open, needs a GPU profile. A strided tile slice copies at 75-100% of memcpy
-  speed on the CPU, which does not explain M8a's 17 GB/s; suspects are pinned buffer allocation,
-  host/launch contention, or PCIe times the halo/padding volume.
+  benchmark inputs (measured on the CPU; device-independent).
+- Host staging: no change. Strided slices copy near memcpy speed; the GPU profile shows no
+  pinned-allocation cost; transfers are about half the 3D device time (halo volume).
 - Dense reductions: nothing simple to save.
-- Still to do, needs a free GPU: item 1 (2D/3D rerun with D56 tiles) and the 3D profile above.
-  If that profile shows no light win, M8b ends with no library changes and M9 starts.
+- Kept: recompute windows gathered through an `unfold` view (one index per window, not per
+  element). 3D max 69 -> 54 ms, 3D top-4 144 -> 94 ms; 1D/2D within noise.
+- Next: item 1 (2D/3D benchmark rerun with D56 tiles, now also including this change), then
+  update figures and both READMEs. Then M8b is done unless the rerun shows something new.
 
 ## M7 (adaptive grid): done and approved by the maintainer
 

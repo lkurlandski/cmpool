@@ -356,11 +356,13 @@ def test_pad_value_matches_reference(n) -> None:
     )
 
 
-def test_pad_value_matches_reference_2d() -> None:
+@pytest.mark.parametrize("width", [7, 3])
+def test_pad_value_matches_reference_2d(width) -> None:
+    # width=3: the whole input is narrower than the receptive field.
     layers = [(3, 1, 1), (2, 2, 1)]  # R = 4
     torch.manual_seed(0)
-    x = torch.randn(3, 2, 10, 7, dtype=torch.float64)
-    lengths = torch.tensor([[10, 7], [2, 7], [9, 1]])
+    x = torch.randn(3, 2, 10, width, dtype=torch.float64)
+    lengths = torch.tensor([[10, width], [2, width], [9, 1]])
     _assert_matches_reference(
         _body(layers, 2, 0, ndim=2),
         x,

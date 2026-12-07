@@ -880,21 +880,24 @@ def _recompute(
     receptive_field = geometry.receptive_field
     starts = winners * torch.tensor(geometry.stride, device=device)  # (B, C_out, K, ndim)
 
-    # Gather the windows where x lives, then move only them to the device.
-    starts_x = starts.to(x.device)
-    batch = torch.arange(B, device=x.device).view(B, 1, 1, *([1] * ndim))
-    index = []
+    # Gather the windows where x lives, then move only them to the device. A view
+    # of x as (B, *outputs, C_in, *R) windows needs one index per window, not per
+    # element. A dim of x shorter than R (padding) has one output, whose window is
+    # all of that dim, padded up to R below.
+    windows = x
     for d in range(ndim):
-        view = [1] * ndim
-        view[d] = receptive_field[d]
-        offsets = torch.arange(receptive_field[d], device=x.device).view(1, 1, 1, *view)
-        pos = starts_x[..., d].view(B, C_out, K, *([1] * ndim)) + offsets
-        index.append(pos.clamp(max=spatial[d] - 1))  # past the end only when padding
-    # fmt: off
-    windows = x.movedim(1, -1)[(batch, *index)]  # (B, C_out, K, *R, C_in)
-    windows = windows.movedim(-1, 3).reshape(U, -1, *receptive_field)  # (U, C_in, *R)
-    # fmt: on
+        r, n = receptive_field[d], spatial[d]
+        windows = windows.unfold(2 + d, min(n, r), geometry.stride[d] if n >= r else n)
+    windows = windows.movedim(1, 1 + ndim)  # (B, *outputs, C_in, *window)
+    batch = torch.arange(B, device=x.device).view(B, 1, 1).expand(B, C_out, K)
+    windows = windows[(batch, *winners.to(x.device).unbind(-1))]  # (B, C_out, K, C_in, *window)
+    windows = windows.reshape(U, -1, *windows.shape[4:])
     windows = _to_device(windows, device)
+    pad = []
+    for n, r in zip(reversed(windows.shape[2:]), reversed(receptive_field), strict=True):
+        pad += [0, r - n]
+    if any(pad):
+        windows = F.pad(windows, pad)
     if fill is not None:
         limits = fill[0].view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
         beyond = _beyond(starts.reshape(U, ndim), limits, receptive_field)

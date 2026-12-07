@@ -1,7 +1,8 @@
-# M8b experiments: candidates measured on the CPU
+# M8b experiments
 
-The GPUs were all in use by another user (33-44 GiB held on each), so these were measured on the
-CPU only (Xeon Gold 6544Y, 2x16 cores). Scripts were ad hoc and not kept; they are described below.
+The first three sections were measured on the CPU only (Xeon Gold 6544Y, 2x16 cores) while the
+GPUs were busy; the GPU profile came later on an idle L40S. Scripts were ad hoc and not kept;
+they are described below.
 
 ## Winner deduplication (D31)
 
@@ -63,3 +64,45 @@ size, which may miss the caching host allocator), launch overhead and copy-engin
 
 Each tile's body runs twice with grad (D47: forward, then again in backward). Nothing simple
 removes that without a custom autograd Function, which the design rules out. No change.
+
+## GPU profile of the 3D max step (D56 tile)
+
+Idle GPU 0, `volume3d` 512^3, max, B=4, bf16 autocast, `torch.profiler` over one training step
+after warmup. Step median 90.5 ms. Host: one `aten::index` call took 35 ms, the recompute
+window gather (`x[(batch, *index)]` with one index per element, 256 windows of 60^3); staging
+copies 24 ms. Device: 60 ms busy, of which 28 ms host-to-device copies (9 tiles plus windows).
+Pinned allocation did not show up (`cudaHostAlloc` absent: the caching host allocator hits).
+
+So the staging question above resolves: staging runs near memcpy speed and transfers are about
+half the device time; the largest single cost was the window gather, on the critical path
+between the search pass and the recompute while the GPU idles.
+
+**Change (kept):** gather through an `unfold` view of x as (B, *outputs, C_in, *R) windows,
+so the index op takes one index per window. A dim of x shorter than R has one output and its
+window is that whole dim, zero-padded to R on the device (the fill mask then writes pad_value;
+x shorter than R implies a fill). CPU gather alone, 32 threads:
+
+```
+case                windows        per-element index   unfold view
+3D 512^3, max        256 x 60^3        16.7 ms            6.9 ms
+3D 512^3, top-4     1024 x 60^3        64.1 ms           27.0 ms
+2D 8192^2, top-4    1024 x 60^2         2.1 ms            0.7 ms
+1D 2^26, top-4      2048 x 512          0.6 ms            0.1 ms
+```
+
+Training step, `bench.py --methods cmpool`, default tiles, old (HEAD in a worktree) vs new,
+interleaved, two rounds of 10 steps (2D: four more rounds of 20):
+
+```
+case                      old          new
+seq1d-gated 2^26, max     81-84 ms     83-91 ms
+seq1d-gated 2^26, top-4   91 ms        84-87 ms
+seq1d-deep 2^26, max      165 ms       164 ms
+seq1d-deep 2^26, top-4    175 ms       174 ms
+image2d 8192^2, max       45-60 ms     45-63 ms
+image2d 8192^2, top-4     54-71 ms     50-66 ms
+volume3d 512^3, max       68-70 ms     54 ms
+volume3d 512^3, top-4     144 ms       94 ms
+```
+
+3D: -22% (max) and -35% (top-4); 1D and 2D within noise. Peak memory unchanged.

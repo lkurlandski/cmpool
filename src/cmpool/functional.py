@@ -157,13 +157,22 @@ def max_pool(
         traced: Run the body as its traced graph (torch.fx) instead of calling
             it. Required for bodies that pad (conv padding, ceil_mode pools,
             constant pads): the graph applies the padding at each sample's real
-            end. The graph is a snapshot, as with `torch.jit.trace`: Python code
-            in `forward` that is not part of it (prints, counters) runs only
-            when tracing, and settings changed later are not seen. cmpool
-            rejects what it can detect (branches on train/eval mode, attribute
-            writes, hooks on the body module) and traces again when a
-            submodule or parameter is replaced. Not needed for unpadded bodies.
-            Cannot be combined with `strict=False`.
+            end. Not needed for unpadded bodies; cannot be combined with
+            `strict=False`. The graph is a snapshot, as with `torch.jit.trace`.
+            cmpool raises on train/eval branches, attribute writes during
+            tracing and hooks on the body module, and traces again when a
+            submodule, parameter or `forward` is replaced. ROUGH EDGES (not
+            detected; body-validation.md section 6):
+            1. A Python setting `forward` branches on, changed after the pool
+               was made, is ignored: the traced branch keeps running. Make a
+               new pool (`cmpool.verify` catches it on its inputs).
+            2. Python side effects in `forward` (print, logging, counters) run
+               only while tracing, not on each call.
+            3. A padded max pool window holding only padding (dilation) gives
+               -inf, as torch does.
+            4. Pools and constant pads can make outputs tie exactly; float
+               noise can then pick a different winner of equal value than
+               running the body on the whole input.
         k: None for global max pooling. An int keeps the `k` largest values
             per channel, sorted descending; the recompute pass then runs
             B * C_out * k windows.

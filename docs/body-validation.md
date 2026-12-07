@@ -193,7 +193,8 @@ one guards and recompiles). cmpool checks what it can:
   would not run; hooks on submodules run as usual). A replaced submodule, parameter or buffer, or a
   reassigned `forward`, makes cmpool trace again; if the geometry changed, the pool raises.
 
-Rough edges (not detectable; documented):
+**Rough edges** (cmpool cannot detect these; also listed in the `traced` docstring of
+`cmpool.functional.max_pool`; keep the two lists in sync):
 
 - A plain Python setting the body branches on (`self.use_x = False`), changed after construction:
   the traced branch keeps running. Make a new pool after such a change. `cmpool.verify` runs the

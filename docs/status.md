@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: M9 (padded bodies), built, awaiting review; M8b done and approved
+## Current milestone: reassess before release (D50); M9 done and approved
 
 M9 so far:
 
@@ -66,7 +66,14 @@ M9 so far:
   (geometry, tiles, recompute, lengths, API, streams), body-validation.md (P1/P2, padded
   composition and merges, support table, section 6 on the `traced=True` contract and rough
   edges), README ("Bodies"), roadmap.
-  M9 is complete pending the maintainer's review.
+- Maintainer review (2026-12-07): approved. Rough edges must be documented very explicitly, in
+  code or docs: the `traced` docstring (`functional.max_pool`) now lists them, numbered, matching
+  body-validation.md section 6. Doc fine-tuning can wait.
+
+**Next session: reassess.** Review where the project stands against `docs/scope-and-roadmap.md`
+(the "reassess before release" step, D50): what is built, deferred items, open Proposed
+decisions, rough edges, release readiness. Then propose a plan for what comes next and agree it
+with the maintainer before writing code.
 
 Milestone order from here (D50, D57): M8a (done) -> M8b
 (profile-driven optimizations) -> M9 (padded bodies; design note first) -> reassess before

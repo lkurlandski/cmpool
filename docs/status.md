@@ -28,8 +28,11 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    L40S: grid 4/8/16 from 20/45/90 ms to 15/31/62 ms, peak memory equal or lower); a dead
    check in the analysis is gone. `normalize_lengths` stays in `_reference.py` (moving it
    would make `_tiling` -> `_validation` -> `_reference` import in a cycle).
-   **Next: step 4.**
-4. Oldest supported versions: suite on torch 2.14 / Python 3.10.
+4. Done: oldest supported versions. torch 2.14.1 / Python 3.10.19 in a separate venv (recipe in
+   `docs/workflow.md`): full suite with `--all` settings passes (520, GPU and slow included);
+   ty with `--python-version 3.10` passes; both demos (eager, compile, padded, attention,
+   streaming) run. No code changes needed.
+   **Next: step 5.**
 5. Prior work: research and a page relating each part of cmpool to it; name decision (the
    survey may find clashes).
 6. Rough edges: one list in the docs, items in the docstrings they concern.

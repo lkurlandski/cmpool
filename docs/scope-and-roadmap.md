@@ -70,8 +70,8 @@ Agreed at the reassessment (2026-12-07). Done before the first public release; t
 progress are in `status.md`.
 
 - **Name**: `cmpool` is a working name; settle it and check it is free on PyPI.
-- **Supported versions**: D26 promises torch 2.14 and 2.15, Python >= 3.10; so far everything
-  ran on torch 2.15 / Python 3.13 only. Run the suite on the oldest supported pair.
+- ~~**Supported versions**~~: the full suite passes on torch 2.14 / Python 3.10 (see
+  `status.md`).
 - ~~**`-inf` winners**~~: fixed exactly (see `status.md`).
 - **Prior work**: research what else exists (constant-memory / streaming / tiled pooling,
   checkpointing, gigapixel and long-sequence methods) and write a page relating each part of

@@ -39,6 +39,22 @@ Ask before exceeding any of these.
 | Large temporary files | `/scratch` only, <= 200 GB, deleted afterwards |
 | Runs over ~10 minutes | Background, and say so first |
 
+## Oldest supported versions
+
+Before a release, run the suite on the oldest pair D26 promises, in a throwaway venv outside the
+project (the lock stays on the newest torch):
+
+```
+uv venv --python 3.10 /scratch/$USER/cmpool-oldest
+uv pip install --python /scratch/$USER/cmpool-oldest/bin/python -e . 'torch==2.14.*' \
+    pytest hypothesis numpy
+HYPOTHESIS_PROFILE=thorough OMP_NUM_THREADS=16 CUDA_VISIBLE_DEVICES=0 \
+    /scratch/$USER/cmpool-oldest/bin/python -m pytest -q -m ""
+uv run ty check --python-version 3.10 src tests
+```
+
+Delete the venv afterwards.
+
 ## Token efficiency
 
 - Keep `CLAUDE.md` short; it is loaded every session. Details live in modular docs that are read

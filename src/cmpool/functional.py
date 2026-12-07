@@ -624,7 +624,7 @@ def _merge_bins(
     # against a valid -inf. A bin this tile misses holds -inf at a position
     # offset by `_INVALID`, which the merge ranks last.
     # NOTE: the first step materializes G_last copies of the tile output.
-    values = y  # (B, C_out, *t_<d, t_d, *G_>d)
+    values = y  # (B, C_out, *t_<d, t_d, *G_>d), then (B, C_out, *t_<d, G_d, *G_>d)
     coords: Tensor | None = None  # (B, C_out, *t_<d, t_d, *G_>d, ndim - 1 - d) local coordinates
     seen: Tensor | None = None  # (B, *G_>=d): the bin holds a position of this tile
     for d in reversed(range(ndim)):
@@ -635,8 +635,8 @@ def _merge_bins(
         hits = member.any(dim=2).view(B, G, *([1] * (ndim - 1 - d)))
         seen = hits if seen is None else hits & seen.unsqueeze(1)  # (B, G_d, *G_>d)
         member = member.view(B, 1, *([1] * d), G, t, *([1] * (ndim - 1 - d)))
-        values = torch.where(member, values.unsqueeze(2 + d), -math.inf)  # G_d copies
-        values, arg, _ = _first_max(values, member, dim=3 + d)  # (B, C_out, *t_<d, G_d, *G_>d)
+        # _first_max masks non-members; its masked_fill broadcasts to G_d copies.
+        values, arg, _ = _first_max(values.unsqueeze(2 + d), member, dim=3 + d)
         if coords is None:
             coords = arg.unsqueeze(-1)
         else:

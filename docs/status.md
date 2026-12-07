@@ -15,52 +15,20 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    top-k sorts valid positions first, and invalid candidates get their flat position offset by
    2^62 so merges rank them last. Regression tests fail without the fix (7/15). Cost (L40S, one
    GPU): memory unchanged; 1D and 3D within noise; 2D max +~2%, top-4 +~4%.
-2. **In progress: test analysis.** Map edge cases to tests, fill the holes (safety net for the
-   refactors). Done so far (2026-12-07): coverage (`pytest-cov`, dev group; 91% with branches,
-   gaps mostly in `analysis.py`: whole allowlisted handlers such as `_movedim`, `_flatten`,
-   `_getattr`, functional `linear`/`layer_norm`/`embedding` and `_constant` never run); a
-   mutmut pass over functional/reductions/streaming/_geometry (2370 mutants: 1759 killed, 314
-   survived, 297 timed out; triaged: mostly equivalent, no real hole in the core math beyond
-   special values); special-value probes, which found two
-   bugs, both fixed with regression tests that fail without them:
-   - Grid bins dropped NaN across tiles (the final merge compared with `>` only); global and
-     top-k already followed `torch.max`. Now a NaN wins, ties between NaNs go to the earliest.
-   - NaN/inf junk past a sample's end gave NaN gradients (values were right): dense reductions
-     with any body, max pool with a padded body whose first layer reads junk (`0 * inf` in the
-     backward). Now input past a sample's end reads as `pad_value` (0) whenever gradients flow,
-     only in tiles that reach past the shortest sample's end. Cost (L40S): +1% on seq1d mean at
-     2^26 with zero-padded samples; with random-byte junk the embedding backward gets slower on
-     the zeros (+28%), which zero-padded data pays already. No-grad passes are unchanged.
-   The hypothesis inputs of `test_padded.py` now put NaN/inf past sample ends.
-   Matrix and prioritized gap list: `docs/experiments/test-analysis.md` (b, c done). The
-   maintainer skipped the review (e) and left the gap order to me. All five gaps filled
-   (analysis.py 84% -> 98%; special values in reductions and streams; traced sum/logsumexp and
-   3D; pad_value with grids and 2D reductions; minor checks). Step 2 is done.
-   **Step 3 in progress:** proposal (`docs/experiments/step3-proposal.md`) approved by the
-   maintainer (2026-12-07), carried out in chunks a-d. Done: a (private modules, D64), b
-   (`_tiling.py`; `normalize_lengths` stays in `_reference.py`, as `_tiling` -> `_validation`
-   -> `_reference` would import in a cycle), c (`Geometry` surface, no `device=`, D65). Next: d.
-   Inputs
-   from step 2: redundant code and a dead branch listed in `docs/experiments/test-analysis.md`.
-   Lesson from step 1: the equivalence tests draw continuous random inputs through Tanh
-   bodies (to avoid ties), so special values never reached the merges. Plan:
-   a. Coverage (`pytest-cov`, dev only) to find code no test runs, then a light mutation pass
-      (e.g. `mutmut`) on the core paths (merges, masks, tiling, recompute, streams) to find code
-      that runs but whose breakage no test notices.
-   b. A written matrix in `docs/experiments/test-analysis.md`: rows are ops (max, top-k, grid,
-      sum, mean, logsumexp, attention, streams), columns are axes (1D/2D/3D, ragged lengths per
-      dim, tile sizes incl. 1 and non-dividing, pad_value, traced/padded, host input, dtypes and
-      autocast, compile); each cell names its test or is a gap.
-   c. Edge cases to check across that matrix: special values (+-inf, NaN, exact ties, all-equal,
-      huge/tiny, float64 vs low precision); geometry limits (sample of exactly min_size, one
-      output, k equal to the valid count, grid finer than the outputs, stride > receptive field,
-      short in one dim only, batch of 1, a tile holding no valid output for some sample).
-   d. Prefer widening the shared hypothesis strategies (e.g. draw inputs with injected -inf and
-      ties, ragged lengths everywhere) over one-off tests; keep the CPU suite fast.
-   e. Show the matrix and gap list to the maintainer, then fill gaps in chunks; any bug found
-      gets a regression test that fails without its fix.
-3. Organization, simplification, API audit: one written proposal (layout, module names, what to
-   cut, API changes) for the maintainer before changing code, then refactor chunks.
+2. Done: test analysis (`docs/experiments/test-analysis.md`). Coverage (91% overall;
+   `analysis.py` 84% -> 98%), a mutmut pass (no real hole beyond special values), a matrix of ops x axes
+   with every gap filled. Special-value probes found two bugs, fixed with regression tests:
+   grid bins dropped NaN across tiles; NaN/inf junk past a sample's end gave NaN gradients (it
+   now reads as `pad_value`, 0, whenever gradients flow; +1% on seq1d mean at 2^26). Lesson:
+   continuous random inputs through Tanh bodies never reach the merges with special values.
+3. Done: organization, simplification, API audit (`docs/experiments/step3-proposal.md`,
+   approved 2026-12-07). Implementation modules are private (D64); the shared runtime lives in
+   `_tiling.py`; `Geometry`'s public surface is trimmed and the functionals lost `device=`
+   (D65); streams resolve the body once per call; the grid merge lost a copy (2D, B=4, 4096^2,
+   L40S: grid 4/8/16 from 20/45/90 ms to 15/31/62 ms, peak memory equal or lower); a dead
+   check in the analysis is gone. `normalize_lengths` stays in `_reference.py` (moving it
+   would make `_tiling` -> `_validation` -> `_reference` import in a cycle).
+   **Next: step 4.**
 4. Oldest supported versions: suite on torch 2.14 / Python 3.10.
 5. Prior work: research and a page relating each part of cmpool to it; name decision (the
    survey may find clashes).

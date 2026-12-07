@@ -1335,9 +1335,9 @@ class _Interpreter:
         x, kernel, stride, padding = bound[:4]
         dilation = bound[4] if is_max else 1
         ceil_mode = bound[5] if is_max else bound[4]
+        # NOTE: no return_indices check: torch dispatches return_indices=True to
+        # max_poolNd_with_indices, which is not allowlisted.
         x = self._tensor(node, x)
-        if is_max and bound[6]:
-            self._fail(node, "returns indices", "Use return_indices=False in the body.")
         self._channels_first(node, x, ndim)
         kernel = _tuple(kernel, ndim)
         stride = kernel if stride is None or stride == [] else _tuple(stride, ndim)

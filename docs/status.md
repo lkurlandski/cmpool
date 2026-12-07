@@ -2,20 +2,24 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Current milestone: reassess before release (D50)
+## Current milestone: release work (D63)
 
-Reassessment (2026-12-07), agreed with the maintainer:
+Reassessment done (2026-12-07): no Proposed decisions remain; M6 and other features became
+"Ideas" (`docs/scope-and-roadmap.md`), not milestones. The release work list is in the same
+file. Planned order (correctness and structure first, then docs, packaging last):
 
-- Built vs scope: everything in scope is built except tile-parallel multi-GPU (M6).
-- D31, D46, D47, D48, D58 Accepted; D54 marked superseded by D56. No Proposed decisions remain.
-- The release work list is in `docs/scope-and-roadmap.md` ("Release work").
-- Maintainer: if M6 is the last planned feature, build it before the first release rather than
-  after. If the library gets a roadmap of further features, release now and add them one by one.
-
-**Next: decide whether the library is essentially complete or needs a roadmap.** A brainstorm of
-possible directions is under discussion with the maintainer. If complete: build M6 (tile-parallel
-multi-GPU; design section 8 and open question 1), then the release work. If a roadmap: write it
-down, then the release work, with M6 and the rest after.
+1. `-inf` winners: explore a real fix (known issue below).
+2. Test analysis: map edge cases to tests, fill the holes (safety net for the refactors).
+3. Organization, simplification, API audit: one written proposal (layout, module names, what to
+   cut, API changes) for the maintainer before changing code, then refactor chunks.
+4. Oldest supported versions: suite on torch 2.14 / Python 3.10.
+5. Prior work: research and a page relating each part of cmpool to it; name decision (the
+   survey may find clashes).
+6. Rough edges: one list in the docs, items in the docstrings they concern.
+7. Real-world demos: proposal of tasks/datasets first (size, licence, server limits).
+8. User docs: README and user guide; tighten the rest for the public.
+9. Dev material to a `dev` branch, packaging, CHANGELOG, `CITATION.cff`; hosting and CI are the
+   maintainer's call.
 
 M9 (padded bodies) is done and approved; its summary follows.
 

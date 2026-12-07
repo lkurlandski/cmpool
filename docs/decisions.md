@@ -309,3 +309,9 @@ review.
   when required. *Why:* the traced graph follows the `torch.jit.trace` contract, stricter than
   `torch.compile`'s, so users opt in knowingly; naming the flag after how the body runs (not after
   padding) gives it one meaning and lets future features that need the graph reuse it.
+- **D63** (Accepted, amends D50): After the reassessment, the next step is the release work
+  (`scope-and-roadmap.md`), then the first release. M6 (tile-parallel multi-GPU), the Triton
+  kernel and other possible features are kept as "Ideas", not milestones: each is built only if
+  the maintainer picks it later. *Why:* the maintainer would build M6 before release if it were
+  the last planned feature; since there are several plausible further features, release first
+  and decide on them one by one, informed by real-world demos and users.

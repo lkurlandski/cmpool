@@ -290,7 +290,7 @@ D42):
 
 ## 11. Open questions
 
-1. Tile-parallel API shape (decide at M6, after release, D50).
+1. Tile-parallel API shape (if that idea is picked, D63).
 2. ~~Exact support for internally padded bodies (D28).~~ Built in M9 (D59-D62, `traced=True`).
 3. Dropout in max-pool bodies: rejected for now (D16); revisit if a sound approach turns up.
 4. ~~Whether to keep winner deduplication.~~ No, for now (D58).

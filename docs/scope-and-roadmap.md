@@ -61,15 +61,13 @@ Each milestone ends with tests passing and docs updated. Order after M5 set by D
   merging overlapping winner windows, an opt-in native `topk` (D46).
 - **Reassess before release** (D50): scope, deferred items, open Proposed decisions.
 - **Release**: see "Release work" below.
-- **After release** (D50): **M6, tile-parallel multi-GPU** (one huge input across devices), if
-  M8a's benchmarks show one GPU is compute-bound rather than transfer-bound, or users ask for it;
-  an optional fused Triton conv + running-max kernel.
+- **Release work**, then the first release (D63). After that, possibly items from "Ideas" below,
+  one release at a time.
 
 ## Release work
 
-Agreed at the reassessment (2026-12-07). Done before the first public release, in an order still
-to be planned. Whether M6 comes before or after it depends on whether the library gets a roadmap
-beyond M6 (see `status.md`).
+Agreed at the reassessment (2026-12-07). Done before the first public release; the order and
+progress are in `status.md`.
 
 - **Name**: `cmpool` is a working name; settle it and check it is free on PyPI.
 - **Supported versions**: D26 promises torch 2.14 and 2.15, Python >= 3.10; so far everything
@@ -98,3 +96,28 @@ beyond M6 (see `status.md`).
 - **Packaging**: metadata, version, CHANGELOG, wheel built and installed in a clean venv.
 - **Hosting and CI**: no remote yet; the maintainer sets up hosting and publishing. Hosted CPU CI
   (would supersede D32): to decide.
+
+## Ideas (not commitments)
+
+Possible directions after the first release (D63). None is in scope until the maintainer picks
+it; the real-world demos in the release work should show which ones matter. Roughly by expected
+value:
+
+1. **Select positions by a score**: the body emits a score channel plus features; return the
+   top-k positions by score with their full feature vectors, with gradients through the
+   recompute (multiple-instance learning pipelines pick patches this way). Reuses the max-pool
+   machinery.
+2. **Several pools sharing one body pass** (e.g. max plus mean over the same features), instead
+   of one full body pass per pool.
+3. **Richer attention pooling**: several queries or heads, gated attention (Ilse et al. 2018),
+   through `AttentionPool`.
+4. **Tile-parallel multi-GPU** (formerly M6): one huge input's tiles split across devices; also
+   splits host-to-device copies. API open (design section 8).
+5. **Dropout in max-pool bodies** with a mask seeded per position, so search and recompute
+   agree (D16, design open question 3).
+
+On request only:
+
+6. Streaming in 2D/3D (e.g. images read row by row).
+7. Reflect and replicate padding (none of the 1436 surveyed models use them; D61).
+8. A fused Triton conv + running-max kernel.

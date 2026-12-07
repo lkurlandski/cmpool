@@ -10,6 +10,7 @@ length, and the body sees a single input shape.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
 from typing import Literal
@@ -24,11 +25,11 @@ from cmpool._reductions import ReduceOp
 from cmpool._reductions import finish
 from cmpool._reductions import merge
 from cmpool._reductions import tile_partial
-from cmpool.functional import _body_runner
-from cmpool.functional import _merge_topk
-from cmpool.functional import _prepare
-from cmpool.functional import _run_body
-from cmpool.functional import _tile_size
+from cmpool._tiling import body_runner
+from cmpool._tiling import prepare
+from cmpool._tiling import resolve_tile_size
+from cmpool._tiling import run_body
+from cmpool.functional import merge_topk
 
 __all__ = [
     "Stream",
@@ -79,8 +80,8 @@ class Stream:
         self.strict = strict
         self.traced = traced
         self.pad_value = pad_value
-        self.per_tile = geometry.outputs_per_tile(_tile_size(geometry, tile_size))
-        self.tile_extent = geometry.input_extent(self.per_tile)[0]
+        self._per_tile = geometry.outputs_per_tile(resolve_tile_size(geometry, tile_size))
+        self._tile_extent = geometry.input_extent(self._per_tile)[0]
         self.compile_options = compile_options
         param = next(body.parameters(), None)
         self._device = None if param is None else param.device
@@ -118,7 +119,7 @@ class Stream:
         if self._tile is None:
             if self._device is None:
                 self._device = chunk.device
-            shape = (*chunk.shape[:2], self.tile_extent)
+            shape = (*chunk.shape[:2], self._tile_extent)
             # NOTE: never an inference tensor, so a stream started under
             # inference_mode can be updated in place outside it.
             with torch.inference_mode(False):
@@ -132,6 +133,7 @@ class Stream:
             )
         offset = self._length  # global input position of chunk[..., 0]
         self._length += chunk.shape[2]
+        runner = None  # resolved at the first tile this call completes
         with torch.no_grad():
             while True:
                 # NOTE: with stride > receptive field, the next tile can start
@@ -139,18 +141,19 @@ class Stream:
                 need = self._in_start(self._out_start) + self._filled - offset
                 if need >= chunk.shape[2]:
                     break
-                n = min(chunk.shape[2] - need, self.tile_extent - self._filled)
+                n = min(chunk.shape[2] - need, self._tile_extent - self._filled)
                 # NOTE: a blocking copy, so callers may reuse a (pinned) chunk buffer.
                 tile[:, :, self._filled : self._filled + n].copy_(chunk[:, :, need : need + n])
                 self._filled += n
-                if self._filled == self.tile_extent:
+                if self._filled == self._tile_extent:
                     # The tile's outputs never read past its end, so they are the
                     # same whether the input ends there or goes on.
+                    runner = runner or self._runner(tile, compiling)
                     self._state = self._fold(
-                        self._state, tile, self._out_start, None, self.tile_extent, compiling
+                        self._state, runner, tile, self._out_start, None, self._tile_extent
                     )
                     self._filled = self._advance(tile, self._out_start, self._filled)
-                    self._out_start += self.per_tile[0]
+                    self._out_start += self._per_tile[0]
 
     def _in_start(self, out_start: int) -> int:
         """
@@ -163,7 +166,7 @@ class Stream:
         Move `tile` (outputs from `out_start`, `filled` positions received) on to
         the next tile in place, keeping the input they share; returns its filled count.
         """
-        shift = self._in_start(out_start + self.per_tile[0]) - self._in_start(out_start)
+        shift = self._in_start(out_start + self._per_tile[0]) - self._in_start(out_start)
         keep = max(filled - shift, 0)
         tile[:, :, :keep] = tile[:, :, shift : shift + keep].clone()
         return keep
@@ -227,14 +230,16 @@ class Stream:
         # (which matters only for an input shorter than min_size), and outputs
         # past the end are masked.
         last = self._tile.clone()
+        runner = None
         filled, out_start = self._filled, self._out_start
         while num_outputs > out_start:
             last[:, :, filled:] = 0 if self.pad_value is None else self.pad_value
             end = length - self._in_start(out_start)
             with torch.no_grad():
-                state = self._fold(state, last, out_start, num_outputs, end, compiling)
+                runner = runner or self._runner(last, compiling)
+                state = self._fold(state, runner, last, out_start, num_outputs, end)
             filled = self._advance(last, out_start, filled)
-            out_start += self.per_tile[0]
+            out_start += self._per_tile[0]
         assert state is not None
 
         if self.op != "max":
@@ -250,39 +255,47 @@ class Stream:
             return values, indices
         return values
 
+    def _runner(self, xt: Tensor, compiling: bool) -> tuple[nn.Module, Callable[..., Tensor]]:
+        """
+        What to run on the tiles: the body or its traced graph, and the function
+        that runs it (compiled or not). Resolved once per `update` or `result`
+        call, as the pool does once per forward: the body may change in between.
+        """
+        _, _, _, _, graph = prepare(
+            self.body, xt, self.geometry, self.strict, self.traced, None, None, self._device
+        )
+        target = self.body if graph is None else graph  # see functional._max_pool
+        return target, body_runner(target, self.compile_options, compiling)
+
     def _fold(
         self,
         state: tuple[Tensor, ...] | None,
+        runner: tuple[nn.Module, Callable[..., Tensor]],
         xt: Tensor,
         out_start: int,
         num_outputs: int | None,
         end: int,
-        compiling: bool,
     ) -> tuple[Tensor, ...]:
         """
         Run the body on the full tile `xt` for the outputs from `out_start` and
         fold them into `state`. Outputs at or past `num_outputs` (None: no
         limit) are left out; `end` is the input's end relative to the tile.
         """
-        _, _, _, _, graph = _prepare(
-            self.body, xt, self.geometry, self.strict, self.traced, None, None, self._device
-        )
+        target, run = runner
         B = xt.shape[0]
-        target = self.body if graph is None else graph  # see functional._max_pool
         ends = None
-        if graph is not None:
+        if self.traced:
             ends = torch.full((B, 1), end, dtype=torch.int64, device=self._device)
-        run = _body_runner(target, self.compile_options, compiling)
-        y = _run_body(run, target, xt, self.geometry, ends)
+        y = run_body(run, target, xt, self.geometry, ends)
         offset = out_start - self._in_start(out_start) // self.geometry.stride[0]
-        y = y[:, :, offset : offset + self.per_tile[0]]
-        positions = out_start + torch.arange(self.per_tile[0], device=self._device)
-        invalid = torch.zeros(B, self.per_tile[0], dtype=torch.bool, device=self._device)
+        y = y[:, :, offset : offset + self._per_tile[0]]
+        positions = out_start + torch.arange(self._per_tile[0], device=self._device)
+        invalid = torch.zeros(B, self._per_tile[0], dtype=torch.bool, device=self._device)
         if num_outputs is not None:
             invalid |= positions >= num_outputs  # (B, P)
         if self.op == "max":
             best = None if state is None else (state[0], state[1])
             k = 1 if self.k is None else self.k
-            return _merge_topk(best, y, (out_start,), invalid, k, (1,))
+            return merge_topk(best, y, (out_start,), invalid, k, (1,))
         partial = tile_partial(self.op, y.flatten(2), invalid)
         return partial if state is None else merge(self.op, [state, partial])

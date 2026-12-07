@@ -20,7 +20,6 @@ import cmpool
 from cmpool import Geometry
 from cmpool import MaxPool
 from cmpool._reference import reference_max_pool
-from cmpool.functional import _tile_size
 from cmpool.functional import max_pool
 
 # Each layer: (kernel_size, stride, dilation).
@@ -632,16 +631,6 @@ class _ShapeRecorder(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         self.sizes.append(x.shape[-1])
         return self.conv(x)
-
-
-def test_default_tile_size_grows_with_dims_and_halo() -> None:
-    assert _tile_size(Geometry(5, 2), None) == (2**19,)
-    assert _tile_size(Geometry((5, 5), (2, 2)), None) == (2048, 2048)
-    assert _tile_size(Geometry((5,) * 3, (2,) * 3), None) == (352,) * 3
-    # A side is at least 4 halos (R - S) and at least R.
-    assert _tile_size(Geometry((1000, 5), (8, 2)), None) == (3968, 2048)
-    assert _tile_size(Geometry((400,) * 3, (400,) * 3), None) == (400,) * 3
-    assert _tile_size(Geometry(5, 2), 40) == 40
 
 
 def test_eager_body_gets_last_tile_cut_to_its_outputs() -> None:

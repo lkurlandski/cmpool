@@ -31,18 +31,18 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from cmpool._analysis import analyze
+from cmpool._analysis import refresh
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
+from cmpool._reductions import ReduceOp
+from cmpool._reductions import check_op
+from cmpool._reductions import finish
+from cmpool._reductions import merge
+from cmpool._reductions import tile_partial
 from cmpool._reference import normalize_lengths
-from cmpool.analysis import analyze
-from cmpool.analysis import refresh
-from cmpool.reductions import ReduceOp
-from cmpool.reductions import check_op
-from cmpool.reductions import finish
-from cmpool.reductions import merge
-from cmpool.reductions import tile_partial
-from cmpool.validation import probe
+from cmpool._validation import probe
 
 __all__ = [
     "max_pool",

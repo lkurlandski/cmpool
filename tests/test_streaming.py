@@ -49,7 +49,7 @@ def _pool(name: str, body: nn.Module, channels: int, **kwargs) -> cmpool.MaxPool
     return cmpool.Reduce(body, op=name, **kwargs)  # ty: ignore[invalid-argument-type]
 
 
-def _feed(stream: cmpool.streaming.Stream, x: Tensor, sizes: list[int]) -> None:
+def _feed(stream: cmpool.Stream, x: Tensor, sizes: list[int]) -> None:
     start = 0
     for t in sizes:
         stream.update(x[:, :, start : start + t])

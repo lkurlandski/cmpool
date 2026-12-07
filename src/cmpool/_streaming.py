@@ -20,15 +20,15 @@ from torch import Tensor
 from torch import nn
 
 from cmpool._geometry import Geometry
+from cmpool._reductions import ReduceOp
+from cmpool._reductions import finish
+from cmpool._reductions import merge
+from cmpool._reductions import tile_partial
 from cmpool.functional import _body_runner
 from cmpool.functional import _merge_topk
 from cmpool.functional import _prepare
 from cmpool.functional import _run_body
 from cmpool.functional import _tile_size
-from cmpool.reductions import ReduceOp
-from cmpool.reductions import finish
-from cmpool.reductions import merge
-from cmpool.reductions import tile_partial
 
 __all__ = [
     "Stream",

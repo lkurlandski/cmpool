@@ -16,8 +16,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from cmpool._geometry import Geometry
-from cmpool.reductions import AttentionPool
-from cmpool.reductions import ReduceOp
+from cmpool._reductions import AttentionPool
+from cmpool._reductions import ReduceOp
 
 __all__ = [
     "normalize_lengths",

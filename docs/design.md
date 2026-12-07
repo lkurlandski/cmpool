@@ -140,6 +140,9 @@ activations. This supersedes the custom-Function design (D17).
 
 ## 6. Public API (proposed)
 
+The public names are those in `cmpool.__all__` plus `cmpool.functional`; every other module is
+private (D64).
+
 ```python
 import cmpool
 
@@ -194,7 +197,7 @@ report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)   # pool: MaxP
 report.ok, report.max_value_err, report.index_mismatches, report.max_grad_err
 
 # Streaming inference (1D, inference only)
-stream = pool.stream()             # pool: MaxPool or Reduce
+stream = pool.stream()             # a cmpool.Stream; pool: MaxPool or Reduce
 for chunk in source:               # chunk: (B, C_in, t), arbitrary t, any device
     stream.update(chunk)
 values, idx = stream.result(return_indices=True)   # as pool(x); idx are global positions
@@ -207,7 +210,7 @@ map them to input ranges.
 ## 7. Streaming inference
 
 A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces),
-created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.streaming.Stream`, D49). It runs under
+created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.Stream`, D49). It runs under
 `no_grad` only and supports 1D only (streams are inherently 1D). A `MaxPool` with `output_size`
 cannot stream: its bins depend on the total length (D51).
 

@@ -17,9 +17,9 @@ from torch.nn import functional as F
 import cmpool
 import cmpool.functional
 from cmpool import Geometry
+from cmpool._analysis import analyze
+from cmpool._analysis import refresh
 from cmpool._reference import reference_max_pool
-from cmpool.analysis import analyze
-from cmpool.analysis import refresh
 
 ################################################################################
 # Geometry inference

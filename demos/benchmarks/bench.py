@@ -42,7 +42,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint_sequential
 
 import cmpool
-from cmpool.reductions import ReduceOp
+from cmpool._reductions import ReduceOp
 
 METHODS = ("cmpool", "naive", "checkpoint")
 TOP_K = 4

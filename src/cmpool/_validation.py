@@ -20,8 +20,8 @@ from cmpool._reference import reference_max_pool
 from cmpool._reference import reference_reduce
 
 if TYPE_CHECKING:
-    from cmpool.modules import MaxPool
-    from cmpool.modules import Reduce
+    from cmpool._modules import MaxPool
+    from cmpool._modules import Reduce
 
 __all__ = [
     "VerifyReport",
@@ -243,7 +243,7 @@ def verify(
     Returns:
         A `VerifyReport`. Does not touch any `.grad`.
     """
-    from cmpool.modules import Reduce  # NOTE: local, as modules imports this module.
+    from cmpool._modules import Reduce  # NOTE: local, as modules imports this module.
 
     mismatches = 0
     if isinstance(pool, Reduce):

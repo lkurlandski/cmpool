@@ -40,7 +40,7 @@ Bodies must be `nn.Module`s (D20). Wrap a plain function in a small module.
 
 ## 2. Layer 1: static analysis
 
-Implemented in `src/cmpool/analysis.py` (D44). Trace with `torch.fx`; an untraceable body is
+Implemented in `src/cmpool/_analysis.py` (D44). Trace with `torch.fx`; an untraceable body is
 rejected (wrap the untraceable part in a `@cmpool.local` module). Track which tensor axes are
 batch, feature or spatial through permutes, transposes, squeezes and flattens. Parameters and
 constants are evaluated for real, so a constant that varies along a spatial axis is caught as
@@ -130,7 +130,7 @@ and look like constants to the analysis; the determinism probe covers them.
 
 ## 3. Layer 2: empirical probes
 
-Black-box checks that run on the body's real weights (`cmpool.validation.probe`). Inputs are the
+Black-box checks that run on the body's real weights (`cmpool._validation.probe`). Inputs are the
 first two samples of a real batch, cropped to 6 outputs per dim (a single sample is paired with
 a shifted copy); perturbations copy values from other positions, so integer/token inputs stay
 valid without a separate input spec. Several random trials, outside autocast, tolerance 1e-3 of

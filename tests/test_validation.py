@@ -14,8 +14,8 @@ from cmpool import MaxPool
 from cmpool import Reduce
 from cmpool import verify
 from cmpool._reference import reference_max_pool
+from cmpool._validation import probe
 from cmpool.functional import max_pool
-from cmpool.validation import probe
 
 _GEOMETRY = Geometry(9, 2)
 

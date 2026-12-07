@@ -11,13 +11,13 @@ from torch import Tensor
 from torch import nn
 
 from cmpool import functional
+from cmpool._analysis import analyze
+from cmpool._analysis import refresh
 from cmpool._geometry import Geometry
-from cmpool.analysis import analyze
-from cmpool.analysis import refresh
-from cmpool.reductions import ReduceOp
-from cmpool.reductions import check_op
-from cmpool.streaming import Stream
-from cmpool.validation import probe
+from cmpool._reductions import ReduceOp
+from cmpool._reductions import check_op
+from cmpool._streaming import Stream
+from cmpool._validation import probe
 
 __all__ = [
     "MaxPool",
@@ -121,7 +121,7 @@ class MaxPool(nn.Module):
         Start streaming inference over a 1D input that arrives in chunks.
 
         Returns:
-            A `cmpool.streaming.Stream`: feed it with `stream.update(chunk)`,
+            A `cmpool.Stream`: feed it with `stream.update(chunk)`,
             then `stream.result(return_indices=...)` gives what `forward`
             would on the concatenated chunks. Runs under no_grad.
 

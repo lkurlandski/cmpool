@@ -16,14 +16,13 @@ from torch import nn
 from torch._dynamo.testing import CompileCounter
 
 import cmpool
-import cmpool.streaming
 from cmpool import Geometry
+from cmpool._analysis import analyze
+from cmpool._reductions import ReduceOp
 from cmpool._reference import reference_max_pool
 from cmpool._reference import reference_reduce
-from cmpool.analysis import analyze
 from cmpool.functional import max_pool
 from cmpool.functional import reduce
-from cmpool.reductions import ReduceOp
 
 _CONV = {1: nn.Conv1d, 2: nn.Conv2d}
 _MAX = {1: nn.MaxPool1d, 2: nn.MaxPool2d}
@@ -361,7 +360,7 @@ def test_verify_accepts_a_traced_pool() -> None:
 ################################################################################
 
 
-def _feed(stream: cmpool.streaming.Stream, x: Tensor, sizes: list[int]) -> None:
+def _feed(stream: cmpool.Stream, x: Tensor, sizes: list[int]) -> None:
     start = 0
     for t in sizes:
         stream.update(x[:, :, start : start + t])

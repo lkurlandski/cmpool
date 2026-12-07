@@ -16,9 +16,9 @@ from torch._dynamo.testing import CompileCounter
 import cmpool
 from cmpool import AttentionPool
 from cmpool import Geometry
+from cmpool._reductions import ReduceOp
 from cmpool._reference import reference_reduce
 from cmpool.functional import reduce
-from cmpool.reductions import ReduceOp
 
 # Each layer: (kernel_size, stride, dilation).
 _layer = st.tuples(st.integers(1, 5), st.integers(1, 3), st.integers(1, 2))

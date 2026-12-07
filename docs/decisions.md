@@ -315,3 +315,10 @@ review.
   the maintainer picks it later. *Why:* the maintainer would build M6 before release if it were
   the last planned feature; since there are several plausible further features, release first
   and decide on them one by one, informed by real-world demos and users.
+- **D64** (Accepted, release step 3): Implementation modules are private (`_analysis`,
+  `_modules`, `_reductions`, `_streaming`, `_validation`, `_tiling`, plus `_geometry` and
+  `_reference`). The public API is the top-level names (`MaxPool`, `Reduce`, `AttentionPool`,
+  `Geometry`, `local`, `verify`, `VerifyReport`, `Stream`) and `cmpool.functional`. `Stream` is
+  exported for type hints; streams are made only by `pool.stream()`. *Why:* one import path per
+  name, and internals can move after release without breaking users
+  (`docs/experiments/step3-proposal.md`).

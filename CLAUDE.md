@@ -67,21 +67,21 @@ never in the installed package.
 ## Layout (tentative)
 
 Module boundaries follow `docs/style.md` (few, loosely coupled modules that are useful on their
-own); expect this list to shrink.
+own). Implementation modules are private; users import only top-level names and `functional`
+(D64).
 
 ```
 src/cmpool/
-  __init__.py
+  __init__.py         # the public API: top-level names plus `functional`
+  functional.py       # max_pool / reduce functional core
   _geometry.py        # pure-Python RF/stride/tiling math (no torch)
   _reference.py       # naive reference semantics (test oracle, used by verify)
-  tiling.py           # tile iteration, halos, host->device transfer
-  functional.py       # max_pool / reduce functional core
-  modules.py          # MaxPool, Reduce nn.Module wrappers
-  reductions.py       # dense reductions (per-tile checkpointing)
-  streaming.py        # streaming inference
-  distributed.py      # multi-GPU helpers
-  analysis.py         # static analysis (fx), @cmpool.local
-  validation.py       # probes, verify
+  _tiling.py          # setup, tile runs, host->device transfer, body runner
+  _modules.py         # MaxPool, Reduce nn.Module wrappers
+  _reductions.py      # dense reduction ops, AttentionPool
+  _streaming.py       # streaming inference
+  _analysis.py        # static analysis (fx), @cmpool.local
+  _validation.py      # probes, verify
 tests/
 demos/
   seq1d/

@@ -77,6 +77,18 @@ measured gain in the benchmark, or it is dropped.
    - Dense reductions run each tile's forward twice (D47); look only for simple savings.
    Profile first, pick the largest simple win, measure, keep or drop.
 
+M8b so far (2026-12-07; GPUs all held by another user, so CPU measurements only, in
+`docs/experiments/m8b-profile.md`):
+
+- Winner deduplication: dropped (D58, Proposed). 97-100% of winner windows are distinct on the
+  benchmark inputs.
+- Host staging: no change. A strided tile slice copies at 75-100% of memcpy speed on the CPU;
+  the 3D cost is likely PCIe times the halo/padding volume. Confirm with a 3D profile on an idle
+  GPU.
+- Dense reductions: nothing simple to save.
+- Still to do, needs a free GPU: item 1 (2D/3D rerun with D56 tiles) and the 3D profile above.
+  If that profile shows no light win, M8b ends with no library changes and M9 starts.
+
 ## M7 (adaptive grid): done and approved by the maintainer
 
 M7 plan (D51): (1) `functional.max_pool(output_size=)` and the reference, with

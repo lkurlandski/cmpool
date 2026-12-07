@@ -275,3 +275,7 @@ review.
 - **D57** (Accepted, amends D50): M8b (profile-driven optimizations) comes before M9 (padded
   bodies). Optimizations stay light: each must be simple, robust to future changes, and show a
   measured gain. *Why:* the maintainer's call after the M8a results.
+- **D58** (Proposed): No winner deduplication in the recompute for now (D31 stands: one window
+  per winner). *Why:* on the benchmark inputs 97-100% of winner windows are distinct
+  (`docs/experiments/m8b-profile.md`), so it cannot show the measured gain D57 asks for. Revisit
+  if a trained model shows many shared winners.

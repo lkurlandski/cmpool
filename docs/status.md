@@ -15,12 +15,12 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    top-k sorts valid positions first, and invalid candidates get their flat position offset by
    2^62 so merges rank them last. Regression tests fail without the fix (7/15). Cost (L40S, one
    GPU): memory unchanged; 1D and 3D within noise; 2D max +~2%, top-4 +~4%.
-2. Done: test analysis (`docs/experiments/test-analysis.md`). Coverage (91% overall;
-   `analysis.py` 84% -> 98%), a mutmut pass (no real hole beyond special values), a matrix of ops x axes
-   with every gap filled. Special-value probes found two bugs, fixed with regression tests:
-   grid bins dropped NaN across tiles; NaN/inf junk past a sample's end gave NaN gradients (it
-   now reads as `pad_value`, 0, whenever gradients flow; +1% on seq1d mean at 2^26). Lesson:
-   continuous random inputs through Tanh bodies never reach the merges with special values.
+2. Done: test analysis (`docs/experiments/test-analysis.md`). Coverage (91% overall; `analysis.py`
+   84% -> 98%), a mutmut pass (no real hole beyond special values), a matrix of ops x axes with
+   every gap filled. Special-value probes found two bugs, fixed with regression tests: grid bins
+   dropped NaN across tiles; NaN/inf junk past a sample's end gave NaN gradients (it now reads as
+   `pad_value`, 0, whenever gradients flow; +1% on seq1d mean at 2^26). Lesson: continuous random
+   inputs through Tanh bodies never reach the merges with special values.
 3. Done: organization, simplification, API audit (`docs/experiments/step3-proposal.md`,
    approved 2026-12-07). Implementation modules are private (D64); the shared runtime lives in
    `_tiling.py`; `Geometry`'s public surface is trimmed and the functionals lost `device=`

@@ -181,7 +181,10 @@ def test_max_pool_with_tying_layers_matches_reference_values(
                     torch.testing.assert_close(at, v[b, c, j], rtol=0, atol=1e-12)
 
 
-@given(data=st.data(), ndim=st.sampled_from([1, 2]), name=st.sampled_from(["mean", "attention"]))
+_names = st.sampled_from(["sum", "mean", "logsumexp", "attention"])
+
+
+@given(data=st.data(), ndim=st.sampled_from([1, 2]), name=_names)
 def test_reduce_matches_reference(data: st.DataObject, ndim: int, name: str) -> None:
     body = data.draw(_body(ndim, ties=True), label="body")
     geometry = _analyzed(body)
@@ -189,7 +192,7 @@ def test_reduce_matches_reference(data: st.DataObject, ndim: int, name: str) -> 
         return
     x, lengths = _inputs(data, geometry, batch=2)
     tile = tuple(data.draw(st.integers(1, 40 if ndim == 1 else 14)) for _ in range(ndim))
-    op: ReduceOp = "mean"
+    op: ReduceOp = name  # ty: ignore[invalid-assignment]
     if name == "attention":
         op = cmpool.AttentionPool(4).double()
         with torch.no_grad():
@@ -197,9 +200,9 @@ def test_reduce_matches_reference(data: st.DataObject, ndim: int, name: str) -> 
     x.requires_grad_()
     v = reduce(body, x, op=op, traced=True, lengths=lengths, tile_size=tile)
     rv = reference_reduce(body, x, op=op, lengths=lengths, geometry=geometry)
-    torch.testing.assert_close(v, rv, rtol=0, atol=1e-12)
+    torch.testing.assert_close(v, rv, rtol=1e-12, atol=1e-12)
     for g, rg in zip(_grads(body, x, v), _grads(body, x, rv), strict=True):
-        torch.testing.assert_close(g, rg, rtol=0, atol=1e-12)
+        torch.testing.assert_close(g, rg, rtol=1e-12, atol=1e-12)
 
 
 def test_resnet_style_2d_body_matches_reference() -> None:
@@ -218,6 +221,29 @@ def test_resnet_style_2d_body_matches_reference() -> None:
     torch.testing.assert_close(v, rv, rtol=0, atol=1e-12)
     for g, rg in zip(_grads(body, x, v), _grads(body, x, rv), strict=True):
         torch.testing.assert_close(g, rg, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("mode", [{"k": 2}, {"output_size": (2, 1, 2)}, {"op": "logsumexp"}])
+def test_3d_body_matches_reference(mode) -> None:
+    """Padded conv, ceil_mode max pool and a "same" conv in 3D, ragged, many tiles."""
+    torch.manual_seed(0)
+    body = nn.Sequential(
+        nn.Conv3d(2, 3, 3, padding=1), nn.Tanh(), nn.MaxPool3d(2, ceil_mode=True),
+        nn.Conv3d(3, 3, 2, padding="same"),
+    ).double().eval()  # fmt: skip
+    x = torch.randn(2, 2, 11, 9, 10, dtype=torch.float64, requires_grad=True)
+    lengths = torch.tensor([[11, 9, 10], [5, 9, 3]])
+    if "op" in mode:
+        v = reduce(body, x, traced=True, lengths=lengths, tile_size=2, **mode)
+        rv = reference_reduce(body, x, lengths=lengths, **mode)
+    else:
+        v, i = max_pool(body, x, traced=True, lengths=lengths, tile_size=2, return_indices=True,
+                        **mode)  # fmt: skip
+        rv, ri = reference_max_pool(body, x, lengths=lengths, **mode)
+        assert torch.equal(i, ri)
+    torch.testing.assert_close(v, rv, rtol=1e-12, atol=1e-12)
+    for g, rg in zip(_grads(body, x, v), _grads(body, x, rv), strict=True):
+        torch.testing.assert_close(g, rg, rtol=1e-12, atol=1e-12)
 
 
 def test_outputs_that_read_only_padding() -> None:

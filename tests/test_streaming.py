@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 import torch
@@ -121,6 +123,38 @@ def test_short_input_with_pad_value_matches_forward(name, n) -> None:
     stream = pool.stream()
     _feed(stream, x, [1])
     _assert_stream_matches_forward(pool, stream, x)
+
+
+@pytest.mark.parametrize("pattern", ["all_neg_inf", "neg_inf_run", "pos_inf", "both_inf", "nan"])
+@pytest.mark.parametrize("name", ["max", "top3", "sum", "mean", "logsumexp", "attention"])
+def test_special_values_match_forward(pattern, name) -> None:
+    body = nn.Conv1d(2, 2, 1, groups=2, bias=False).double()
+    nn.init.ones_(body.weight)
+    torch.manual_seed(0)
+    x = torch.randn(2, 2, 40, dtype=torch.float64)
+    if pattern == "all_neg_inf":
+        x[:] = -math.inf
+    elif pattern == "neg_inf_run":
+        x[0, :, 5:30] = -math.inf
+        x[1] = -math.inf
+    elif pattern == "pos_inf":
+        x[..., ::7] = math.inf
+    elif pattern == "both_inf":
+        x[..., ::5] = math.inf
+        x[..., 2::5] = -math.inf
+    else:
+        x[..., 3::11] = math.nan
+    pool = _pool(name, body, 2, tile_size=3)
+    stream = pool.stream()
+    _feed(stream, x, [4, 9, 1])
+    with torch.no_grad():
+        if isinstance(pool, cmpool.MaxPool):
+            values, indices = pool(x, return_indices=True)
+            stream_values, stream_indices = stream.result(return_indices=True)
+            assert torch.equal(stream_indices, indices)
+        else:
+            values, stream_values = pool(x), stream.result()
+    torch.testing.assert_close(stream_values, values, rtol=1e-12, atol=1e-12, equal_nan=True)
 
 
 def test_ties_go_to_the_earliest_position() -> None:

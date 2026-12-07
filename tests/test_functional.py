@@ -395,20 +395,23 @@ def test_short_sample_raises_without_pad_value() -> None:
         max_pool(_body(layers, 2, 0), x, geometry=_geometry(layers), lengths=torch.tensor([30, 8]))
 
 
+@pytest.mark.parametrize("mode", [{}, {"output_size": (3,)}])
 @pytest.mark.parametrize("n", [3, 30])
-def test_pad_value_matches_reference(n) -> None:
+def test_pad_value_matches_reference(n, mode) -> None:
     # n=3: the whole input is shorter than the receptive field.
     layers = [(5, 2, 1), (3, 1, 1)]  # R = 9
     torch.manual_seed(0)
     x = torch.randn(3, 2, n, dtype=torch.float64)
     lengths = torch.tensor([n, 2, min(n, 9)])
     _assert_matches_reference(
-        _body(layers, 2, 0), x, _geometry(layers), lengths=lengths, pad_value=0.5, tile_size=4
-    )
+        _body(layers, 2, 0), x, _geometry(layers), lengths=lengths, pad_value=0.5, tile_size=4,
+        **mode,
+    )  # fmt: skip
 
 
+@pytest.mark.parametrize("mode", [{}, {"output_size": (2, 3)}])
 @pytest.mark.parametrize("width", [7, 3])
-def test_pad_value_matches_reference_2d(width) -> None:
+def test_pad_value_matches_reference_2d(width, mode) -> None:
     # width=3: the whole input is narrower than the receptive field.
     layers = [(3, 1, 1), (2, 2, 1)]  # R = 4
     torch.manual_seed(0)
@@ -421,6 +424,7 @@ def test_pad_value_matches_reference_2d(width) -> None:
         lengths=lengths,
         pad_value=-1.0,
         tile_size=3,
+        **mode,
     )
 
 
@@ -513,6 +517,13 @@ def test_geometry_is_inferred_when_omitted() -> None:
     values, indices = max_pool(body, x, return_indices=True)
     expected = max_pool(body, x, geometry=_geometry(layers), return_indices=True)
     assert torch.equal(values, expected[0]) and torch.equal(indices, expected[1])
+
+
+@pytest.mark.parametrize(("shape", "geometry"), [((2, 50), None), ((1, 2, 5, 50), Geometry(5))])
+def test_input_with_wrong_spatial_dims_raises(shape, geometry) -> None:
+    body = nn.Conv1d(2, 2, 5).double()
+    with pytest.raises(ValueError, match="Expected input of shape"):
+        max_pool(body, torch.randn(*shape, dtype=torch.float64), geometry=geometry)
 
 
 def test_geometry_contradicting_the_body_raises() -> None:

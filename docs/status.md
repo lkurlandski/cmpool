@@ -33,8 +33,11 @@ file. Planned order (correctness and structure first, then docs, packaging last)
      the zeros (+28%), which zero-padded data pays already. No-grad passes are unchanged.
    The hypothesis inputs of `test_padded.py` now put NaN/inf past sample ends.
    Matrix and prioritized gap list: `docs/experiments/test-analysis.md` (b, c done). The
-   maintainer skipped the review (e) and left the gap order to me. Gap 1 (analysis.py) done.
-   **Next: gaps 2-5** in that file.
+   maintainer skipped the review (e) and left the gap order to me. All five gaps filled
+   (analysis.py 84% -> 98%; special values in reductions and streams; traced sum/logsumexp and
+   3D; pad_value with grids and 2D reductions; minor checks). Step 2 is done.
+   **Next: step 3** (organization, simplification, API audit: written proposal first). Inputs
+   from step 2: redundant code and a dead branch listed in `docs/experiments/test-analysis.md`.
    Lesson from step 1: the equivalence tests draw continuous random inputs through Tanh
    bodies (to avoid ties), so special values never reached the merges. Plan:
    a. Coverage (`pytest-cov`, dev only) to find code no test runs, then a light mutation pass

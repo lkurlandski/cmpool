@@ -52,11 +52,11 @@ test_functional, `red` = test_reductions, `pad` = test_padded, `str` = test_stre
 | 2D, ragged per dim | H fn | H fn | H fn | H red | H red | H red | H red | n/a |
 | 3D, ragged per dim | H fn | H fn | H fn | H red | H red | H red | H red | n/a |
 | batch of 1 | H 1D | H 1D | H 1D | H 1D | H 1D | H 1D | H 1D | H |
-| pad_value (short samples) | P 1D, 2D | - | - | P 1D | P 1D | P 1D | P 1D | P |
-| traced (padded body) 1D/2D | H pad | H pad | H pad | - | H pad | - | H pad | H max/top3/mean |
-| traced 3D | - | - | - | - | - | - | - | n/a |
+| pad_value | P 1D, 2D | n/a (k=1) | P 1D, 2D | P 1D, 2D | P 1D, 2D | P 1D, 2D | P 1D, 2D | P |
+| traced 1D/2D | H pad | H pad | H pad | H pad | H pad | H pad | H pad | H max/top3/mean |
+| traced 3D | - | P pad | P pad | - | - | P pad | - | n/a |
 | ties | P 1D, 2D | P 2D | P 2D | n/a | n/a | n/a | n/a | P |
-| NaN / +-inf values | P 1D, 2D | P | P | - | - | - | - | - |
+| NaN / +-inf values | P 1D, 2D | P | P | P red | P red | P red | P red | P str (all 6) |
 | NaN/inf past ends | H pad | H pad | H pad | P red, H pad | H pad | P red | P red, H pad | n/a |
 | host input (memmap/pinned) | P CPU, GPU | P GPU 2D | - | - | P memmap | P GPU | P GPU | P |
 | autocast | P CPU, GPU | - | P | - | - | - | P | P top3, attention |
@@ -80,13 +80,16 @@ up to 3 with kernels from 1). Batch of 1 is drawn in 1D only.
    `_unbind`, `_getattr`, `_size`, `_dim`, functional `linear`, `layer_norm`, `embedding`,
    `_constant`, and branches of `_cat`, `_permute`, `_getitem`, `_reduce`, `_pool`. Each needs a
    body that uses it, accepted with the right geometry and matching the reference, or rejected.
-2. Special values in reductions (`+-inf`, NaN as values; logsumexp of an all-`-inf` tile or
-   sample) and in streams: probes pass, no test pins it. Add to a shared special-value test.
-3. Traced reductions `sum` and `logsumexp` (cheap: widen the `sampled_from` in `pad`); traced 3D
-   (one constructed test).
-4. `pad_value` with top-k and grid, and in 2D for reductions (one parametrized test each).
-5. Minor: input-ndim check, `reduce` with a contradicting geometry, `AttentionPool(1)`, CPU check
-   that partials run outside autocast.
+2. Done: special values (all `-inf`, runs of `-inf` over whole tiles and samples, `+inf`, both
+   infinities, NaN) for every reduction against the reference, and for all six stream ops against
+   the forward. Values only: with non-finite outputs torch's own gradients are NaN or arbitrary.
+3. Done: traced `sum` and `logsumexp` join the padded hypothesis test; one traced 3D body (padded
+   conv, ceil_mode max pool, "same" conv) for top-k, grid and logsumexp, with gradients.
+4. Done: `pad_value` with grids in 1D and 2D, and in 2D for every reduction. Top-k with
+   `pad_value` is only k = 1: a padded sample has one output.
+5. Done: input-ndim check, `reduce` with a contradicting geometry, `AttentionPool(1)` (equals the
+   mean). The autocast mutant in `tile_partial` is equivalent: partials use elementwise ops and
+   sums, which autocast does not downcast, and the output dtype is tested.
 
 Not planned: host input, autocast, compile and memory for every op. Those paths are shared by
 all ops (`_run_tile`, `_body_runner`, `tile_partial`), and one or two ops per path exercise them.

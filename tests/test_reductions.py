@@ -181,6 +181,18 @@ def test_tiles_without_valid_positions_give_finite_gradients(name) -> None:
     assert all(g is not None and torch.isfinite(g).all() for g in grads)
 
 
+@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", "attention"])
+def test_pad_value_matches_reference_2d(name) -> None:
+    # Sample 1 is short in dim 0 only, sample 2 in both; the input is narrower than R in dim 1.
+    layers = [(3, 1, 1), (2, 2, 1)]  # R = 4
+    body = _body(layers, 2, 0, ndim=2)
+    x = torch.randn(3, 2, 10, 3, dtype=torch.float64)
+    _assert_matches_reference(
+        body, x, _op(name, 4), geometry=_geometry(layers, ndim=2),
+        lengths=torch.tensor([[10, 3], [2, 3], [1, 1]]), pad_value=-1.0, tile_size=3,
+    )  # fmt: skip
+
+
 @pytest.mark.parametrize("junk", [math.nan, math.inf])
 @pytest.mark.parametrize("name", ["sum", "logsumexp", "attention"])
 def test_non_finite_input_past_the_end_leaves_gradients_finite(junk, name) -> None:
@@ -194,6 +206,43 @@ def test_non_finite_input_past_the_end_leaves_gradients_finite(junk, name) -> No
         body, x, _op(name, 4), geometry=_geometry(layers), lengths=torch.tensor([60, 17]),
         tile_size=8,
     )  # fmt: skip
+
+
+def _special(n: int, pattern: str) -> Tensor:
+    """
+    (2, 2, n) input holding special values; sample 1 is cut to n // 3 by lengths.
+    """
+    torch.manual_seed(0)
+    x = torch.randn(2, 2, n, dtype=torch.float64)
+    if pattern == "all_neg_inf":
+        x[:] = -math.inf
+    elif pattern == "neg_inf_run":  # whole tiles of -inf, and all of sample 1
+        x[0, :, 5:30] = -math.inf
+        x[1] = -math.inf
+    elif pattern == "pos_inf":
+        x[..., ::7] = math.inf
+    elif pattern == "both_inf":
+        x[..., ::5] = math.inf
+        x[..., 2::5] = -math.inf
+    else:
+        x[..., 3::11] = math.nan
+    return x
+
+
+@pytest.mark.parametrize("pattern", ["all_neg_inf", "neg_inf_run", "pos_inf", "both_inf", "nan"])
+@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", "attention"])
+@pytest.mark.parametrize("tile_size", [1, 3, None])
+def test_special_values_match_reference(pattern, name, tile_size) -> None:
+    # Values only: with non-finite outputs torch's own gradients are NaN or
+    # arbitrary, and a tiled combine need not reproduce them.
+    body = nn.Conv1d(2, 2, 1, groups=2, bias=False).double()
+    nn.init.ones_(body.weight)
+    x = _special(40, pattern)
+    lengths = torch.tensor([40, 13])
+    op = _op(name, 2)
+    v = reduce(body, x, op=op, lengths=lengths, tile_size=tile_size)
+    rv = reference_reduce(body, x, op=op, lengths=lengths, geometry=Geometry(1))
+    torch.testing.assert_close(v, rv, rtol=1e-12, atol=1e-12, equal_nan=True)
 
 
 @pytest.mark.parametrize("tile_size", [1, 7, 23, 1000, None])
@@ -299,6 +348,19 @@ def test_attention_pool_with_wrong_channels_raises() -> None:
 def test_attention_pool_rejects_bad_channels(channels) -> None:
     with pytest.raises(ValueError, match="channels"):
         AttentionPool(channels)
+
+
+def test_attention_pool_over_one_channel_is_the_mean() -> None:
+    body = nn.Conv1d(2, 1, 3).double()
+    x = torch.randn(2, 2, 30, dtype=torch.float64)
+    torch.testing.assert_close(
+        reduce(body, x, op=AttentionPool(1).double()), reduce(body, x, op="mean")
+    )
+
+
+def test_geometry_contradicting_the_body_raises() -> None:
+    with pytest.raises(ValueError, match="does not match"):
+        reduce(_body([(5, 2, 1)], 2, 0), torch.randn(1, 2, 50).double(), geometry=Geometry(5, 1))
 
 
 def test_short_sample_raises_without_pad_value() -> None:

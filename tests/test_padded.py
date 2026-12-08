@@ -245,6 +245,22 @@ def test_3d_body_matches_reference(mode) -> None:
         torch.testing.assert_close(g, rg, rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("dtype", [torch.uint16, torch.uint32, torch.uint64])
+def test_ragged_unsigned_input_with_a_padded_body(dtype: torch.dtype) -> None:
+    """Fill past each sample's end works for dtypes without masked_fill (16-bit images)."""
+    torch.manual_seed(0)
+
+    class Scale(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x.double() / 1000
+
+    body = nn.Sequential(Scale(), nn.Conv2d(1, 3, 3, padding=1), nn.Tanh()).double()
+    x = torch.randint(0, 60_000, (2, 1, 20, 17), dtype=torch.int32)
+    lengths = torch.tensor([[20, 17], [9, 12]])
+    for pool in (cmpool.MaxPool(body, traced=True, tile_size=8), cmpool.Reduce(body, traced=True)):
+        torch.testing.assert_close(pool(x.to(dtype), lengths=lengths), pool(x, lengths=lengths))
+
+
 def test_outputs_that_read_only_padding() -> None:
     """A right pad wider than the receptive field: the last outputs see only padding."""
     body = nn.Sequential(nn.Conv1d(1, 2, 3), nn.ConstantPad1d((0, 4), 1.5), nn.Conv1d(2, 2, 1))

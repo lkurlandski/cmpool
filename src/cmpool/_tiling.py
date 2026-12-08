@@ -241,9 +241,7 @@ def run_tile(
         pad += [0, e - (b - a)]
     xt = F.pad(xt, pad)
     if fill is not None and fill.needed() and fill.reaches(tile.in_start, tile_extent):
-        xt = xt.masked_fill(
-            beyond(tile.in_start, fill.limits, tile_extent).unsqueeze(1), fill.value
-        )
+        xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
     if ends is not None:
         ends = _relative(ends, tile.in_start)
     y = run_body(run, body, xt, plan.geometry, ends)
@@ -272,6 +270,18 @@ def _tile_input(x: Tensor, tile: Tile) -> Tensor:
     The part of `x` a tile reads (cut at the end of `x`), as a view.
     """
     return x[(slice(None), slice(None), *map(slice, tile.in_start, _tile_stop(x, tile)))]
+
+
+def fill_beyond(
+    x: Tensor, starts: Tensor | Sequence[int], limits: Tensor, shape: Sequence[int], value: float
+) -> Tensor:
+    """
+    `x` (U, C, *shape) with the positions `beyond` marks set to `value`.
+
+    NOTE: torch.where, not masked_fill, which torch lacks for uint16, uint32 and uint64.
+    """
+    mask = beyond(starts, limits, shape).unsqueeze(1)
+    return torch.where(mask, x.new_full((), value), x)
 
 
 def beyond(starts: Tensor | Sequence[int], limits: Tensor, shape: Sequence[int]) -> Tensor:

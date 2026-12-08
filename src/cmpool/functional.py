@@ -37,6 +37,7 @@ from cmpool._reductions import tile_partial
 from cmpool._tiling import Fill
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
+from cmpool._tiling import fill_beyond
 from cmpool._tiling import prefetch
 from cmpool._tiling import prepare
 from cmpool._tiling import run_body
@@ -747,7 +748,7 @@ def _recompute(
     # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
     if fill is not None and fill.needed() and (geometry.padded or fill.padded):
         limits = fill.limits.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
-        windows = windows.masked_fill(beyond(starts, limits, size).unsqueeze(1), fill.value)
+        windows = fill_beyond(windows, starts, limits, size, fill.value)
     if ends is not None:
         ends = ends.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim) - starts
 

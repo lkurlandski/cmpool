@@ -26,8 +26,8 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Running (started 2026-12-08, about 19 h): the maintainer's `demos/run_all.sh` in tmux, on
   one GPU (likely GPU 3); results in `/scratch/$USER/cmpool-demos/results/`. Pick a different
   free GPU for other work and leave that one alone.
-- Done on branch `d77` (worktree `../ConstantMemoryPooling-d77`, so the running demos keep
-  the committed code; fast-forward `main` when they finish): max pooling by tile checkpointing,
+- Done (D77, D78; merged into `main` during the demo run, after genome1d cmpool-attention
+  started; later steps run it, with the same window path as before): max pooling by tile checkpointing,
   `algorithm="windows"` (default) or `"tiles"` (D77, D78: no automatic choice), guide section 1
   on how each algorithm saves memory, limits and design updated. ResNet-18 to `layer4`, 2 x 12
   Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70 GiB, 0.67 s); windows OOM. Benchmarks and demos

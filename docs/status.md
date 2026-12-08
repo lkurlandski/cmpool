@@ -2,6 +2,43 @@
 
 Updated at the end of every work chunk. Keep it short.
 
+## Overnight run (maintainer away, started 2026-12-07 night)
+
+Instruction: finish as much of the remaining release work (steps 6-9 below) as possible without
+feedback, and stop short of anything public or irreversible. Follow "Working without the
+maintainer" in `docs/workflow.md`. Order and scope:
+
+1. **Step 6, rough edges.** One list in the user docs (e.g. a "Limits" section or
+   `docs/limits.md`), each item also in the docstring it concerns. Sources: body-validation.md
+   (rejections, section 6), design.md, the `traced` docstring, test-analysis.md, the torch
+   version findings (step 4 above). Commit.
+2. **Step 7a, benchmark review.** The benchmarks should be synthetic and measure the library
+   alone; today their bodies are the demo bodies (D52), e.g. the byte `nn.Embedding` in
+   `seq1d-*`, whose backward speed depends on the data. Write a short proposal in
+   `docs/experiments/` (what changes, why), then implement library-only bodies with continuous
+   random input (keep the demo-body cases only if clearly labeled). Rerun only if needed to keep
+   numbers honest: background, one free GPU per D55, say so in the log. Commit per chunk.
+3. **Step 7b, real-world demos: proposal only.** Tasks/datasets (size, licence, download,
+   server limits, what each shows, baselines usable later as a paper evaluation: naive,
+   checkpointing, Streaming CNN, IPS). No downloads, no implementation; maintainer decides.
+4. **Step 8, user docs.** README (install, quickstarts for 1D and 2D, choosing a pool, costs,
+   limits, link to prior-work and limits) and a user guide separate from the design docs. Every
+   code snippet in them must run: add a test that executes them (CPU). Tighten design docs only
+   where they are wrong or public-facing.
+5. **Step 9, packaging, local only.** pyproject metadata (classifiers, URLs left as TODO),
+   `CHANGELOG.md`, `CITATION.cff` (author fields as TODO placeholders: no personal data),
+   build sdist and wheel, install the wheel in a clean venv on `/scratch` and run the tests
+   against it; delete the venv. For the dev-material move, write the plan only (which files
+   leave the public tree, how history is kept, no squash); do not execute it.
+6. If time remains: re-read the public-facing docs end to end as a new user would and fix what
+   is unclear; then run `scripts/check.sh --all` (background) as the final check.
+
+Not allowed tonight: pushing, creating remotes, uploading anywhere (PyPI, artifact hosts),
+deleting history, changing Accepted decisions, using more than one GPU.
+
+End with a **Morning report** section here: what was done (commits), decisions taken (each
+logged as Proposed in decisions.md), questions for the maintainer, anything skipped and why.
+
 ## Current milestone: release work (D63)
 
 Reassessment done (2026-12-07): no Proposed decisions remain; M6 and other features became

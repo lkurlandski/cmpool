@@ -39,6 +39,19 @@ Ask before exceeding any of these.
 | Large temporary files | `/scratch` only, <= 200 GB, deleted afterwards |
 | Runs over ~10 minutes | Background, and say so first |
 
+## Working without the maintainer
+
+When asked to work unattended (e.g. overnight):
+
+- Keep going instead of waiting. Where you would normally ask, pick the option you would
+  recommend, log it in `decisions.md` as **Proposed** with the alternative, and continue.
+- Don't build on a choice that touches the public API, semantics or scope: write the proposal,
+  then move to other work. Docs, tests, internal refactors and local packaging are fine.
+- Nothing irreversible or outward-facing: no push, remote, upload or history rewrite.
+- Same resource limits; check `nvidia-smi` before GPU work and use one free GPU.
+- Commit each chunk with `scripts/check.sh` passing; keep `status.md` current, so a cleared
+  session can resume from it.
+
 ## Oldest supported versions
 
 Before a release, run the suite on the oldest pair D26 promises, in a throwaway venv outside the

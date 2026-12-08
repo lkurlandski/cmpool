@@ -93,8 +93,7 @@ body, so **2048^2** (the old default). 3D, measured on GPU 2 (`results/tiles/con
 384^3 is the fastest for both and needs 40% of 512^3's memory: **384^3**. Final defaults:
 2^20, 2048^2, 384^3.
 
-The first rerun of the 2D and 3D benchmarks with these defaults (GPU 2) ran while another
-user's jobs loaded the CPU (load average about 30) and was discarded: cmpool copies tiles from
-host memory, so it slowed more than naive (2D max at 16384^2: 332 ms against 272-281 ms in
-quiet runs with the same tile). The 3D tile comparison above ran at the start of that load,
-but its four tiles ran back to back, and 352^3 and 512^3 came within 3-5% of the quiet sweep.
+Other users' jobs load the server's CPUs to varying degrees (D55 asks only for a free GPU).
+cmpool copies tiles from host memory, so host load slows it more than naive: one 2D rerun under
+heavy load (load average about 30) gave 332 ms for max at 16384^2, against 272-281 ms in other
+runs with the same tile. Benchmark numbers carry this run-to-run spread.

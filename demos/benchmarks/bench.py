@@ -269,6 +269,8 @@ def main() -> None:
     args = parser.parse_args()
 
     device = torch.device("cuda", args.gpu or 0) if args.skip_free_check else pick_gpu(args.gpu)
+    # Without this, pinned host memory opens a CUDA context on device 0 as well.
+    torch.cuda.set_device(device)
     print(f"benchmarking on {torch.cuda.get_device_name(device)} ({device})")
     torch.manual_seed(0)
     body, in_channels, out_channels, ndim = make_case(args.case)

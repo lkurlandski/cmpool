@@ -11,9 +11,8 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   2048^2 (2D), 384^3 (3D) (D72); version 0.1.0, author in pyproject and CITATION.cff (D71).
 - Defaults changed again to powers of two (2048^2 in 2D, 384^3 in 3D). The benchmark README,
   README costs, `limits.md` and the guide still show the run with 2^20 / 1536^2 / 352^3
-  (1D is final). **Pending: rerun 2D and 3D when the server is quiet**; the first try was
-  discarded because another user's jobs loaded the CPU (load ~30). Proposed: `bench.py` also
-  refuses to run when the 1-minute load average is high, not only when the GPU is busy.
+  (1D is final). 2D and 3D rerun on a free GPU in progress (the server is shared and never
+  idle: a free GPU is the only requirement, D55).
 - Next: real-world demos (D70). Waiting for the maintainer's go-ahead on the datasets
   (`docs/experiments/step7b-demos-proposal.md`, "Revision"): CAMELYON16 needs more than the
   200 GB scratch limit, so it is downloaded only under supervision; the 1D malware data needs a

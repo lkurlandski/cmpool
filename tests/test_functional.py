@@ -703,7 +703,9 @@ def test_auto_algorithm_keeps_memory_within_one_tile(mode, grad, algorithm) -> N
 
 def test_bad_algorithm_raises() -> None:
     with pytest.raises(ValueError, match="algorithm must be one of"):
-        max_pool(_ShapeRecorder(), torch.randn(1, 2, 20), algorithm="window")  # ty: ignore[no-matching-overload]
+        max_pool(  # ty: ignore[no-matching-overload]
+            _ShapeRecorder(), torch.randn(1, 2, 20), algorithm="window"
+        )
 
 
 @pytest.mark.parametrize("junk", [math.nan, math.inf])

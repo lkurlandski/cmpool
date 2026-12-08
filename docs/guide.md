@@ -6,21 +6,43 @@ grows, and the results (values, winner positions and gradients) equal running th
 whole input. The design docs (`design.md`, `body-validation.md`) explain how; this guide shows
 how to use it. Everything cmpool rejects or cannot detect is in `limits.md`.
 
-Contents: 1. How it works; 2. Bodies; 3. Choosing a pool; 4. Variable lengths; 5. Winner
-positions; 6. Devices and host input; 7. Training (autocast, compile, DDP); 8. Streaming
-inference; 9. Testing a pool.
+Contents: 1. How the pools save memory; 2. Bodies; 3. Choosing a pool; 4. Variable lengths;
+5. Winner positions; 6. Devices and host input; 7. Training (autocast, compile, DDP); 8.
+Streaming inference; 9. Testing a pool.
 
-## 1. How it works
+## 1. How the pools save memory
 
 A body is local: each output position depends only on a bounded window of the input (its
-receptive field). cmpool runs the body over the input in **tiles**, never all at once.
+receptive field). cmpool runs the body over the input in **tiles**, never all at once, and
+reduces each tile's output before the next. What costs memory in training is the activations
+autograd keeps for backward; cmpool has two ways to avoid keeping them for the whole input.
 
-- **Max pooling** (`cmpool.MaxPool`): a search pass runs every tile without gradients and keeps
-  the winning position per channel; a recompute pass runs the body again, with gradients, on
-  just the winners' input windows. The backward pass only touches those windows.
-- **Dense reductions** (`cmpool.Reduce`: mean, sum, logsumexp, attention): every position gets
-  a gradient, so each tile is reduced to a small partial under activation checkpointing, and
-  backward recomputes one tile at a time.
+- **Tile checkpointing** (every pool). Each tile runs under activation checkpointing and is
+  reduced to a small partial: a sum, a logsumexp, attention's weighted sum, or for max the
+  tile's best values and their positions. Autograd keeps only the partials. Backward runs each
+  tile again, now keeping its activations, and frees them before the next tile. Memory: one
+  tile's activations. Time: two forwards and one backward of the whole input.
+- **Window recompute** (max pooling only). Max pooling's gradient reaches only the winners, so
+  there is a shortcut: a search pass runs every tile without gradients and keeps the winning
+  position per channel; then the body runs again, with gradients, on just each winner's input
+  window (its receptive field). Memory and time: one forward of the whole input, plus a forward
+  and backward of `B * C_out * K` windows (`K` = 1, `k` or the number of grid bins).
+
+The window recompute is much faster when the windows are few and small: a body with few
+channels or a small receptive field. It costs more than tile checkpointing when they are many
+and large: 512 channels with a 435 x 435 receptive field (ResNet-18 to `layer4`) are 512
+windows of 190,000 pixels per image, 97 times a 1024^2 tile. `MaxPool(..., algorithm=...)`
+chooses:
+
+- `"auto"` (default): the window recompute if the windows hold no more input than one tile
+  (`C_out * K * window <= tile`, in input elements), else tile checkpointing. Either way, peak
+  memory is about one tile's activations, so `tile_size` is the one knob for memory. Without
+  gradients (inference) max pooling is the search pass alone.
+- `"windows"` or `"tiles"`: always that algorithm. Pick `"windows"` for speed when its memory
+  fits: on a 3D CT body (128 channels, 25 x 51 x 51 windows) it took 10.8 GiB where tiles
+  take about 1.2 GiB, but ran about 3x faster.
+
+Both give the same winners and, up to float noise, the same values and gradients.
 
 The input can stay on the host (CPU, pinned or memory-mapped); only tiles and winner windows
 are copied to the GPU.
@@ -117,14 +139,14 @@ follow (with a warning) and checks the body with empirical probes on the first i
 
 | Pool | Output | Gradients reach | Cost vs one forward |
 |---|---|---|---|
-| `MaxPool(body)` | `(B, C_out)` | the winner's window per channel | one search pass plus a small recompute |
+| `MaxPool(body)` | `(B, C_out)` | the winner's window per channel | one forward plus a small recompute, or about twice the forward (section 1) |
 | `MaxPool(body, k=4)` | `(B, C_out, 4)`, sorted descending | the k winners' windows | as above, k times the recompute |
 | `MaxPool(body, output_size=(2, 2))` | `(B, C_out, 2, 2)`, as `AdaptiveMaxPool2d` | one winner per bin | as above, one recompute per bin |
 | `Reduce(body, op="mean")` (or `"sum"`, `"logsumexp"`) | `(B, C_out)`, float32 | every position | about twice the forward |
 | `Reduce(body, op=cmpool.AttentionPool(C_out))` | `(B, C_out)`, float32 | every position, and the query | about twice the forward |
 
-Max pooling is the cheapest and suits sparse evidence (a motif, a lesion). Mean and attention
-use every position, at the price of a second forward per tile.
+Max pooling suits sparse evidence (a motif, a lesion) and, with the window recompute, is the
+cheapest. Mean and attention use every position, at the price of a second forward per tile.
 
 ```python
 x = torch.randn(2, 3, 256, 256)
@@ -196,7 +218,7 @@ outputs depend on the batch or on chance).
   Keep batches the same size, or run a ragged last batch uncompiled
   (`torch.compiler.set_stance("force_eager")`). `compile_options=` overrides this.
 - **DDP**: works as for any module.
-- Do not wrap the pool in activation checkpointing: it already keeps only the winners' windows.
+- Do not wrap the pool in activation checkpointing: it already keeps no tile activations.
 
 ## 8. Streaming inference
 

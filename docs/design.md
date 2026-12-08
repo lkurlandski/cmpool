@@ -36,7 +36,28 @@ k * R), independent of T.
 
 ## 3. Algorithm: constant-memory max pooling
 
-Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
+Max pooling has two algorithms (D77), chosen by `algorithm=`: the **window recompute** below,
+and **tile checkpointing**, the dense reductions' algorithm (section 5) with a tile's top-k or
+grid-bin winners as its partial. `"auto"` (default) takes the window recompute when the winner
+windows hold no more input than one tile (`C_out * K * prod(R) <= prod(tile input)`; `C_out`
+from one cached eager run of the body on its smallest input), else tile checkpointing; without
+grad, always tile checkpointing, which is then the search pass alone. Either way peak memory is
+about one tile's activations.
+
+**Tile checkpointing for max.** Each tile runs under non-reentrant checkpointing and returns its
+candidates: values and global flat positions, `(B, C_out, K')` each, picked as in the search
+(below), each value taken by index so its gradient reaches one position. The merges across tiles
+run without grad on detached values, carrying each candidate's index into the list of all
+candidates; at the end the winners' values are gathered from that list with grad. Autograd so
+keeps only `B * C_out * K'` values per tile (as the dense reductions keep partials), not a
+merge graph per tile. The values are those of the tile kernels, so they equal the search's
+exactly; versus the window recompute they differ by float noise. Backward runs each tile again
+and picks its candidates again; a non-deterministic kernel can move a near-tie there, sending
+the gradient to a position whose value differs from the returned one by float noise (accepted,
+`limits.md`). Rejected alternative: a no-grad search, then checkpointed reruns of just the tiles
+holding winners (exact positions, but a third algorithm and one more forward).
+
+**Window recompute.** Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
 
 1. **Geometry**: inferred by static analysis or supplied explicitly.
 2. **Search pass** (`torch.no_grad()`): iterate tiles over the output grid. For each tile: slice the
@@ -160,6 +181,7 @@ values = cmpool.functional.max_pool(
     pad_value=None,              # pad too-short samples to min_size; None -> error
     tile_size=None,              # input elements per dim (rounded down); None -> heuristic
     compile_options=None,        # None: follow caller's compile; dict: always; False: never
+    algorithm="auto",            # "windows" | "tiles" | "auto" (section 3, D77)
     return_indices=False,
 )  # -> Tensor, or (Tensor, Tensor) if return_indices
 
@@ -172,7 +194,7 @@ values = cmpool.functional.reduce(  # dense reductions, (B, C_out) float32 (floa
 
 # Modules
 pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, traced=False,
-                      geometry=None, compile_options=None)
+                      geometry=None, compile_options=None, algorithm="auto")
 values, idx = pool(x, lengths=lengths, return_indices=True)
 pool.geometry          # cmpool.Geometry
 pool.check(x)          # run empirical probes on input x now (body-validation.md)

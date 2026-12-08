@@ -71,12 +71,14 @@ There are three kinds:
    - Python side effects in `forward` (`print`, logging, counters) run only while tracing.
 7. **The body runs many times per call** (`traced=False`, and submodules with `traced=True`):
    once per tile in the search, once on the winner windows in the recompute, and again per tile
-   in the backward of dense reductions. Forward hooks and side effects see tiles and windows, not
+   in the backward of tile checkpointing (dense reductions, and max pooling with
+   `algorithm="tiles"`). Forward hooks and side effects see tiles and windows, not
    the whole input, and run more than once.
-8. **Changing parameters between a dense reduction's forward and backward** (e.g. an optimizer
-   step in between): the backward recomputes each tile with the new weights, as with any
-   activation checkpointing, so the gradients are wrong. Max pooling keeps its recompute
-   activations and raises as plain autograd does.
+8. **Changing parameters between the forward and backward of tile checkpointing** (dense
+   reductions, max pooling with `algorithm="tiles"`; e.g. an optimizer step in between): the
+   backward recomputes each tile with the new weights, as with any activation checkpointing, so
+   the gradients are wrong. Max pooling's window recompute keeps its activations and raises as
+   plain autograd does. `algorithm="auto"` can pick either (guide section 1).
 
 ## 3. Numerics
 
@@ -88,6 +90,9 @@ There are three kinds:
 2. **Reduced precision** (bf16, fp16, TF32): the same float noise can reorder near-equal values,
    so a few winner indices may differ from a naive run. The returned value is always the
    recompute's, consistent with its gradient. Loosen `verify`'s tolerances accordingly.
+   With `algorithm="tiles"`, the backward runs each tile again and picks its winners again: a
+   non-deterministic kernel (e.g. cuDNN autotuning) can move a near-tie, so the gradient may
+   reach a position whose value differs from the returned one by float noise.
 3. **Padded max pools** inside the body: a window that holds only padding (possible with
    dilation) gives `-inf`, as in torch.
 4. **Dense reductions** return float32 (float64 for a float64 body), whatever the autocast
@@ -102,27 +107,29 @@ There are three kinds:
    size and run a ragged last batch uncompiled, e.g. under
    `torch.compiler.set_stance("force_eager")`. Each body has its own budget of
    `torch._dynamo.config.recompile_limit` graphs.
-3. **Dense reductions with a compiled body** whose dynamo guards change between forward and
+3. **Tile checkpointing with a compiled body** whose dynamo guards change between forward and
    backward (e.g. it mutates Python state) raise a checkpoint metadata mismatch in backward.
-4. **Do not wrap the pool in activation checkpointing**: it already keeps only the winner
-   windows, and checkpointing re-runs the whole search in backward (correct, twice the cost).
+4. **Do not wrap the pool in activation checkpointing**: it already keeps no tile activations,
+   and checkpointing re-runs the whole pool in backward (correct, more cost).
 5. Not covered by the tests: `torch.func` transforms (`vmap`, `grad`), forward-mode AD, double
    backward, ONNX export.
 
 ## 5. Costs
 
-1. **Memory is flat in input size, not small.** Device memory is one tile's activations plus
-   the recompute: the body's activations on one receptive-field window, times `B * C_out * k`
-   windows (`k = prod(output_size)` for a grid). A wide body (large `C_out`) with a large 2D
-   receptive field can make the recompute the larger term. The default tile (2^20 input elements
-   per sample in 1D, 2048^2 in 2D, 384^3 in 3D) was chosen on the benchmark bodies; a wide body
-   may need a smaller `tile_size`. Both terms grow with the batch size. Measured on real
-   pretrained bodies (bf16, the real-data demos in `demos/`):
+1. **Memory is flat in input size, not small.** Device memory is one tile's activations, plus
+   with max pooling's window recompute the body's activations on one receptive-field window,
+   times `B * C_out * k` windows (`k = prod(output_size)` for a grid). The default
+   `algorithm="auto"` uses the windows only when they hold no more input than one tile (guide
+   section 1). Tile checkpointing also keeps `B * C_out * k` values per tile, which only matters
+   for fine grids over many tiles. The default tile (2^20 input elements per sample in 1D,
+   2048^2 in 2D, 384^3 in 3D) was chosen on the benchmark bodies; a wide body may need a smaller
+   `tile_size`. Memory grows with the batch size. Measured on real pretrained bodies (bf16, the
+   real-data demos in `demos/`):
    - Max pooling over an ImageNet ResNet-18 through `layer4` (`C_out` 512, receptive field 435)
-     runs out of memory on a 45 GiB GPU at batch 2 on 12-megapixel images, where a naive run
-     needs 5.4 GiB: the recompute is 512 windows of 435^2 pixels per sample, more than the
-     image. Use a dense reduction (attention, mean) for such bodies, or a body with fewer output
-     channels or a smaller receptive field.
+     with `algorithm="windows"` runs out of memory on a 45 GiB GPU at batch 2 on 12-megapixel
+     images, where a naive run needs 5.4 GiB: the recompute is 512 windows of 435^2 pixels per
+     sample, more than the image. `"auto"` picks tile checkpointing there: 0.70 GiB, 0.64 s
+     per step at 1024^2 tiles, as for mean pooling.
    - The default tile can be nearly as large as the input: a 250 x 512 x 512 CT volume is
      barely larger than a 384^3 tile, so attention pooling over r3d_18 through `layer2` took
      23 GiB (naive: 27).
@@ -132,17 +139,20 @@ There are three kinds:
      (512^2 for the same ResNet: about 30x slower).
 2. **Constant memory needs the input on the host** (CPU, pinned or memory-mapped). An input
    already on the GPU costs its own size.
-3. **Overlapping winner windows are recomputed separately.** When the receptive field is much
-   larger than the stride (deep 2D bodies), neighboring winners share most of their window, and
-   the recompute repeats that work.
-4. **Time depends on the body** (`demos/benchmarks/README.md`). Max and top-k pooling skip
-   the full backward, so they beat naive only when the body's backward is costly next to
-   cmpool's overhead (host-to-device copies per tile, per-tile work): about 0.6x naive's time
-   for the 2D benchmark body, about 0.9-1.0x in 3D, but 1.2x for a single cheap 1D conv on its
-   largest inputs. On small inputs cmpool is always slower. The gain is memory, on inputs that
-   don't fit or barely fit.
-5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): 1.8x naive's
-   time in 2D, 2.5x in 3D, 3-3.5x for a cheap 1D body.
+3. **Overlapping winner windows are recomputed separately** (window recompute). When the
+   receptive field is much larger than the stride (deep 2D bodies), neighboring winners share
+   most of their window, and the recompute repeats that work.
+4. **Time depends on the body** (`demos/benchmarks/README.md`; measured with the window
+   recompute). Max and top-k pooling with the window recompute skip the full backward, so they
+   beat naive only when the body's backward is costly next to cmpool's overhead (host-to-device
+   copies per tile, per-tile work): about 0.6x naive's time for the 2D benchmark body, about
+   0.9-1.0x in 3D, but 1.2x for a single cheap 1D conv on its largest inputs. On small inputs
+   cmpool is always slower. The gain is memory, on inputs that don't fit or barely fit.
+5. **Tile checkpointing runs each tile's forward twice** (dense reductions, and max pooling
+   when `"auto"` picks it): 1.8x naive's time in 2D, 2.5x in 3D, 3-3.5x for a cheap 1D body
+   (measured on dense reductions). `"auto"` can thus make max pooling slower than the window
+   recompute where the windows would still fit in memory (3D example in guide section 1);
+   pass `algorithm="windows"` there.
 6. **The default tile trades a little speed for memory.** It is the smallest tile within 1.2x
    of the fastest on the benchmark bodies, so a larger `tile_size` can be up to about 20% faster
    on those bodies, and more on bodies that differ from them. Try a few sizes for your body.

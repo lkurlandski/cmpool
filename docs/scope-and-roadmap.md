@@ -91,14 +91,9 @@ progress are in `status.md`.
   and in the docstrings they concern.
 - **Real-world demos**: a few limited demonstrations/benchmarks on real ML tasks and datasets
   (still in `demos/`, D8, D29). Implemented (D73-D75); the maintainer runs them.
-- **Max pooling by per-tile checkpointing** (D76): a second algorithm for max pooling, the
-  dense reductions' one (a no-grad running max per tile, then each tile's forward and backward
-  again), whose memory is one tile's activations whatever `C_out` and the receptive field. The
-  winner recompute costs `B * C_out` receptive-field windows and runs out of memory for wide
-  bodies with large receptive fields (ResNet-18 `layer4` in the 2D demo). Consider exposing the
-  algorithm as a user option (and a default rule), and explain in the user docs how and why
-  each algorithm saves memory and when to pick which (`docs/experiments/demos.md`, finding 2).
-  Merging overlapping winner windows stays an alternative idea.
+- ~~**Max pooling by per-tile checkpointing**~~ (D76): done as D77, `algorithm="auto"` on
+  `max_pool` and `MaxPool`; guide section 1 explains both algorithms. Merging overlapping winner
+  windows stays an alternative idea.
 - **User docs**: README (install, quickstarts, choosing a pool, costs, limits) and a user
   guide, separate from the design docs; cleaned up and tightened for the public. Docs site or
   not: to decide.

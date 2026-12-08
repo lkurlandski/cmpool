@@ -14,7 +14,7 @@
 #
 # Per demo: (0) memory and time vs input size, every method (demos/scaling.py; plotted at the
 # end into RESULTS_DIR/scaling/<demo>.png); (1) cmpool at full size, trained; (2) cmpool with a
-# second pool, trained (1D attention, 2D mean, 3D max); (3) naive and checkpointing at full
+# second pool, trained (1D attention, 2D and 3D max); (3) naive and checkpointing at full
 # size, 50-step measurement runs of memory and time (cmpool is exact, so their accuracy would
 # equal (1)'s); (4) naive at the largest size that fits (genomes cut to 2 Mb, images and
 # volumes downscaled 2x), trained, for the accuracy given up when the input must shrink.
@@ -73,7 +73,7 @@ for demo in "${demos[@]}"; do
     mammogram2d)
       scaling mammogram2d
       run mammogram2d cmpool-attention --method cmpool --pool attention
-      run mammogram2d cmpool-mean --method cmpool --pool mean
+      run mammogram2d cmpool-max --method cmpool --pool max
       run mammogram2d naive-attention-measure --method naive --pool attention --max-steps 50
       run mammogram2d checkpoint-attention-measure --method checkpoint --pool attention \
         --max-steps 50

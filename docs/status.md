@@ -23,15 +23,15 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Data in `/scratch/$USER/cmpool-demos/` (D73), all three prepared on 2026-12-08: genome1d
   8,664 genomes, mammogram2d 3,032 images, ct3d 769 labelled scans. Test subsets in
   `/scratch/$USER/cmpool-demos/test-*` (delete when done).
-- Running (started 2026-12-08, about 19 h): the maintainer's `demos/run_all.sh` in tmux, on
-  one GPU (likely GPU 3); results in `/scratch/$USER/cmpool-demos/results/`. Pick a different
-  free GPU for other work and leave that one alone.
-- Done (D77, D78; merged into `main` during the demo run, after genome1d cmpool-attention
-  started; later steps run it, with the same window path as before): max pooling by tile checkpointing,
-  `algorithm="windows"` (default) or `"tiles"` (D77, D78: no automatic choice), guide section 1
-  on how each algorithm saves memory, limits and design updated. ResNet-18 to `layer4`, 2 x 12
-  Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70 GiB, 0.67 s); windows OOM. Benchmarks and demos
-  keep the window default, so recorded results stay valid.
+- Demo run (`demos/run_all.sh` on GPU 3, results in `/scratch/$USER/cmpool-demos/results/`):
+  started 2026-12-08, cancelled by the maintainer during genome1d cmpool-attention to make
+  the 2D change below. Restart it; finished runs are skipped.
+- Done: max pooling by tile checkpointing, `algorithm="windows"` (default) or `"tiles"` (D77,
+  D78: no automatic choice); guide section 1 on how each algorithm saves memory, limits and
+  design updated. ResNet-18 to `layer4`, 2 x 12 Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70
+  GiB, 0.67 s); windows OOM. Benchmarks keep the window default, so their results stay valid.
+- Done: 2D demo trains attention and max (tiles) in place of mean (D79), like the other demos;
+  light-tested (8 samples, batch 4: 1.47 GiB, 2.1 s/step).
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

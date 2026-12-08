@@ -47,7 +47,7 @@ cmpool requires and as Streaming CNN and IPS also do.
 | Demo | Body | Geometry | Pool | Tile | Batch, lr, epochs |
 |---|---|---|---|---|---|
 | genome1d | Basset conv tower (Kelley et al. 2016) on one-hot bases, no BatchNorm (from scratch) | R 168, S 48, unpadded, `C_out` 200 | max (also attention) | 2^18 | 8, 1e-3, 5 |
-| mammogram2d | ImageNet ResNet-18 through `layer4`, grayscale stem | R 435, S 32, padded (traced), `C_out` 512 | attention (also mean) | 1024^2 | 4, 1e-4, 5 |
+| mammogram2d | ImageNet ResNet-18 through `layer4`, grayscale stem | R 435, S 32, padded (traced), `C_out` 512 | attention (also max, `algorithm="tiles"`) | 1024^2 | 4, 1e-4, 5 |
 | ct3d | Kinetics r3d_18 through `layer2`, grayscale stem, lung window | R 25 x 51 x 51, S 2 x 4 x 4, padded (traced), `C_out` 128 | attention (also max) | 128^3 | 2, 1e-4, 5 |
 
 All runs use AdamW and bf16 autocast. Baselines: **naive** (each sample's whole input on the
@@ -74,7 +74,9 @@ Measured on GPU 3 with small subsets (8-60 samples), times from a few steps; goo
    windows of the receptive field. ResNet-18 through `layer3` (256 x 211^2 px per sample, about
    the image size): 7.4 GiB vs naive's 5.2 at batch 2; through `layer4` (512 x 435^2): out of
    memory. A 1x1 projection to 64 channels brought `layer3` to 1.9 GiB. Hence 2D trains
-   attention and mean pooling (D75: mean is ResNet's own global average pooling). In 3D (128 x
+   attention and mean pooling (D75: mean is ResNet's own global average pooling). Since D77-D79
+   2D trains max by tile checkpointing instead of mean: light test (8 samples, batch 4, full
+   size) 1.47 GiB, 2.1 s per step. In 3D (128 x
    25 x 51 x 51 windows) max is affordable: 10.8 GiB at batch 2, 3x faster than attention.
    This is a cost of cmpool's max algorithm, not of max pooling: max is also a reduction, and
    computed like the dense reductions (per-tile checkpointing: a no-grad partial max per tile,
@@ -120,7 +122,8 @@ Per demo, at the batch sizes above:
 0. **Memory and time vs input size** for every method (`demos/scaling.py`), plotted with
    `demos/benchmarks/plot.py` into `RESULTS_DIR/scaling/<demo>.png`.
 1. **cmpool, full size, trained** 5 epochs, test AUC after each epoch.
-2. **cmpool with a second pool, trained**: 1D attention, 2D mean, 3D max.
+2. **cmpool with a second pool, trained**: 1D attention, 2D and 3D max (2D by tile
+   checkpointing, D79). Every demo thus compares max and attention.
 3. **naive and checkpoint, full size, 50-step measurement runs**: memory and time only. cmpool
    is exact, so trained to the end they would reach (1)'s accuracy up to rounding; the
    measurement shows their cost (or OOM).
@@ -144,7 +147,7 @@ epoch.
 | | naive, checkpoint measurements | 5 min |
 | | naive-max-2Mb | 1.3 h |
 | mammogram2d | cmpool-attention | 1.9 h |
-| | cmpool-mean | 1.9 h |
+| | cmpool-max (tiles) | 1.9 h |
 | | measurements (2) | 5 min |
 | | naive-attention-half | 0.3 h |
 | ct3d (769 scans) | cmpool-attention | 5.7 h |

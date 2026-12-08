@@ -426,3 +426,7 @@ review.
   picked tiles for the 3D demo, where windows fit in 10.8 GiB and ran about 3x faster. Switch
   automatically only given a heuristic that is reliably right. The guide gives a rule of thumb
   instead.
+- **D79** (Accepted, the maintainer, 2026-12-08; supersedes D75's 2D mean): the 2D demo trains
+  attention and max pooling, max with `algorithm="tiles"` (D77), like the other demos (two pools
+  each, max and attention). Mean was only a stand-in while max ran out of memory; the demos no
+  longer offer mean. `Spec.algorithm` sets a demo's max algorithm, recorded in its results.

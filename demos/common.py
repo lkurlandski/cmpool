@@ -9,8 +9,8 @@ sample's true extent in `lengths`.
 
 Methods compared, all with the same body, pool and head:
 
-- cmpool: `cmpool.MaxPool` (max) or `cmpool.Reduce` (attention, mean) on the host batch; the
-  device sees tiles and winner windows only.
+- cmpool: `cmpool.MaxPool` (max, with the demo's `algorithm`) or `cmpool.Reduce` (attention)
+  on the host batch; the device sees tiles and winner windows only.
 - naive: each sample is copied to the device whole and the body runs on it; activations of the
   whole batch are kept for backward.
 - checkpoint: as naive, but the body runs under `checkpoint_sequential`, one segment per
@@ -37,6 +37,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
@@ -49,7 +50,7 @@ from torch.utils.data import Dataset
 import cmpool
 
 METHODS = ("cmpool", "naive", "checkpoint")
-POOLS = ("max", "attention", "mean")
+POOLS = ("max", "attention")
 
 ################################################################################
 # Data
@@ -181,8 +182,9 @@ class Classifier(nn.Module):
         channels: the body's output channels.
         targets: number of outputs.
         method: one of METHODS.
-        pool: "max" (global max per channel), "attention" (cmpool.AttentionPool) or "mean".
+        pool: "max" (global max per channel) or "attention" (cmpool.AttentionPool).
         traced, tile_size: passed to the cmpool pool.
+        algorithm: cmpool's max pooling algorithm, "windows" or "tiles".
     """
 
     def __init__(
@@ -195,6 +197,7 @@ class Classifier(nn.Module):
         pool: str,
         traced: bool = False,
         tile_size: int | None = None,
+        algorithm: Literal["windows", "tiles"] = "windows",
     ) -> None:
         super().__init__()
         self.body = body
@@ -203,10 +206,15 @@ class Classifier(nn.Module):
         self.attention = cmpool.AttentionPool(channels) if pool == "attention" else None
         self.pool: cmpool.MaxPool | cmpool.Reduce | None = None
         if method == "cmpool" and pool == "max":
-            self.pool = cmpool.MaxPool(body, traced=traced, tile_size=tile_size)
+            self.pool = cmpool.MaxPool(
+                body,
+                traced=traced,
+                tile_size=tile_size,
+                algorithm=algorithm,
+            )
         elif method == "cmpool":
-            op = self.attention if self.attention is not None else "mean"
-            self.pool = cmpool.Reduce(body, op=op, traced=traced, tile_size=tile_size)
+            assert self.attention is not None
+            self.pool = cmpool.Reduce(body, op=self.attention, traced=traced, tile_size=tile_size)
         self.head = nn.Linear(channels, targets)
 
     def train(self, mode: bool = True) -> Classifier:
@@ -234,8 +242,6 @@ class Classifier(nn.Module):
                 y = self.body(sample)
             if self.attention is not None:
                 features.append(self.attention(y))
-            elif self.pool_name == "mean":
-                features.append(y.flatten(2).float().mean(-1))
             else:
                 features.append(y.flatten(2).amax(-1))
         return self.head(torch.cat(features))
@@ -259,6 +265,8 @@ class Spec:
         traced: whether the body is padded (cmpool's traced=True).
         tile_size: cmpool's tile for this body (input elements per spatial dim).
         pool, batch_size, lr, epochs: training defaults.
+        algorithm: cmpool's max pooling algorithm for this body ("tiles" where the winner
+            windows would not fit; docs/guide.md section 1).
     """
 
     name: str
@@ -271,6 +279,7 @@ class Spec:
     batch_size: int
     lr: float
     epochs: int = 5
+    algorithm: Literal["windows", "tiles"] = "windows"
 
     def data(self) -> Path:
         return Path(os.path.expandvars(f"/scratch/$USER/cmpool-demos/{self.name}"))
@@ -284,6 +293,7 @@ class Spec:
             pool=pool,
             traced=self.traced,
             tile_size=tile_size,
+            algorithm=self.algorithm,
         )
 
 
@@ -432,6 +442,7 @@ def run(
         "train_samples": len(train_set),
         "test_samples": len(test_set),
         "geometry": str(model.pool.geometry) if model.pool is not None else None,
+        "algorithm": model.pool.algorithm if isinstance(model.pool, cmpool.MaxPool) else None,
     }
 
     def report(record: dict[str, object]) -> None:

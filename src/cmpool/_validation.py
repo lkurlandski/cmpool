@@ -230,7 +230,9 @@ def verify(
     sample's full body output, so keep `x` moderate) and compares values,
     winner indices (for a `MaxPool`) and gradients of a random linear loss
     with respect to the pool's parameters, and to `x` if it requires grad.
-    Use it in your test suite; it reports rather than raises. Tolerances are
+    Use it in your test suite; it reports rather than raises. It is the check
+    for what the pool cannot detect (docs/limits.md section 2), but only on
+    the inputs it is given, and in the body's current mode. Tolerances are
     elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
     precision, loosen them and expect a few index mismatches between
     near-equal values.

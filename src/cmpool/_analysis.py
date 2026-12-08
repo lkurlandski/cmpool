@@ -83,6 +83,11 @@ def local(
     to handle padding at each sample's end). The declaration applies to this
     exact class, not to subclasses.
 
+    NOT DETECTED: a wrong declaration gives silently wrong results; the pool
+    does not probe a body the analysis proves valid. Check it with
+    `pool.check(x)` (probes) or `cmpool.verify` (reference comparison).
+    Train-mode BatchNorm and Dropout inside the module are still rejected.
+
     Args:
         receptive_field: Receptive field per spatial dim (an int means 1D).
         stride: Total stride per spatial dim (an int is broadcast).

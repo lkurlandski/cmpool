@@ -1,0 +1,138 @@
+# Limits and rough edges
+
+Everything cmpool does not support, cannot detect, or does at a cost you might not expect, in one
+list. Each item also appears in the docstring of the argument or function it concerns. Keep the
+two in sync.
+
+There are three kinds:
+
+- **Rejected**: cmpool raises an error that names the problem and a fix. Safe, but you have to
+  change something.
+- **Not detected**: cmpool cannot tell, and the result can be silently wrong. Each item says
+  how to catch it. `cmpool.verify(pool, x)` compares the pool against running the body naively on
+  `x`, so it catches items 2.1-2.6 *on the inputs you give it*. Put it in your test suite.
+- **Costs**: correct results, but slower or larger than you might expect.
+
+## 1. Not supported (rejected)
+
+1. **Non-local layers** in the body: `GroupNorm`, `InstanceNorm`, attention, RNNs,
+   `Adaptive*Pool`, reductions or softmax along a spatial axis, anything that uses the input's
+   spatial size or a constant that varies along a spatial axis (positional embeddings). These
+   break the body contract (`body-validation.md` section 1); they belong after the pool.
+2. **Resampling**: `ConvTranspose*`, `Upsample`, `F.interpolate`.
+3. **Padding kinds**: reflect and replicate padding (local, but not built), circular padding
+   and size-dependent ("SAME") padding (not local), negative `F.pad`. Zero padding, constant
+   pads and `ceil_mode` pools are supported with `traced=True`.
+4. **Padding inside opaque parts**: in `@cmpool.local` modules or `strict=False` bodies
+   (cmpool must see every padded op to pad at each sample's real end).
+5. **Randomness**: train-mode `Dropout` and `BatchNorm` (checked on every forward, so `.train()`
+   after construction is caught), functional `F.dropout` / `F.batch_norm`, random ops. Eval-mode
+   `BatchNorm` and `Dropout` are fine, so a frozen-BatchNorm body can be trained.
+6. **Ops static analysis cannot follow**: `view` / `reshape`, untraceable control flow, ops not
+   on the allowlist. Rejected with `strict=True` (the default); with `strict=False` and
+   `geometry=` they are allowed and checked by probes (see 2.4).
+7. **Plain functions as bodies**: wrap them in an `nn.Module`.
+8. **Top-k per grid bin**: `k` and `output_size` together.
+9. **Streams**: 1D only, inference only (no gradients), no `lengths` (one length per stream),
+   no `output_size` (grid bins depend on the total length).
+10. **`traced=True` with `strict=False`**.
+11. **`traced=True` with hooks on the body module itself** or global module hooks (they would
+    not run). Hooks on submodules are fine.
+12. **Too-short samples** (shorter than `geometry.min_size`) raise unless `pad_value` is given;
+    top-k raises when a sample has fewer than `k` output positions, as `torch.topk` does.
+13. **One huge input across several GPUs** (tile parallelism). Data parallelism (DDP) works.
+
+## 2. Not detected
+
+1. **Changing the body after the pool is made.** Static analysis runs once per body and is
+   cached. Replacing a layer, or flipping a Python attribute that `forward` branches on, is not
+   re-checked: a swapped-in `GroupNorm`, or a layer with the same output size but a different
+   receptive field, gives wrong results. (A changed output size is caught by a shape check.)
+   With `traced=True`, replaced submodules, parameters and buffers are noticed and re-analyzed,
+   but Python attributes are not (item 6). Fix: make a new pool after changing the body.
+2. **Branches on `self.training` with `traced=False`.** The analysis sees the branch taken in
+   the mode the body is in at construction; the other branch runs unchecked after `.train()` or
+   `.eval()`. (With `traced=True` such branches are rejected at construction.) Fix: keep the
+   body mode-independent apart from `Dropout` and `BatchNorm` modules, or verify the pool in
+   both modes.
+3. **Wrong `@cmpool.local` declarations.** The analysis trusts the declared receptive field and
+   stride and does not look inside. Fix: `pool.check(x)` runs the probes, which test the
+   declaration.
+4. **`strict=False` bodies are checked by probes, not proved.** Probes run once, on crops of the
+   first input that is large enough, and are cached. Behavior that depends on the data (control
+   flow on tensor values) can pass them and fail on later inputs.
+5. **Random tensors made from constants only** (e.g. `torch.randn(4, 1)` in `forward`, with no
+   argument taken from the input) run once while tracing and look like constants, so a
+   `strict=True` body that uses them is accepted. Random ops with an input-derived argument are
+   rejected. Fix: `pool.check(x)` (determinism probe).
+6. **`traced=True` runs a snapshot of `forward`** (as `torch.jit.trace` does):
+   - A Python setting `forward` branches on (`self.use_x = False`), changed after the pool was
+     made, is ignored: the traced branch keeps running.
+   - Python side effects in `forward` (`print`, logging, counters) run only while tracing.
+7. **The body runs many times per call** (`traced=False`, and submodules with `traced=True`):
+   once per tile in the search, once on the winner windows in the recompute, and again per tile
+   in the backward of dense reductions. Forward hooks and side effects see tiles and windows, not
+   the whole input, and run more than once.
+8. **Changing parameters between a dense reduction's forward and backward** (e.g. an optimizer
+   step in between): the backward recomputes each tile with the new weights, as with any
+   activation checkpointing, so the gradients are wrong. Max pooling keeps its recompute
+   activations and raises as plain autograd does.
+
+## 3. Numerics
+
+1. **Ties.** The earliest position in raster order wins, as in the reference. But max pools,
+   avg pools and constant pads inside the body can make outputs tie exactly, and running a tile
+   instead of the whole input can change earlier layers by float noise (different kernels for
+   different shapes). The pool can then return a different winner of equal value than a naive
+   run.
+2. **Reduced precision** (bf16, fp16, TF32): the same float noise can reorder near-equal values,
+   so a few winner indices may differ from a naive run. The returned value is always the
+   recompute's, consistent with its gradient. Loosen `verify`'s tolerances accordingly.
+3. **Padded max pools** inside the body: a window that holds only padding (possible with
+   dilation) gives `-inf`, as in torch.
+4. **Dense reductions** return float32 (float64 for a float64 body), whatever the autocast
+   dtype, since summing millions of positions in bf16 loses too much.
+
+## 4. Compile and autograd
+
+1. **The pool is a graph break.** It runs as eager code; a compiled caller breaks at it and
+   compiles the body separately (`compile_options`). `fullgraph=True` across the pool is not
+   supported, and CUDA graphs (`mode="reduce-overhead"`) are split at it.
+2. **Each batch size is a separate compiled graph** (input size is not). Keep batches the same
+   size and run a ragged last batch uncompiled, e.g. under
+   `torch.compiler.set_stance("force_eager")`. Each body has its own budget of
+   `torch._dynamo.config.recompile_limit` graphs.
+3. **Dense reductions with a compiled body** whose dynamo guards change between forward and
+   backward (e.g. it mutates Python state) raise a checkpoint metadata mismatch in backward.
+4. **Do not wrap the pool in activation checkpointing**: it already keeps only the winner
+   windows, and checkpointing re-runs the whole search in backward (correct, twice the cost).
+5. Not covered by the tests: `torch.func` transforms (`vmap`, `grad`), forward-mode AD, double
+   backward, ONNX export.
+
+## 5. Costs
+
+1. **Memory is flat in input size, not small.** Device memory is one tile's activations plus
+   the recompute: the body's activations on one receptive-field window, times `B * C_out * k`
+   windows (`k = prod(output_size)` for a grid). A wide body (large `C_out`) with a large 2D
+   receptive field can make the recompute the larger term. The default tile (2^19 input elements
+   per sample in 1D, 2048^2 in 2D, 352^3 in 3D) suits the demo bodies; a wide body may need a
+   smaller `tile_size`.
+2. **Constant memory needs the input on the host** (CPU, pinned or memory-mapped). An input
+   already on the GPU costs its own size.
+3. **Overlapping winner windows are recomputed separately.** When the receptive field is much
+   larger than the stride (deep 2D bodies), neighboring winners share most of their window, and
+   the recompute repeats that work.
+4. **Small 2D and 3D inputs**: max and top-k pooling are slower than running the body naively
+   (`demos/benchmarks/README.md`). The gain comes on inputs that don't fit, or barely fit.
+5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): about half of
+   naive's time in 1D, but about 1.6x slower in 2D and 2.6x slower in 3D.
+
+## 6. Versions
+
+Supported: Python >= 3.10, the two most recent torch minor releases (2.14 and newer when
+written). Torch 2.13 is known to work. Older versions have known failures:
+
+- 2.11-2.12: inductor's on-disk cache ignores the autocast dtype, so a body compiled under fp16
+  also runs in fp16 under bf16 (a torch bug).
+- 2.10 and older: also no body gradients under autocast; 2.8 and older also fx tracing
+  differences; 2.3 and older fail at import.

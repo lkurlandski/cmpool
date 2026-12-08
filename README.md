@@ -24,7 +24,7 @@ pool = cmpool.MaxPool(resnet_stem_and_blocks, traced=True, k=4)
 The pool then runs the body as its traced graph, which pads at each sample's real edges, so
 results match running the body on each sample alone. The graph is a snapshot, as with
 `torch.jit.trace`: cmpool rejects or follows the changes it can detect (hooks, train/eval
-branches, replaced submodules), and the rest is listed in `docs/body-validation.md` section 6.
+branches, replaced submodules), and the rest is listed in `docs/limits.md`.
 Unpadded bodies do not need the flag. Reflect, replicate, circular and size-dependent ("SAME")
 padding are not supported.
 
@@ -41,6 +41,11 @@ Measured on one L40S, batch 4, bf16, against running the body on the whole input
   slower than naive.
 - **Mean and attention pooling** take each tile's forward twice (per-tile checkpointing): about
   half naive's time in 1D, but about 1.6x slower in 2D and 2.6x slower in 3D.
+
+## Limits
+
+Everything cmpool rejects, cannot detect, or does at a cost is in `docs/limits.md`. Run
+`cmpool.verify(pool, x)` in your tests: it compares the pool against a naive run of the body.
 
 ## Development
 

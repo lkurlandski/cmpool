@@ -134,10 +134,24 @@ def max_pool(
     neither values nor gradients), a NaN beats every number as in `torch.max`,
     and ties (NaNs included) go to the earliest position in raster order.
 
+    Every limit and rough edge is listed in docs/limits.md; the ones cmpool
+    cannot detect are repeated under the argument they concern. Check a pool
+    with `cmpool.verify` in your tests: it catches wrong results on its inputs.
+
     Args:
         body: Valid body (body-validation.md) mapping (B, C_in, *n) to
             (B, C_out, *m). Must be in a state where BatchNorm and Dropout are
-            in eval mode.
+            in eval mode. NOT DETECTED (docs/limits.md section 2):
+            1. Static analysis runs once per body and is cached: a layer
+               replaced or a Python attribute `forward` branches on changed
+               afterwards is not re-checked (`traced=True` notices replaced
+               layers). Make a new pool after changing the body.
+            2. With traced=False, a branch on `self.training` is checked only
+               in the mode the body was first analyzed in.
+            3. The body runs once per tile and once on the winner windows:
+               hooks and side effects see tiles and windows, several times.
+            4. Random tensors made only from constants (`torch.randn(4, 1)`)
+               look like constants to the analysis; `check` catches them.
         x: Input of shape (B, C_in, *N) on any device (CPU, pinned and
             memory-mapped tensors included). Tiles and winner windows are
             moved to the compute device, that of the body's first parameter
@@ -150,7 +164,10 @@ def max_pool(
             warning (known-invalid ones are still rejected); `geometry` is then
             required, and empirical probes check the body on the first input
             at least as large as the receptive field (cached per body, geometry,
-            dtype and device).
+            dtype and device). Probes are evidence, not proof: behavior that
+            depends on the data can pass them. A body the analysis proves valid
+            is never probed by itself: `@cmpool.local` declarations in it are
+            trusted (NOT DETECTED if wrong; probe with `pool.check(x)`).
         traced: Run the body as its traced graph (torch.fx) instead of calling
             it. Required for bodies that pad (conv padding, ceil_mode pools,
             constant pads): the graph applies the padding at each sample's real
@@ -158,18 +175,15 @@ def max_pool(
             `strict=False`. The graph is a snapshot, as with `torch.jit.trace`.
             cmpool raises on train/eval branches, attribute writes during
             tracing and hooks on the body module, and traces again when a
-            submodule, parameter or `forward` is replaced. ROUGH EDGES (not
-            detected; body-validation.md section 6):
+            submodule, parameter or `forward` is replaced. NOT DETECTED
+            (docs/limits.md section 2):
             1. A Python setting `forward` branches on, changed after the pool
                was made, is ignored: the traced branch keeps running. Make a
                new pool (`cmpool.verify` catches it on its inputs).
             2. Python side effects in `forward` (print, logging, counters) run
                only while tracing, not on each call.
-            3. A padded max pool window holding only padding (dilation) gives
-               -inf, as torch does.
-            4. Pools and constant pads can make outputs tie exactly; float
-               noise can then pick a different winner of equal value than
-               running the body on the whole input.
+            A padded max pool window holding only padding (dilation) gives
+            -inf, as torch does.
         k: None for global max pooling. An int keeps the `k` largest values
             per channel, sorted descending; the recompute pass then runs
             B * C_out * k windows.
@@ -197,8 +211,14 @@ def max_pool(
             the input size: keep batches the same size, and run a ragged last
             batch uncompiled (e.g. under `torch.compiler.set_stance("force_eager")`).
             Each body has its own budget of `torch._dynamo.config.recompile_limit`
-            compiled versions.
-        return_indices: Also return the winners' output positions.
+            compiled versions. `fullgraph=True` across the pool is not
+            supported. Do not wrap the pool in activation checkpointing: it
+            would re-run the search in backward.
+        return_indices: Also return the winners' output positions. Exact ties
+            inside the body (max or avg pools, constant pads) and near-ties
+            under reduced precision can pick a different winner of equal or
+            near-equal value than a naive run, through float noise between
+            tile and whole-input kernels.
 
     Returns:
         values: (B, C_out), (B, C_out, k) for top-k, or (B, C_out, *output_size)
@@ -327,6 +347,13 @@ def reduce(
     keeps no tile activations; backward recomputes the tiles one at a time
     (about 2x forward compute). Device memory is one tile's activations plus
     a few (B, C_out) partials per tile.
+
+    As with any activation checkpointing, NOT DETECTED: parameters changed in
+    place between forward and backward (e.g. an optimizer step) give wrong
+    gradients, since backward recomputes the tiles with the new values. A
+    compiled body whose guards change in between (it mutates Python state)
+    raises in backward. The limits of `cmpool.functional.max_pool`'s `body`,
+    `strict` and `traced` apply too (docs/limits.md).
 
     Args:
         body: Valid body (body-validation.md) mapping (B, C_in, *n) to

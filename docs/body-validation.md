@@ -193,14 +193,5 @@ one guards and recompiles). cmpool checks what it can:
   would not run; hooks on submodules run as usual). A replaced submodule, parameter or buffer, or a
   reassigned `forward`, makes cmpool trace again; if the geometry changed, the pool raises.
 
-**Rough edges** (cmpool cannot detect these; also listed in the `traced` docstring of
-`cmpool.functional.max_pool`; keep the two lists in sync):
-
-- A plain Python setting the body branches on (`self.use_x = False`), changed after construction:
-  the traced branch keeps running. Make a new pool after such a change. `cmpool.verify` runs the
-  real `forward` as its reference, so it catches this on the inputs it is given.
-- Python side effects in `forward` (`print`, logging, counters) run only at tracing.
-- Padded max pools: a window that holds only padding (possible with dilation) gives `-inf`, as in
-  torch; the reference does the same.
-- With max pools, avg pools or constant pads, outputs can tie exactly; tiles and the whole input
-  can then pick different (equal) winners through float noise in earlier layers.
+**Rough edges**: what cmpool cannot detect (settings and side effects in `forward`, and others
+that apply with or without `traced=True`) is listed in `limits.md`, section 2.

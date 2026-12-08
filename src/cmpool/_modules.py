@@ -30,10 +30,14 @@ class MaxPool(nn.Module):
     """
     Constant-memory global, top-k or adaptive-grid max pooling over `body`.
 
-    See `cmpool.functional.max_pool`.
+    See `cmpool.functional.max_pool`. Limits and rough edges: docs/limits.md.
 
     Args:
         body: Valid body (body-validation.md); registered as a submodule.
+            Analyzed once, here: NOT DETECTED are changes made to it later
+            (a replaced layer, a Python attribute `forward` branches on,
+            including `self.training` with traced=False). Make a new pool
+            after changing the body. See `cmpool.functional.max_pool`.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis, which runs here and raises if the body cannot be
             proven valid. If given, they must match the inferred ones.
@@ -42,7 +46,7 @@ class MaxPool(nn.Module):
             `cmpool.functional.max_pool`); `geometry` is then required.
         traced: Run the body as its traced graph instead of calling it.
             Required for bodies that pad; the graph is a snapshot, as with
-            `torch.jit.trace`, with ROUGH EDGES cmpool cannot detect (settings
+            `torch.jit.trace`, with rough edges cmpool cannot detect (settings
             changed after construction are ignored; side effects in `forward`
             run only once). See `cmpool.functional.max_pool` for the full list.
         k: None for global max pooling, or the number of largest values to
@@ -151,9 +155,11 @@ class MaxPool(nn.Module):
         """
         Run the empirical probes (body-validation.md section 3) on `x` now.
 
-        Useful in tests, or to check a body declared with `@cmpool.local`.
+        Useful in tests, and the only check of `@cmpool.local` declarations
+        and of random tensors made from constants (docs/limits.md section 2).
         With `strict=False` the probes also run by themselves on the first
-        forward.
+        forward. Probes are evidence, not proof: behavior that depends on the
+        data can pass them; `cmpool.verify` compares against the reference.
 
         Args:
             x: (B, C_in, *N) real input, at least `geometry.min_size` in every
@@ -175,7 +181,9 @@ class MaxPool(nn.Module):
 class Reduce(nn.Module):
     """
     Dense reduction (sum, mean, logsumexp or attention pooling) over `body` in
-    near-constant memory. See `cmpool.functional.reduce`.
+    near-constant memory. See `cmpool.functional.reduce`, including what it
+    cannot detect (parameters changed between forward and backward), and
+    docs/limits.md.
 
     Args:
         body: Valid body (body-validation.md); registered as a submodule.

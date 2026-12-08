@@ -48,6 +48,8 @@ class Stream:
     it with `update` and read the pooled result with `result`. Every sample in
     the batch receives the same chunks' lengths, so all samples have the same
     length; pool ragged inputs with one stream per sample. Runs under no_grad.
+    1D only; no adaptive grid (docs/limits.md section 1). Max-pool values come
+    from the search pass, since there is no recompute.
     The result agrees with the pool's forward on the concatenated input,
     whatever the chunk boundaries, up to floating point rounding.
 

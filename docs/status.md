@@ -33,6 +33,18 @@ maintainer" in `docs/workflow.md`. Order and scope:
 6. If time remains: re-read the public-facing docs end to end as a new user would and fix what
    is unclear; then run `scripts/check.sh --all` (background) as the final check.
 
+Progress:
+
+- Step 6 done: `docs/limits.md` (rejected / not detected / numerics / compile / costs /
+  versions), linked from the README; the undetected items are repeated in the docstrings
+  (`max_pool` body/strict/traced/return_indices/compile_options, `reduce`, `MaxPool`,
+  `Reduce`, `check`, `local`, `verify`, `Stream`). body-validation.md section 6 now points to
+  limits.md instead of keeping a third copy. New items confirmed by experiment: a body changed
+  after the pool was made (layer swapped, flag flipped, `self.training` branch with
+  traced=False) and a literal `torch.randn(4, 1)` are silently accepted (verify/check catch
+  them); parameters changed between a `Reduce` forward and backward give wrong gradients
+  silently (max pool raises, plain autograd).
+
 Not allowed tonight: pushing, creating remotes, uploading anywhere (PyPI, artifact hosts),
 deleting history, changing Accepted decisions, using more than one GPU.
 
@@ -83,8 +95,7 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    repos of that name (one a C memory allocator). Maintainer: keep `cmpool` (D66).
    Maintainer is considering a paper (MLSys or JOSS); see "Paper" in the roadmap's release
    work: it shapes steps 7-9.
-   **Next: step 6.**
-6. Rough edges: one list in the docs, items in the docstrings they concern.
+6. Done: rough edges, `docs/limits.md` (see the overnight run above).
 7. Real-world demos: proposal of tasks/datasets first (size, licence, server limits). Review the
    current benchmarks before release too (maintainer, 2026-12-07): they should be synthetic and
    test the library alone, but their bodies are the demo bodies (D52), e.g. `seq1d-*` start with

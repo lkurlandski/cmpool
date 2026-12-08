@@ -39,9 +39,9 @@ NAMES = {"cmpool": "cmpool", "naive": "naive", "checkpoint": "checkpointing"}
 OPS = ["max", "topk", "mean", "attention"]
 OP_TITLES = {"max": "max", "topk": "top-4", "mean": "mean", "attention": "attention"}
 CASES = {
-    "seq1d-gated": ("1D: byte sequences (gated conv, R=S=512)", "input length (bytes)", 1),
-    "image2d": ("2D: RGB images (4 strided convs, R=60, S=16)", "image side (pixels)", 2),
-    "volume3d": ("3D: volumes (4 strided convs, R=60, S=16)", "volume side (voxels)", 3),
+    "gated1d": ("1D: gated conv, R=S=512, 1 input channel", "input length", 1),
+    "conv2d": ("2D: 4 strided convs, R=60, S=16, 3 input channels", "input side", 2),
+    "conv3d": ("3D: 4 strided convs, R=60, S=16, 1 input channel", "input side", 3),
 }
 INK = "#333333"
 GRID = "#e5e5e5"

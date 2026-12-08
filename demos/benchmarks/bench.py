@@ -1,8 +1,8 @@
 """
 Benchmark: peak device memory and training-step time vs input size.
 
-Compares three ways to pool a body over a large input, all starting from the same
-uint8 input in pinned host memory:
+Compares three ways to pool a synthetic body over a large input, all starting from the
+same continuous float16 input (normal samples) in pinned host memory:
 
 - cmpool: `cmpool.MaxPool` (op max, or topk: the top 4 per channel) or `cmpool.Reduce`
   (op mean or attention). Padded cases (`*-padded`) run with `traced=True`; `--traced` runs
@@ -20,7 +20,7 @@ Benchmarks run on one free GPU (D55): no other process on it and no load. By
 default the script picks the first free GPU and refuses to run if there is none;
 other GPUs may be busy.
 
-Run: uv run python demos/benchmarks/bench.py --case seq1d-gated [--op max]
+Run: uv run python demos/benchmarks/bench.py --case gated1d [--op max]
     [--sizes 1048576 4194304] [--batch-size 4] [--out results.json]
 """
 
@@ -52,17 +52,13 @@ TOP_K = 4
 ################################################################################
 
 
-class ByteEmbed(nn.Module):
+class ToFloat(nn.Module):
     """
-    (B, 1, N) uint8 bytes -> (B, embed_dim, N).
+    float16 input -> float32 (pointwise), so `--fp32` runs; autocast casts on to bf16.
     """
-
-    def __init__(self, embed_dim: int = 8) -> None:
-        super().__init__()
-        self.embed = nn.Embedding(256, embed_dim)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.embed(x.squeeze(1).long()).mT
+        return x.float()
 
 
 class GatedConv(nn.Module):
@@ -79,79 +75,46 @@ class GatedConv(nn.Module):
         return a * torch.sigmoid(b)
 
 
-class Scale(nn.Module):
+def strided_convs(ndim: int, in_channels: int, padding: int = 0) -> nn.Sequential:
     """
-    uint8 pixels -> floats in [0, 1].
+    Four strided convs, receptive field 60, stride 16 (`padding` on the three 3-wide ones).
     """
-
-    def forward(self, x: Tensor) -> Tensor:
-        return x.float() / 255
+    conv = {2: nn.Conv2d, 3: nn.Conv3d}[ndim]
+    return nn.Sequential(
+        ToFloat(),
+        conv(in_channels, 16, 4, stride=4),
+        nn.GELU(),
+        conv(16, 32, 3, stride=2, padding=padding),
+        nn.GELU(),
+        conv(32, 64, 3, stride=2, padding=padding),
+        nn.GELU(),
+        conv(64, 64, 3, padding=padding),
+    )
 
 
 def make_case(name: str) -> tuple[nn.Sequential, int, int, int]:
     """
     Returns (body, input channels, output channels, spatial dims) for a benchmark case.
+
+    Synthetic, library-only bodies: continuous float16 input, convs and pointwise ops, so
+    the cost does not depend on the input's values.
     """
-    if name == "seq1d-gated":  # the 1D demo body: receptive field 512, stride 512
-        body = nn.Sequential(ByteEmbed(8), GatedConv(8, 128, 512))
-        return body, 1, 128, 1
-    if name == "seq1d-deep":  # receptive field 1020, stride 256
-        body = nn.Sequential(
-            ByteEmbed(8),
-            nn.Conv1d(8, 64, 8, stride=4),
-            nn.GELU(),
-            nn.Conv1d(64, 128, 8, stride=4),
-            nn.GELU(),
-            nn.Conv1d(128, 128, 8, stride=4),
-            nn.GELU(),
-            nn.Conv1d(128, 128, 8, stride=4),
-        )
-        return body, 1, 128, 1
-    if name == "image2d":  # the 2D demo body: receptive field 60, stride 16
-        body = nn.Sequential(
-            Scale(),
-            nn.Conv2d(3, 16, 4, stride=4),
-            nn.GELU(),
-            nn.Conv2d(16, 32, 3, stride=2),
-            nn.GELU(),
-            nn.Conv2d(32, 64, 3, stride=2),
-            nn.GELU(),
-            nn.Conv2d(64, 64, 3),
-        )
-        return body, 3, 64, 2
-    if name == "image2d-padded":  # the 2D demo body with padding=1: R = 60, S = 16, P = 25
-        body = nn.Sequential(
-            Scale(),
-            nn.Conv2d(3, 16, 4, stride=4),
-            nn.GELU(),
-            nn.Conv2d(16, 32, 3, stride=2, padding=1),
-            nn.GELU(),
-            nn.Conv2d(32, 64, 3, stride=2, padding=1),
-            nn.GELU(),
-            nn.Conv2d(64, 64, 3, padding=1),
-        )
-        return body, 3, 64, 2
-    if name == "volume3d":  # the 2D body in 3D, one input channel: receptive field 60, stride 16
-        body = nn.Sequential(
-            Scale(),
-            nn.Conv3d(1, 16, 4, stride=4),
-            nn.GELU(),
-            nn.Conv3d(16, 32, 3, stride=2),
-            nn.GELU(),
-            nn.Conv3d(32, 64, 3, stride=2),
-            nn.GELU(),
-            nn.Conv3d(64, 64, 3),
-        )
-        return body, 1, 64, 3
+    if name == "gated1d":  # one gated conv, receptive field 512, stride 512
+        return nn.Sequential(ToFloat(), GatedConv(1, 128, 512)), 1, 128, 1
+    if name == "conv2d":
+        return strided_convs(2, 3), 3, 64, 2
+    if name == "conv2d-padded":  # R = 60, S = 16, padding 25 per side
+        return strided_convs(2, 3, padding=1), 3, 64, 2
+    if name == "conv3d":
+        return strided_convs(3, 1), 1, 64, 3
     raise ValueError(f"unknown case {name!r}")
 
 
 DEFAULT_SIZES = {
-    "seq1d-gated": [2**20, 2**22, 2**24, 2**26, 2**28],
-    "seq1d-deep": [2**20, 2**22, 2**24, 2**26, 2**28],
-    "image2d": [1024, 2048, 4096, 8192, 16384],
-    "image2d-padded": [1024, 2048, 4096, 8192, 16384],
-    "volume3d": [128, 256, 512, 768, 1024],
+    "gated1d": [2**20, 2**22, 2**24, 2**26, 2**28],
+    "conv2d": [1024, 2048, 4096, 8192, 16384],
+    "conv2d-padded": [1024, 2048, 4096, 8192, 16384],
+    "conv3d": [128, 256, 512, 768, 1024],
 }
 
 ################################################################################
@@ -286,7 +249,7 @@ def measure(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--case", choices=sorted(DEFAULT_SIZES), default="seq1d-gated")
+    parser.add_argument("--case", choices=sorted(DEFAULT_SIZES), default="gated1d")
     parser.add_argument("--op", choices=["max", "topk", "mean", "attention"], default="max")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--sizes", type=int, nargs="+", help="input length or side")
@@ -329,7 +292,7 @@ def main() -> None:
     print(f"{'size':>12} {'method':>10} {'tile':>9} {'time (s)':>10} {'peak (MiB)':>11}")
     for size in sizes:
         shape = (args.batch_size, in_channels, *[size] * ndim)
-        x = torch.empty(shape, dtype=torch.uint8).pin_memory().random_(0, 256)
+        x = torch.empty(shape, dtype=torch.float16).pin_memory().normal_()
         for method, tile in runs:
             row = {
                 "size": size, "method": method, "tile_size": tile,

@@ -31,10 +31,13 @@ file. Planned order (correctness and structure first, then docs, packaging last)
 4. Done: oldest supported versions. torch 2.14.1 / Python 3.10.19 in a separate venv (recipe in
    `docs/workflow.md`): full suite with `--all` settings passes (520, GPU and slow included);
    ty with `--python-version 3.10` passes; both demos (eager, compile, padded, attention,
-   streaming) run. No code changes needed.
-   **Next: step 5.**
-5. Prior work: research and a page relating each part of cmpool to it; name decision (the
-   survey may find clashes).
+   streaming) run. No code changes needed. Older torch minors: sweep running (see below).
+5. Done, pending review: `docs/prior-work.md` (26 references, one section per part of cmpool;
+   Raff et al. credited for the recompute). No packaged library does the generic winner
+   recompute; closest are Streaming CNN (whole-network tiling, output map kept) and IPS (top-M
+   fixed patches by a separate scorer). Name: `cmpool` is free on PyPI; GitHub has only trivial
+   repos of that name (one a C memory allocator). Maintainer decides whether to keep it.
+   **Next: step 6.**
 6. Rough edges: one list in the docs, items in the docstrings they concern.
 7. Real-world demos: proposal of tasks/datasets first (size, licence, server limits). Review the
    current benchmarks before release too (maintainer, 2026-12-07): they should be synthetic and

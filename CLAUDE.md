@@ -30,6 +30,7 @@ Start with `docs/status.md` (where we are, what's next). Then read only what the
 - `docs/design.md`: algorithm, public API, semantics, memory model, testing.
 - `docs/body-validation.md`: what makes a valid body and how we check it.
 - `docs/scope-and-roadmap.md`: what's in/out of scope, milestones.
+- `docs/prior-work.md`: related work, credit, name check.
 - `docs/decisions.md`: decision log (append to it; don't rewrite history).
 - `docs/style.md`: how code is structured and written. Read before writing code.
 - `docs/workflow.md`: sessions, commits, review, server resource limits, changing plans.

@@ -73,10 +73,7 @@ progress are in `status.md`.
 - ~~**Supported versions**~~: the full suite passes on torch 2.14 / Python 3.10 (see
   `status.md`).
 - ~~**`-inf` winners**~~: fixed exactly (see `status.md`).
-- **Prior work**: research what else exists (constant-memory / streaming / tiled pooling,
-  checkpointing, gigapixel and long-sequence methods) and write a page relating each part of
-  cmpool to it, with citations. Credit Raff et al. for the max-pool recompute idea, not the
-  whole library. Add `CITATION.cff`.
+- ~~**Prior work**~~: `docs/prior-work.md`. `CITATION.cff` comes with packaging.
 - **Test analysis**: check the tests cover edge cases exhaustively; list and fill the holes.
 - **Simplify**: review code and tests for what can be simplified or removed.
 - **Organization**: review the package layout and module names for clarity and extensibility.

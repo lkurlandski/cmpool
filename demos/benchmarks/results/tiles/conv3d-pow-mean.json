@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "args": {
+      "case": "conv3d",
+      "op": "mean",
+      "methods": [
+        "cmpool"
+      ],
+      "sizes": [
+        1024
+      ],
+      "batch_size": 4,
+      "tile_sizes": [
+        256,
+        352,
+        384,
+        512
+      ],
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 2,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/tiles/conv3d-pow-mean.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:2",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.1.0",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 256,
+      "time_s": 1.632320525124669,
+      "peak_mib": 549.85986328125,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 352,
+      "time_s": 1.5033754529431462,
+      "peak_mib": 1449.15771484375,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 384,
+      "time_s": 1.3539588898420334,
+      "peak_mib": 1884.96240234375,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 512,
+      "time_s": 1.3657863419502974,
+      "peak_mib": 4501.20361328125,
+      "oom": false
+    }
+  ]
+}

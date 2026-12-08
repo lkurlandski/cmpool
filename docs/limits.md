@@ -115,7 +115,7 @@ There are three kinds:
    the recompute: the body's activations on one receptive-field window, times `B * C_out * k`
    windows (`k = prod(output_size)` for a grid). A wide body (large `C_out`) with a large 2D
    receptive field can make the recompute the larger term. The default tile (2^20 input elements
-   per sample in 1D, 1536^2 in 2D, 352^3 in 3D) was chosen on the benchmark bodies; a wide body
+   per sample in 1D, 2048^2 in 2D, 384^3 in 3D) was chosen on the benchmark bodies; a wide body
    may need a smaller `tile_size`.
 2. **Constant memory needs the input on the host** (CPU, pinned or memory-mapped). An input
    already on the GPU costs its own size.

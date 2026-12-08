@@ -49,7 +49,7 @@ __all__ = [
 
 # Default tile side in input elements, by number of spatial dims (D27, D72): the
 # smallest tile within 1.2x of the fastest in the D68 sweep, for max and mean.
-_DEFAULT_TILE_SIDE = {1: 2**20, 2: 1536, 3: 352}
+_DEFAULT_TILE_SIDE = {1: 2**20, 2: 2048, 3: 384}
 
 
 ################################################################################

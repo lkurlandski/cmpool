@@ -20,6 +20,7 @@ demos/ct3d/prepare.sh
 uv run --group demos python -m demos.genome1d.train --gpu 0     # one run; --help for options
 uv run --group demos python -m demos.scaling --demo ct3d --gpu 0 --out DIR/ct3d.json
 demos/run_all.sh 0                 # every run of the experiments, on GPU 0 (about 19 h)
+sbatch demos/run_all.sbatch ct3d   # the same as a SLURM job (tigris: docs/workflow.md)
 uv run --group demos python -m demos.summarize /scratch/$USER/cmpool-demos/results
 ```
 

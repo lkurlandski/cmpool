@@ -26,7 +26,8 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Demo run moved to tigris (SLURM, GH200; setup in `docs/workflow.md`): venv built, checks
   pass there; the three prepared datasets copied from the main server's scratch. The partial
   results from the main server are not used: every run is redone on tigris, for consistent
-  statistics. Next: SLURM job scripts for the demo runs.
+  statistics. Job script `demos/run_all.sbatch` (one GH200, wraps `run_all.sh`); each demo
+  smoke-tested there (4 samples, 1 epoch). Next: submit, after the maintainer's answers.
 - Done: max pooling by tile checkpointing, `algorithm="windows"` (default) or `"tiles"` (D77,
   D78: no automatic choice); guide section 1 on how each algorithm saves memory, limits and
   design updated. ResNet-18 to `layer4`, 2 x 12 Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70

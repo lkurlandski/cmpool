@@ -39,6 +39,26 @@ Ask before exceeding any of these.
 | Large temporary files | `/scratch` only, <= 200 GB, deleted afterwards |
 | Runs over ~10 minutes | Background, and say so first |
 
+## tigris (SLURM cluster, demos)
+
+The demos run on tigris (RIT's ARM cluster: GH200, 96 GB HBM, 72 CPUs per node) since
+2026-12-08, because the main server was contended. An interactive session is for tests; the
+demo runs go through SLURM. The repo and venv live in the home directory (`uv sync --group
+demos`; the lock has aarch64 wheels), the demo data in `/scratch/$USER/cmpool-demos/`, copied
+from the main server (`gcis-mkwics-rl.gccis.rit.edu`, reachable over SSH from tigris).
+
+The system `gcc` is hidden behind a "blindfold" wrapper, and Triton needs a C compiler, so
+`torch.compile` fails until the compilers are loaded through spack (the `gcc` modules are
+broken; don't use them). In every shell and job script:
+
+```
+source /tools/spack/share/spack/setup-env.sh
+eval "$(spack load --sh /wmxcv23 /i3qekam)"   # gcc 12.3.1, cuda 12.8.0
+```
+
+torch and Triton use their own CUDA 13.2; the spack CUDA is only for nvcc. With these loaded,
+`scripts/check.sh --gpu` passes.
+
 ## Working without the maintainer
 
 When asked to work unattended (e.g. overnight):

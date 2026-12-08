@@ -23,9 +23,10 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Data in `/scratch/$USER/cmpool-demos/` (D73), all three prepared on 2026-12-08: genome1d
   8,664 genomes, mammogram2d 3,032 images, ct3d 769 labelled scans. Test subsets in
   `/scratch/$USER/cmpool-demos/test-*` (delete when done).
-- Demo run (`demos/run_all.sh` on GPU 3, results in `/scratch/$USER/cmpool-demos/results/`):
-  started 2026-12-08, cancelled by the maintainer during genome1d cmpool-attention to make
-  the 2D change below. Restart it; finished runs are skipped.
+- Demo run moved to tigris (SLURM, GH200; setup in `docs/workflow.md`): venv built, checks
+  pass there; the three prepared datasets copied from the main server's scratch. The partial
+  results from the main server are not used: every run is redone on tigris, for consistent
+  statistics. Next: SLURM job scripts for the demo runs.
 - Done: max pooling by tile checkpointing, `algorithm="windows"` (default) or `"tiles"` (D77,
   D78: no automatic choice); guide section 1 on how each algorithm saves memory, limits and
   design updated. ResNet-18 to `layer4`, 2 x 12 Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70

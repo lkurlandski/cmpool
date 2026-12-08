@@ -15,11 +15,11 @@ Install the demos' extra dependencies with `uv sync --group demos`. From the rep
 
 ```
 demos/genome1d/prepare.sh          # data, to /scratch/$USER/cmpool-demos/<demo> by default
-demos/mammogram2d/prepare.sh       # (about 46, 94 and 95 GB after conversion)
+demos/mammogram2d/prepare.sh       # (about 42, 94 and 120 GB after conversion)
 demos/ct3d/prepare.sh
 uv run --group demos python -m demos.genome1d.train --gpu 0     # one run; --help for options
 uv run --group demos python -m demos.scaling --demo ct3d --gpu 0 --out DIR/ct3d.json
-demos/run_all.sh 0                 # every run of the experiments, on GPU 0 (about 17 h)
+demos/run_all.sh 0                 # every run of the experiments, on GPU 0 (about 19 h)
 uv run --group demos python -m demos.summarize /scratch/$USER/cmpool-demos/results
 ```
 

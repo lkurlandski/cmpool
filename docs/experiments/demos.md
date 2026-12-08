@@ -14,7 +14,7 @@ The common layout and loading are in `demos/common.py`.
 |---|---|---|---|---|---|
 | genome1d | BV-BRC E. coli assemblies with laboratory AMR phenotypes (API at www.bv-brc.org; ftp.bvbrc.org is unreachable from this server) | 8,664 genomes (good quality, 4-6.5 Mb, <= 2000 contigs), split 80/20 by hash of the genome id | resistant / susceptible for ampicillin (56% R), ciprofloxacin (25%), cefotaxime (19%), gentamicin (12%), trimethoprim/sulfamethoxazole (34%); 4,100-7,300 genomes per drug, untested drugs masked | about 5.1 M bases, uint8 codes | about 46 GB |
 | mammogram2d | CBIS-DDSM full-field mammograms (TCIA) | 2,391 / 641 (CBIS-DDSM's split) | malignant if any biopsied finding is (45%) | 16.5 Mpx on average, 37 Mpx at most, uint16 | 94 GB |
-| ct3d | LIDC-IDRI chest CT (TCIA), XML reads | 769 of 1,018 scans labelled, split 80/20 by hash of the patient | malignant if a nodule's median rating is above 3 (42%); see notes | 45 M voxels on average (512^2 x 100-500 slices), int16 HU | about 95 GB |
+| ct3d | LIDC-IDRI chest CT (TCIA), XML reads | 769 of 1,018 scans labelled, split 80/20 by hash of the patient | malignant if a nodule's median rating is above 3 (42%); see notes | 63 M voxels on average, 200 M at most, int16 HU | 120 GB (all 1,018 scans) |
 
 Notes:
 
@@ -147,16 +147,19 @@ epoch.
 | | cmpool-mean | 1.9 h |
 | | measurements (2) | 5 min |
 | | naive-attention-half | 0.3 h |
-| ct3d (769 scans) | cmpool-attention | 4.1 h |
-| | cmpool-max | 1.5 h |
+| ct3d (769 scans) | cmpool-attention | 5.7 h |
+| | cmpool-max | 2.1 h |
 | | measurements (2) | 5 min |
-| | naive-attention-half | 0.2 h |
-| **Total** | | **about 17 h** (genome1d 6.6, mammogram2d 4.2, ct3d 5.9) |
+| | naive-attention-half | 0.3 h |
+| **Total** | | **about 19 h** (genome1d 6.6, mammogram2d 4.2, ct3d 8.2) |
+
+The 3D times are scaled by 63/45: the full set's scans average 63 M voxels, the light-test
+subset's 45 M.
 
 The largest items are the attention runs in 1D and 3D (8 h together). Cheaper variants if
 needed: 3 epochs for the dense-pooling runs (saves about 4.5 h), or 3D tile 192^3 (6.2 instead
 of 8.6 s/step, 7.9 instead of 2.3 GiB). With the maintainer's permission to use three GPUs at
-once (`demos/run_all.sh GPU DEMO` per GPU), the wall time is the longest demo, about 7 h.
+once (`demos/run_all.sh GPU DEMO` per GPU), the wall time is the longest demo, about 8 h.
 
 ## Open points
 

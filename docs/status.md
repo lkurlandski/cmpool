@@ -16,15 +16,14 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   `demos/mammogram2d` (CBIS-DDSM, ResNet-18), `demos/ct3d` (LIDC-IDRI, r3d_18), shared code in
   `demos/common.py`, data scripts `demos/*/prepare.sh` and `demos/tcia.sh`, runner
   `demos/run_all.sh`, table `demos/summarize.py`. Synthetic demos removed. Light-tested on
-  subsets; setup, findings and the ~17 h plan in `docs/experiments/demos.md`. Library fix:
+  subsets; setup, findings and the ~19 h plan in `docs/experiments/demos.md`. Library fix:
   traced bodies on ragged uint16 input (`fill_beyond`). After review (D75): 2D mean pooling in
   place of max, LIDC median-rating labels, `demos/scaling.py` (memory vs input size), one
   generic `common.main(spec)` for all demos.
-- Data in `/scratch/$USER/cmpool-demos/` (about 235 GB when done, D73): mammogram2d ready;
-  genome1d and ct3d still downloading on 2026-12-08 (background retry loops rerun
-  `prepare.sh` until `index.csv` exists). Test subsets in `/scratch/$USER/cmpool-demos/test-*`
-  (delete when done).
-- Next: the maintainer runs `demos/run_all.sh GPU` (about 17 h); meanwhile the next release
+- Data in `/scratch/$USER/cmpool-demos/` (D73), all three prepared on 2026-12-08: genome1d
+  8,664 genomes, mammogram2d 3,032 images, ct3d 769 labelled scans. Test subsets in
+  `/scratch/$USER/cmpool-demos/test-*` (delete when done).
+- Next: the maintainer runs `demos/run_all.sh GPU` (about 19 h); meanwhile the next release
   work item, e.g. max pooling by per-tile checkpointing (D76).
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.

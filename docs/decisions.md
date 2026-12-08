@@ -365,9 +365,11 @@ review.
 - **D72** (Accepted, supersedes D56; the maintainer's answer to D68): the default tile is the
   smallest tile within 1.2x of the fastest, for both max and mean, in the D68 sweep on the
   synthetic benchmark bodies (`docs/experiments/d68-tile-sweep.md`; rule fixed before the run):
-  2^20 input elements per sample in 1D, 1024^2 in 2D, 352^3 in 3D and above, each side still
-  raised to at least `4 * (R - S)` and `R`. The benchmarks use the default. *Why:* the
-  maintainer wants a tile that is fast but also shows how little memory cmpool needs, not the
-  fastest one. Against the fastest tile: 1D max 218 vs 192 ms at 124 vs 490 MiB; 2D the
-  fastest for max, mean 982 vs 878 ms, at 154 MiB instead of 616 (the old default); 3D
-  unchanged (256^3 was 1.24x the fastest for max).
+  2^20 input elements per sample in 1D, 1536^2 in 2D, 352^3 in 3D and above, each side still
+  raised to at least `4 * (R - S)` and `R`. The rule applies to every benchmark body,
+  padded (`traced=True`) included. The benchmarks use the default. *Why:* the maintainer wants
+  a tile that is fast but also shows how little memory cmpool needs, not the fastest one.
+  Against the fastest tile: 1D max 218 vs 192 ms at 124 vs 490 MiB; 2D within 1.06x for both
+  bodies at 347 / 234 MiB (max / mean) instead of 616 / 416 (the old default; 1024^2 passed
+  for the unpadded body but was 1.33-2.4x the fastest for the padded one, whose traced graph
+  costs per tile); 3D unchanged (256^3 was 1.24x the fastest for max).

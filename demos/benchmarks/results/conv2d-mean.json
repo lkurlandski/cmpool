@@ -31,7 +31,7 @@
       "size": 1024,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.005534504074603319,
+      "time_s": 0.016158780083060265,
       "peak_mib": 103.943359375,
       "oom": false
     },
@@ -39,7 +39,7 @@
       "size": 1024,
       "method": "naive",
       "tile_size": null,
-      "time_s": 0.00234322901815176,
+      "time_s": 0.002269126009196043,
       "peak_mib": 104.001953125,
       "oom": false
     },
@@ -47,7 +47,7 @@
       "size": 1024,
       "method": "checkpoint",
       "tile_size": null,
-      "time_s": 0.005932885222136974,
+      "time_s": 0.0050375997088849545,
       "peak_mib": 146.7158203125,
       "oom": false
     },
@@ -55,15 +55,15 @@
       "size": 2048,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.034117183182388544,
-      "peak_mib": 104.06103515625,
+      "time_s": 0.027794106397777796,
+      "peak_mib": 234.123046875,
       "oom": false
     },
     {
       "size": 2048,
       "method": "naive",
       "tile_size": null,
-      "time_s": 0.007083219010382891,
+      "time_s": 0.00708518922328949,
       "peak_mib": 416.001953125,
       "oom": false
     },
@@ -71,7 +71,7 @@
       "size": 2048,
       "method": "checkpoint",
       "tile_size": null,
-      "time_s": 0.0075106872245669365,
+      "time_s": 0.007493641227483749,
       "peak_mib": 448.9091796875,
       "oom": false
     },
@@ -79,15 +79,15 @@
       "size": 4096,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.08151055406779051,
-      "peak_mib": 104.07373046875,
+      "time_s": 0.05717025697231293,
+      "peak_mib": 234.123046875,
       "oom": false
     },
     {
       "size": 4096,
       "method": "naive",
       "tile_size": null,
-      "time_s": 0.029713975731283426,
+      "time_s": 0.02969758491963148,
       "peak_mib": 1664.001953125,
       "oom": false
     },
@@ -95,7 +95,7 @@
       "size": 4096,
       "method": "checkpoint",
       "tile_size": null,
-      "time_s": 0.03151020221412182,
+      "time_s": 0.031509351916611195,
       "peak_mib": 1792.9091796875,
       "oom": false
     },
@@ -103,15 +103,15 @@
       "size": 8192,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.2736136391758919,
-      "peak_mib": 104.12451171875,
+      "time_s": 0.2243415261618793,
+      "peak_mib": 234.1455078125,
       "oom": false
     },
     {
       "size": 8192,
       "method": "naive",
       "tile_size": null,
-      "time_s": 0.12243476277217269,
+      "time_s": 0.12221135897561908,
       "peak_mib": 6656.001953125,
       "oom": false
     },
@@ -119,7 +119,7 @@
       "size": 8192,
       "method": "checkpoint",
       "tile_size": null,
-      "time_s": 0.1298117279075086,
+      "time_s": 0.1296730376780033,
       "peak_mib": 7168.9091796875,
       "oom": false
     },
@@ -127,15 +127,15 @@
       "size": 16384,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.9588268380612135,
-      "peak_mib": 104.31982421875,
+      "time_s": 0.8796896608546376,
+      "peak_mib": 234.2236328125,
       "oom": false
     },
     {
       "size": 16384,
       "method": "naive",
       "tile_size": null,
-      "time_s": 0.49515236215665936,
+      "time_s": 0.49526094691827893,
       "peak_mib": 26624.001953125,
       "oom": false
     },
@@ -143,7 +143,7 @@
       "size": 16384,
       "method": "checkpoint",
       "tile_size": null,
-      "time_s": 0.5243135103955865,
+      "time_s": 0.5250967489555478,
       "peak_mib": 27125.19970703125,
       "oom": false
     }

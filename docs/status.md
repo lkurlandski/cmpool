@@ -8,9 +8,9 @@ The overnight run (steps 6-9, commits 901a0fc..027e1a6) is done; its plan and mo
 are in git history. The maintainer answered its questions the same day: D67-D72.
 
 - Done: D68 tile sweep (`docs/experiments/d68-tile-sweep.md`); new default tiles 2^20 (1D),
-  1024^2 (2D), 352^3 (3D) (D72); version 0.1.0, author in pyproject and CITATION.cff (D71).
-- In progress: benchmark rerun with the new defaults (GPU 0), then update the benchmark
-  README, README costs, `limits.md` section 5 and the guide with the new numbers.
+  1536^2 (2D), 352^3 (3D) (D72); version 0.1.0, author in pyproject and CITATION.cff (D71).
+- Done: benchmark rerun with the new defaults; benchmark README, README costs, `limits.md`
+  and the guide updated.
 - Next: real-world demos (D70). Waiting for the maintainer's go-ahead on the datasets
   (`docs/experiments/step7b-demos-proposal.md`, "Revision"): CAMELYON16 needs more than the
   200 GB scratch limit, so it is downloaded only under supervision; the 1D malware data needs a

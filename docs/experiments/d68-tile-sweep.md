@@ -57,7 +57,24 @@ Run on GPU 0 (no other process), about 6 minutes. Time per step / peak memory, c
 | 448 | 452 ms / 4.2 GiB | 1.35 s / 2.9 GiB |
 | 512 | 472 ms / 6.4 GiB | 1.36 s / 4.4 GiB |
 
-By the rule: **2^20 in 1D, 1024^2 in 2D, 352^3 in 3D** (bold). 3D stays: 256^3 is 1.24x the
+By the rule on these three bodies: 2^20 in 1D, 1024^2 in 2D, 352^3 in 3D (bold).
+
+**Amended for padded bodies.** The benchmark rerun with 1024^2 showed the padded 2D body
+(`conv2d-padded`, `traced=True`) much slower than with the old 2048^2: the traced graph and its
+padding masks cost per tile, and a smaller tile means more tiles. Its sweep
+(`results/tiles/conv2d-padded-*.json`), which should have been in the first run:
+
+| 2D padded tile | max, 8192^2 | max, 16384^2 | mean, 8192^2 | mean, 16384^2 | memory (max / mean) |
+|---|---|---|---|---|---|
+| 1024 | 180 ms | 372 ms | 282 ms | 1.06 s | 154 / 104 MiB |
+| 1536 | 76 ms | 296 ms | 238 ms | 973 ms | 347 / 234 MiB |
+| 2048 | 77 ms | 285 ms | 243 ms | 940 ms | 616 / 416 MiB |
+| 3072 | 78 ms | 280 ms | 248 ms | 971 ms | 1.4 GiB / 936 MiB |
+
+The rule applied to both 2D bodies gives **1536^2** (at most 1.06x the fastest for either),
+so that is the 2D default. Real architectures (ResNets) pad, so the padded body matters.
+
+3D stays: 256^3 is 1.24x the
 fastest for max and 1.22x for mean, just past 1.2x. In 3D, max's memory at small tiles is the
 recompute (476 MiB at 128 and 192), not the tile. Logged as D72; the benchmarks were rerun with
 the new defaults (`demos/benchmarks/README.md`).

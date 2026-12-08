@@ -14,7 +14,7 @@
       "batch_size": 4,
       "tile_sizes": null,
       "fp32": false,
-      "traced": true,
+      "traced": false,
       "warmup": 2,
       "repeats": 5,
       "gpu": 0,
@@ -33,24 +33,24 @@
       "size": 4096,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.09540501516312361,
-      "peak_mib": 104.13671875,
+      "time_s": 0.06344927800819278,
+      "peak_mib": 234.1240234375,
       "oom": false
     },
     {
       "size": 8192,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.40255224192515016,
-      "peak_mib": 104.1875,
+      "time_s": 0.24479906214401126,
+      "peak_mib": 234.146484375,
       "oom": false
     },
     {
       "size": 16384,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 1.0532525782473385,
-      "peak_mib": 104.3828125,
+      "time_s": 0.9644948514178395,
+      "peak_mib": 234.24609375,
       "oom": false
     }
   ]

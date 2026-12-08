@@ -90,15 +90,15 @@ devices, training with autocast and `torch.compile`, and streaming inference.
 Measured on one L40S, batch 4, bf16, synthetic conv bodies, input in pinned host memory,
 against running the body on the whole input ([benchmarks](demos/benchmarks/README.md)):
 
-- **Memory is flat** in input size: about 60 MiB in 1D, 0.4-0.6 GiB in 2D and 1.4-2.1 GiB in 3D
-  (set by the tile size), where the naive forward grows with the input and runs out of memory
-  (45 GiB) at 2G positions (1D), 32768^2 (2D) and 1536^3 (3D).
+- **Memory is flat** in input size: about 110-130 MiB in 1D, 0.2-0.35 GiB in 2D and 1.4-2.1 GiB
+  in 3D (set by the tile size), where the naive forward grows with the input and runs out of
+  memory (45 GiB) at 2G positions (1D), 32768^2 (2D) and 1536^3 (3D).
 - **Time depends on the body.** Max and top-k pooling skip the full backward pass, so they are
-  faster than naive when the body's backward is costly: about half naive's time in 2D at
-  16384^2, equal in 3D at 1024^3. With a single cheap conv (1D) cmpool's overhead dominates and
-  it is about 2x slower (1.1x with a larger `tile_size`). On small inputs it is always slower.
-- **Mean and attention pooling** run each tile's forward twice: 1.7x naive's time in 2D, 2.7x
-  in 3D, 4-5x for the cheap 1D body.
+  faster than naive when the body's backward is costly: under 0.6x naive's time in 2D at
+  16384^2, equal in 3D at 1024^3. With a single cheap conv (1D) cmpool's overhead dominates on
+  the largest inputs, where it is 1.2x slower. On small inputs it is always slower.
+- **Mean and attention pooling** run each tile's forward twice: 1.7x naive's time in 2D, 2.9x
+  in 3D, 3-3.5x for the cheap 1D body.
 
 Per-layer gradient checkpointing does not help with such inputs: each layer still holds its
 whole input and output. cmpool is for inputs that do not fit, or barely fit: it trades time for

@@ -33,24 +33,24 @@
       "size": 4096,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.042777360416948795,
-      "peak_mib": 154.01220703125,
+      "time_s": 0.02268039807677269,
+      "peak_mib": 345.34619140625,
       "oom": false
     },
     {
       "size": 8192,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.0926003847271204,
-      "peak_mib": 154.01220703125,
+      "time_s": 0.07232138281688094,
+      "peak_mib": 346.5615234375,
       "oom": false
     },
     {
       "size": 16384,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.3889921740628779,
-      "peak_mib": 154.01220703125,
+      "time_s": 0.2752520712092519,
+      "peak_mib": 346.5615234375,
       "oom": false
     }
   ]

@@ -31,7 +31,14 @@ file. Planned order (correctness and structure first, then docs, packaging last)
 4. Done: oldest supported versions. torch 2.14.1 / Python 3.10.19 in a separate venv (recipe in
    `docs/workflow.md`): full suite with `--all` settings passes (520, GPU and slow included);
    ty with `--python-version 3.10` passes; both demos (eager, compile, padded, attention,
-   streaming) run. No code changes needed. Older torch minors: sweep running (see below).
+   streaming) run. No code changes needed. Older torch (default suite, Python 3.10): 2.13 passes.
+   2.11-2.12: 2 fail, a torch bug (inductor's on-disk cache ignores the autocast dtype, so a
+   body compiled under fp16 runs fp16 under bf16 too; passes with the cache off). <= 2.10: also
+   no body gradients under autocast (likely autocast's weight-cast cache filled during the
+   no-grad search and reused by the recompute; `torch.clear_autocast_cache()` after the search
+   would probably fix it, unverified); 2.8 and older also fx tracing differences (3 analysis
+   tests); 2.4-2.6: also compile failures (no working Triton in that env); <= 2.3: import fails
+   (`F.rms_norm`). Support stays 2.14+ (D26); 2.13 is known to work.
 5. Done, pending review: `docs/prior-work.md` (26 references, one section per part of cmpool;
    Raff et al. credited for the recompute). No packaged library does the generic winner
    recompute; closest are Streaming CNN (whole-network tiling, output map kept) and IPS (top-M

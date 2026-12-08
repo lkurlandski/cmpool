@@ -670,35 +670,18 @@ def test_eager_body_gets_last_tile_cut_to_its_outputs() -> None:
     # Compiled bodies get full tiles instead (bounded-recompile tests above).
     body = _ShapeRecorder()
     geometry = Geometry(5, 2)
-    max_pool(body, torch.randn(2, 2, 100), geometry=geometry, tile_size=40, algorithm="windows")
+    max_pool(body, torch.randn(2, 2, 100), geometry=geometry, tile_size=40)
     full = input_extent(geometry, outputs_per_tile(geometry, 40))[0]  # 39: 18 outputs
     # 48 outputs: tiles of 18, 18 and 12 outputs, then the recompute windows.
     assert body.sizes == [full, full, input_extent(geometry, (12,))[0], 5]
 
 
-@pytest.mark.parametrize(
-    ("mode", "grad", "algorithm"),
-    [
-        # 3 channels * 1 winner * 5 inputs <= one tile of 39 inputs.
-        ({}, True, "windows"),
-        # 3 channels * 4 bins * 5 inputs > 39.
-        ({"output_size": 4}, True, "tiles"),
-        # Without grad the search alone gives the values.
-        ({}, False, "tiles"),
-    ],
-)
-def test_auto_algorithm_keeps_memory_within_one_tile(mode, grad, algorithm) -> None:
+def test_windows_is_the_default() -> None:
     body = _ShapeRecorder()
-    x = torch.randn(2, 2, 100)
-    with torch.set_grad_enabled(grad):
-        v = max_pool(body, x, geometry=Geometry(5, 2), tile_size=40, **mode)
-        rv = max_pool(body, x, geometry=Geometry(5, 2), tile_size=40, algorithm=algorithm, **mode)
-    torch.testing.assert_close(v, rv, rtol=0, atol=0)
-    full, cut = 39, input_extent(Geometry(5, 2), (12,))[0]
-    tiles = [full, full, cut]
-    windows = [5] if algorithm == "windows" else []
-    probe = [5] if grad else []  # C_out, from one run on the smallest input (cached)
-    assert body.sizes == probe + tiles + windows + tiles + windows
+    max_pool(body, torch.randn(2, 2, 100), geometry=Geometry(5, 2), tile_size=40)
+    assert body.sizes[-1] == 5  # the recompute ran on windows
+    assert repr(MaxPool(body, geometry=Geometry(5, 2))).count("algorithm") == 0
+    assert "algorithm='tiles'" in repr(MaxPool(body, geometry=Geometry(5, 2), algorithm="tiles"))
 
 
 def test_bad_algorithm_raises() -> None:
@@ -846,7 +829,7 @@ class _DtypeRecorder(nn.Module):
 
 
 def _check_autocast(
-    device: str, dtype: torch.dtype, compile: bool, algorithm: Algorithm = "auto", **mode
+    device: str, dtype: torch.dtype, compile: bool, algorithm: Algorithm = "windows", **mode
 ) -> None:
     torch.compiler.reset()
     body = _DtypeRecorder().to(device)

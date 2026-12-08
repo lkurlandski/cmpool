@@ -62,13 +62,12 @@ class MaxPool(nn.Module):
             compiled), a dict of `torch.compile` options (always compile), or
             False (never). See `cmpool.functional.max_pool`, including the
             note on batch sizes.
-        algorithm: "auto" (default), "windows" or "tiles": how the pool
-            saves memory when gradients are needed. "windows" reruns the
-            body on each winner's receptive field (fast while B * C_out * K
-            windows are small); "tiles" checkpoints each tile like `Reduce`
-            (memory one tile's activations); "auto" picks "windows" if the
-            windows hold no more input than one tile. See
-            `cmpool.functional.max_pool`.
+        algorithm: "windows" (default) or "tiles": how the pool saves
+            memory when gradients are needed. "windows" reruns the body on
+            each winner's receptive field (fast while B * C_out * K windows
+            are small); "tiles" checkpoints each tile like `Reduce` (memory
+            one tile's activations, for wide bodies with large receptive
+            fields). See `cmpool.functional.max_pool`.
     """
 
     def __init__(
@@ -83,7 +82,7 @@ class MaxPool(nn.Module):
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
-        algorithm: Algorithm = "auto",
+        algorithm: Algorithm = "windows",
     ) -> None:
         super().__init__()
         self.body = body
@@ -186,7 +185,7 @@ class MaxPool(nn.Module):
             f"geometry={self.geometry}, k={self.k}, output_size={self.output_size}, "
             f"pad_value={self.pad_value}, tile_size={self.tile_size}"
             + (", traced=True" if self.traced else "")
-            + (f", algorithm={self.algorithm!r}" if self.algorithm != "auto" else "")
+            + (f", algorithm={self.algorithm!r}" if self.algorithm != "windows" else "")
         )
 
 

@@ -118,9 +118,9 @@ There are three kinds:
 
 1. **Memory is flat in input size, not small.** Device memory is one tile's activations, plus
    with max pooling's window recompute the body's activations on one receptive-field window,
-   times `B * C_out * k` windows (`k = prod(output_size)` for a grid). The default
-   `algorithm="auto"` uses the windows only when they hold no more input than one tile (guide
-   section 1). Tile checkpointing also keeps `B * C_out * k` values per tile, which only matters
+   times `B * C_out * k` windows (`k = prod(output_size)` for a grid), the default
+   `algorithm="windows"`; `algorithm="tiles"` avoids that term (guide section 1). Tile
+   checkpointing also keeps `B * C_out * k` values per tile, which only matters
    for fine grids over many tiles. The default tile (2^20 input elements per sample in 1D,
    2048^2 in 2D, 384^3 in 3D) was chosen on the benchmark bodies; a wide body may need a smaller
    `tile_size`. Memory grows with the batch size. Measured on real pretrained bodies (bf16, the
@@ -128,8 +128,8 @@ There are three kinds:
    - Max pooling over an ImageNet ResNet-18 through `layer4` (`C_out` 512, receptive field 435)
      with `algorithm="windows"` runs out of memory on a 45 GiB GPU at batch 2 on 12-megapixel
      images, where a naive run needs 5.4 GiB: the recompute is 512 windows of 435^2 pixels per
-     sample, more than the image. `"auto"` picks tile checkpointing there: 0.70 GiB, 0.64 s
-     per step at 1024^2 tiles, as for mean pooling.
+     sample, more than the image. `algorithm="tiles"` fits: 0.70 GiB, 0.64 s per step at
+     1024^2 tiles, as for mean pooling.
    - The default tile can be nearly as large as the input: a 250 x 512 x 512 CT volume is
      barely larger than a 384^3 tile, so attention pooling over r3d_18 through `layer2` took
      23 GiB (naive: 27).
@@ -149,11 +149,12 @@ There are three kinds:
    0.9-1.0x in 3D, but 1.2x for a single cheap 1D conv on its largest inputs. On small inputs
    cmpool is always slower. The gain is memory, on inputs that don't fit or barely fit.
 5. **Tile checkpointing runs each tile's forward twice** (dense reductions, and max pooling
-   when `"auto"` picks it): 1.8x naive's time in 2D, 2.5x in 3D, 3-3.5x for a cheap 1D body
-   (measured on dense reductions). `"auto"` can thus make max pooling slower than the window
-   recompute where the windows would still fit in memory (3D example in guide section 1);
-   pass `algorithm="windows"` there.
-6. **The default tile trades a little speed for memory.** It is the smallest tile within 1.2x
+   with `algorithm="tiles"`): 1.8x naive's time in 2D, 2.5x in 3D, 3-3.5x for a cheap 1D body
+   (measured on dense reductions). Max pooling with `"tiles"` is thus slower than the window
+   recompute wherever the windows fit (3D example in guide section 1).
+6. **No automatic choice of max pooling's algorithm.** Pick `"tiles"` yourself when the
+   windows run out of memory (D78).
+7. **The default tile trades a little speed for memory.** It is the smallest tile within 1.2x
    of the fastest on the benchmark bodies, so a larger `tile_size` can be up to about 20% faster
    on those bodies, and more on bodies that differ from them. Try a few sizes for your body.
 

@@ -420,3 +420,9 @@ review.
   forward). Accepted rough edge: the backward recomputes each tile and picks its candidates
   again; a non-deterministic kernel could move a near-tie, sending the gradient to a position
   whose value differs from the returned one by float noise.
+- **D78** (Accepted, the maintainer, 2026-12-08; supersedes D77's `"auto"`): max pooling's
+  `algorithm` is `"windows"` (default) or `"tiles"`; no automatic choice. *Why:* the proposed
+  rule (windows if their input is at most one tile's) compares memory proxies, not speed: it
+  picked tiles for the 3D demo, where windows fit in 10.8 GiB and ran about 3x faster. Switch
+  automatically only given a heuristic that is reliably right. The guide gives a rule of thumb
+  instead.

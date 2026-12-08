@@ -14,7 +14,6 @@ tile plus the winner windows, independent of the input size.
 from __future__ import annotations
 
 import math
-import weakref
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
@@ -38,7 +37,6 @@ from cmpool._reductions import tile_partial
 from cmpool._tiling import Fill
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
-from cmpool._tiling import call_body
 from cmpool._tiling import fill_beyond
 from cmpool._tiling import prefetch
 from cmpool._tiling import prepare
@@ -74,7 +72,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
-    algorithm: Algorithm = "auto",
+    algorithm: Algorithm = "windows",
     return_indices: Literal[False] = False,
 ) -> Tensor: ...
 
@@ -93,7 +91,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
-    algorithm: Algorithm = "auto",
+    algorithm: Algorithm = "windows",
     return_indices: Literal[True],
 ) -> tuple[Tensor, Tensor]: ...
 
@@ -112,7 +110,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
-    algorithm: Algorithm = "auto",
+    algorithm: Algorithm = "windows",
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]: ...
 
@@ -130,7 +128,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
-    algorithm: Algorithm = "auto",
+    algorithm: Algorithm = "windows",
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
     """
@@ -230,10 +228,10 @@ def max_pool(
             receptive field. "tiles": run each tile under activation
             checkpointing, keeping only its candidates; backward runs each
             tile again (two forwards and one backward of the whole input,
-            like `cmpool.functional.reduce`), memory one tile's activations.
-            "auto": "windows" if the winner windows hold no more input than
-            one tile, else "tiles"; without grad always "tiles" (the search
-            alone). With "tiles", the limits of `reduce`'s checkpointing
+            like `cmpool.functional.reduce`), memory one tile's activations;
+            without grad, the search alone. Pick "tiles" for wide bodies with
+            large receptive fields, where the windows do not fit. With
+            "tiles", the limits of `reduce`'s checkpointing
             apply (parameters changed between forward and backward give wrong
             gradients), and NOT DETECTED: a non-deterministic kernel can move
             a near-tie when backward runs a tile again, so the gradient may
@@ -319,9 +317,6 @@ def _max_pool(
     run = body_runner(target, compile_options, compiling)
     plan = tile_plan(geometry, x, tile_size)
     valid_outputs = valid_output_counts(geometry, extents, device)
-    K = topk if grid is None else math.prod(grid)
-    if algorithm == "auto":
-        algorithm = _choose_algorithm(target, x, plan, K, ends is not None, device)
     if algorithm == "tiles":
         values, winners = _search(
             run, target, x, plan, valid_outputs, fill, ends, topk, grid, device
@@ -342,50 +337,9 @@ def _max_pool(
     return values
 
 
-Algorithm = Literal["auto", "windows", "tiles"]
+Algorithm = Literal["windows", "tiles"]
 
-_ALGORITHMS = ("auto", "windows", "tiles")
-
-
-def _choose_algorithm(
-    body: nn.Module, x: Tensor, plan: TilePlan, K: int, traced: bool, device: torch.device
-) -> Literal["windows", "tiles"]:
-    """
-    The algorithm `algorithm="auto"` runs.
-
-    Without grad, "tiles" is the search alone, which "windows" runs too. With
-    grad, "windows" if the winner windows hold no more input than one tile
-    (B * C_out * K windows against B * one tile), so one tile bounds memory.
-    """
-    if not torch.is_grad_enabled():
-        return "tiles"
-    geometry = plan.geometry
-    window = math.prod(input_extent(geometry, (1,) * geometry.ndim))
-    per_tile = tuple(
-        min(t, n) for t, n in zip(plan.outputs_per_tile, plan.num_outputs, strict=True)
-    )
-    tile = math.prod(input_extent(geometry, per_tile))
-    C_out = _out_channels(body, x, geometry, traced, device)
-    return "windows" if C_out * K * window <= tile else "tiles"
-
-
-# body -> its number of output channels, for `_choose_algorithm`. Weak keys, as in _tiling.
-_OUT_CHANNELS: weakref.WeakKeyDictionary[nn.Module, int] = weakref.WeakKeyDictionary()
-
-
-def _out_channels(
-    body: nn.Module, x: Tensor, geometry: Geometry, traced: bool, device: torch.device
-) -> int:
-    """
-    C_out of `body`, from one cached eager run on a zero input of the smallest size.
-    """
-    if body not in _OUT_CHANNELS:
-        size = geometry.min_size
-        xt = torch.zeros((1, x.shape[1], *size), dtype=x.dtype, device=device)
-        ends = torch.tensor([size], device=device) if traced else None
-        with torch.no_grad():
-            _OUT_CHANNELS[body] = call_body(body, xt, ends).shape[1]
-    return _OUT_CHANNELS[body]
+_ALGORITHMS = ("windows", "tiles")
 
 
 def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:

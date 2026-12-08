@@ -91,8 +91,8 @@ progress are in `status.md`.
   and in the docstrings they concern.
 - **Real-world demos**: a few limited demonstrations/benchmarks on real ML tasks and datasets
   (still in `demos/`, D8, D29). Implemented (D73-D75); the maintainer runs them.
-- ~~**Max pooling by per-tile checkpointing**~~ (D76): done as D77, `algorithm="auto"` on
-  `max_pool` and `MaxPool`; guide section 1 explains both algorithms. Merging overlapping winner
+- ~~**Max pooling by per-tile checkpointing**~~ (D76): done as D77/D78, `algorithm="windows"`
+  (default) or `"tiles"` on `max_pool` and `MaxPool`; guide section 1 explains both algorithms. Merging overlapping winner
   windows stays an alternative idea.
 - **User docs**: README (install, quickstarts, choosing a pool, costs, limits) and a user
   guide, separate from the design docs; cleaned up and tightened for the public. Docs site or

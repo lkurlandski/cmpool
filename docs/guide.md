@@ -34,13 +34,17 @@ and large: 512 channels with a 435 x 435 receptive field (ResNet-18 to `layer4`)
 windows of 190,000 pixels per image, 97 times a 1024^2 tile. `MaxPool(..., algorithm=...)`
 chooses:
 
-- `"auto"` (default): the window recompute if the windows hold no more input than one tile
-  (`C_out * K * window <= tile`, in input elements), else tile checkpointing. Either way, peak
-  memory is about one tile's activations, so `tile_size` is the one knob for memory. Without
-  gradients (inference) max pooling is the search pass alone.
-- `"windows"` or `"tiles"`: always that algorithm. Pick `"windows"` for speed when its memory
-  fits: on a 3D CT body (128 channels, 25 x 51 x 51 windows) it took 10.8 GiB where tiles
-  take about 1.2 GiB, but ran about 3x faster.
+- `"windows"` (default): the window recompute. Fastest wherever its memory fits: on a 3D CT
+  body (128 channels, 25 x 51 x 51 windows) it took 10.8 GiB where tiles take about 1.2 GiB,
+  but ran about 3x faster.
+- `"tiles"`: tile checkpointing. Use it when the windows run out of memory (wide bodies with
+  large receptive fields): over ResNet-18 to `layer4` it costs what mean pooling costs, 0.7 GiB
+  where the windows did not fit in 45 GiB. Peak memory is then about one tile's activations,
+  set by `tile_size`.
+
+Rule of thumb: the windows hold `C_out * K` receptive fields of input per sample; if that is
+much more than one tile, try `"tiles"`. cmpool does not choose for you, since memory alone does
+not tell which is faster. Without gradients, `"tiles"` is the search pass alone.
 
 Both give the same winners and, up to float noise, the same values and gradients.
 

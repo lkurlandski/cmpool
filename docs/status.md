@@ -28,13 +28,10 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   free GPU for other work and leave that one alone.
 - Done on branch `d77` (worktree `../ConstantMemoryPooling-d77`, so the running demos keep
   the committed code; fast-forward `main` when they finish): max pooling by tile checkpointing,
-  `algorithm="auto" | "windows" | "tiles"` (D77), guide section 1 on how each algorithm saves
-  memory, limits and design updated. ResNet-18 to `layer4`, 2 x 12 Mpx, bf16: tiles 0.70 GiB,
-  0.64 s (mean 0.70 GiB, 0.67 s); windows OOM. `auto` picks windows for genome1d (ratio 0.13),
-  tiles for mammogram2d (97) and ct3d (4.6; there windows was ~3x faster at 10.8 GiB).
-- Open after D77: the recorded benchmarks (`demos/benchmarks/`) and the demos' light-test
-  numbers used the window recompute; `bench.py` and the demos now get `auto`. Decide whether to
-  pin `algorithm` in them or rerun (and whether ct3d's max should pass `"windows"`).
+  `algorithm="windows"` (default) or `"tiles"` (D77, D78: no automatic choice), guide section 1
+  on how each algorithm saves memory, limits and design updated. ResNet-18 to `layer4`, 2 x 12
+  Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70 GiB, 0.67 s); windows OOM. Benchmarks and demos
+  keep the window default, so recorded results stay valid.
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

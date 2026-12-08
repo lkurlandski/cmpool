@@ -6,8 +6,8 @@ gray) labelled malignant if any of its biopsied findings is; the official train/
 The body is an ImageNet-pretrained ResNet-18 through `layer4` (receptive field 435, stride 32),
 with its first conv summed to one input channel and BatchNorm frozen; its padded convs need
 `traced=True`. Its outputs are attention- or mean-pooled over the whole image. (Max pooling,
-`--pool max`, runs by tile checkpointing with this body, at mean's cost: the window recompute,
-one 435^2 window per channel per image, would run out of memory; see docs/guide.md section 1.)
+`--pool max`, runs out of memory with this body: its window recompute is one 435^2 window per
+channel per image. cmpool's `algorithm="tiles"` fits, at mean's cost; docs/guide.md section 1.)
 
 Data: demos/mammogram2d/prepare.sh. Run (from the repository root):
     uv run --group demos python -m demos.mammogram2d.train --gpu 0 [--method naive]

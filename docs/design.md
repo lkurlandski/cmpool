@@ -38,11 +38,10 @@ k * R), independent of T.
 
 Max pooling has two algorithms (D77), chosen by `algorithm=`: the **window recompute** below,
 and **tile checkpointing**, the dense reductions' algorithm (section 5) with a tile's top-k or
-grid-bin winners as its partial. `"auto"` (default) takes the window recompute when the winner
-windows hold no more input than one tile (`C_out * K * prod(R) <= prod(tile input)`; `C_out`
-from one cached eager run of the body on its smallest input), else tile checkpointing; without
-grad, always tile checkpointing, which is then the search pass alone. Either way peak memory is
-about one tile's activations.
+grid-bin winners as its partial. The default is the window recompute; users pick tile
+checkpointing for wide bodies with large receptive fields, where the windows don't fit. No
+automatic choice (D78): a rule on memory alone (windows vs one tile's input) picked the slower
+algorithm where the windows fit easily. Without grad, tile checkpointing is the search alone.
 
 **Tile checkpointing for max.** Each tile runs under non-reentrant checkpointing and returns its
 candidates: values and global flat positions, `(B, C_out, K')` each, picked as in the search
@@ -181,7 +180,7 @@ values = cmpool.functional.max_pool(
     pad_value=None,              # pad too-short samples to min_size; None -> error
     tile_size=None,              # input elements per dim (rounded down); None -> heuristic
     compile_options=None,        # None: follow caller's compile; dict: always; False: never
-    algorithm="auto",            # "windows" | "tiles" | "auto" (section 3, D77)
+    algorithm="windows",         # or "tiles" (section 3, D77, D78)
     return_indices=False,
 )  # -> Tensor, or (Tensor, Tensor) if return_indices
 
@@ -194,7 +193,7 @@ values = cmpool.functional.reduce(  # dense reductions, (B, C_out) float32 (floa
 
 # Modules
 pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, traced=False,
-                      geometry=None, compile_options=None, algorithm="auto")
+                      geometry=None, compile_options=None, algorithm="windows")
 values, idx = pool(x, lengths=lengths, return_indices=True)
 pool.geometry          # cmpool.Geometry
 pool.check(x)          # run empirical probes on input x now (body-validation.md)

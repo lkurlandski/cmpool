@@ -2,106 +2,21 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Overnight run (maintainer away, started 2026-12-07 night)
+## Now (2026-12-08)
 
-Instruction: finish as much of the remaining release work (steps 6-9 below) as possible without
-feedback, and stop short of anything public or irreversible. Follow "Working without the
-maintainer" in `docs/workflow.md`. Order and scope:
+The overnight run (steps 6-9, commits 901a0fc..027e1a6) is done; its plan and morning report
+are in git history. The maintainer answered its questions the same day: D67-D72.
 
-1. **Step 6, rough edges.** One list in the user docs (e.g. a "Limits" section or
-   `docs/limits.md`), each item also in the docstring it concerns. Sources: body-validation.md
-   (rejections, section 6), design.md, the `traced` docstring, test-analysis.md, the torch
-   version findings (step 4 above). Commit.
-2. **Step 7a, benchmark review.** The benchmarks should be synthetic and measure the library
-   alone; today their bodies are the demo bodies (D52), e.g. the byte `nn.Embedding` in
-   `seq1d-*`, whose backward speed depends on the data. Write a short proposal in
-   `docs/experiments/` (what changes, why), then implement library-only bodies with continuous
-   random input (keep the demo-body cases only if clearly labeled). Rerun only if needed to keep
-   numbers honest: background, one free GPU per D55, say so in the log. Commit per chunk.
-3. **Step 7b, real-world demos: proposal only.** Tasks/datasets (size, licence, download,
-   server limits, what each shows, baselines usable later as a paper evaluation: naive,
-   checkpointing, Streaming CNN, IPS). No downloads, no implementation; maintainer decides.
-4. **Step 8, user docs.** README (install, quickstarts for 1D and 2D, choosing a pool, costs,
-   limits, link to prior-work and limits) and a user guide separate from the design docs. Every
-   code snippet in them must run: add a test that executes them (CPU). Tighten design docs only
-   where they are wrong or public-facing.
-5. **Step 9, packaging, local only.** pyproject metadata (classifiers, URLs left as TODO),
-   `CHANGELOG.md`, `CITATION.cff` (author fields as TODO placeholders: no personal data),
-   build sdist and wheel, install the wheel in a clean venv on `/scratch` and run the tests
-   against it; delete the venv. For the dev-material move, write the plan only (which files
-   leave the public tree, how history is kept, no squash); do not execute it.
-6. If time remains: re-read the public-facing docs end to end as a new user would and fix what
-   is unclear; then run `scripts/check.sh --all` (background) as the final check.
-
-Progress:
-
-- Step 6 done: `docs/limits.md` (rejected / not detected / numerics / compile / costs /
-  versions), linked from the README; the undetected items are repeated in the docstrings
-  (`max_pool` body/strict/traced/return_indices/compile_options, `reduce`, `MaxPool`,
-  `Reduce`, `check`, `local`, `verify`, `Stream`). body-validation.md section 6 now points to
-  limits.md instead of keeping a third copy. New items confirmed by experiment: a body changed
-  after the pool was made (layer swapped, flag flipped, `self.training` branch with
-  traced=False) and a literal `torch.randn(4, 1)` are silently accepted (verify/check catch
-  them); parameters changed between a `Reduce` forward and backward give wrong gradients
-  silently (max pool raises, plain autograd).
-- Step 7a done: synthetic bodies, one clean rerun on GPU 0, 1D up to 2G, 1D tile sweep
-  (`docs/experiments/step7a-benchmarks.md`, `demos/benchmarks/README.md`). D67, D68.
-- Step 7b done (proposal only): `docs/experiments/step7b-demos-proposal.md`.
-- Step 8 done: README rewritten, `docs/guide.md`, `tests/test_docs.py` runs every snippet.
-- Step 9 done (local): pyproject classifiers and sdist list, `CHANGELOG.md`, `CITATION.cff`;
-  sdist and wheel built, wheel installed in a clean venv on /scratch, the sdist's tests pass
-  against it (481 CPU, 39 GPU); venv deleted. Dev-material plan:
-  `docs/experiments/step9-dev-material-plan.md` (not executed).
-- Final pass: README and docs re-read and fixed; `scripts/check.sh --all` passes (522 tests,
-  8.5 min, GPU 0).
-
-Not allowed tonight: pushing, creating remotes, uploading anywhere (PyPI, artifact hosts),
-deleting history, changing Accepted decisions, using more than one GPU.
-
-End with a **Morning report** section here: what was done (commits), decisions taken (each
-logged as Proposed in decisions.md), questions for the maintainer, anything skipped and why.
-
-## Morning report (2026-12-08)
-
-**Commits** (local, nothing pushed): 901a0fc (step 6, limits), 794787c (synthetic benchmark
-bodies), 918c67d (benchmark rerun, 7b proposal, user docs, packaging files), and the final
-docs pass with this report.
-
-**Most important finding.** The 1D benchmark's speedup was mostly the byte embedding. With a
-library-only body (same gated conv, continuous float16 input), naive is 7x faster than before
-and fits up to 1G positions (40 GiB, OOM at 2G); cmpool max is now about **2x slower than
-naive** in 1D (1.1x with 2^21 tiles), while its memory stays at 63 MiB. In 2D max is 0.54x
-naive (was 0.38x), in 3D 1.00x (was 0.70x); mean and attention 1.7x / 2.7x / 4-5x. README,
-guide and `limits.md` now say plainly that cmpool trades time for memory and that time depends
-on the body. This matters for the paper's framing: memory is the claim, speed is not.
-
-**Done**: steps 6-9 as planned (see "Progress" above). New rough edges confirmed by experiment
-and documented: a body changed after the pool is made (traced=False) and `self.training`
-branches go unchecked; constant-only random tensors pass static analysis; parameters changed
-between a `Reduce` forward and backward give wrong gradients silently.
-
-**Decisions taken (Proposed, in decisions.md)**:
-
-- D67: benchmarks use synthetic bodies; demo-body cases dropped (alternative: keep them
-  labeled).
-- D68: revisit the default 1D tile (D56 Accepted, so unchanged): 2^21 is 1.7x faster for the
-  synthetic body at 4x the memory.
-- Not logged as decisions (docs only): body-validation.md section 6's rough-edge list moved
-  into `limits.md` (one list, plus docstrings); pyproject sdist includes only the public docs.
-
-**Questions for the maintainer**:
-
-1. D67 and D68. If D68: rerun the M8a tile sweep on the synthetic bodies (1D/2D/3D)?
-2. Real-world demos (7b): which of A-F; the recommendation is the two synthetic tasks
-   (megapixel MNIST, 1D needle) first, then CAMELYON16 (CC0) on a subset under 200 GB.
-3. Dev-material move: the worktree plan in `docs/experiments/step9-dev-material-plan.md`; keep
-   the notes branch private or publish it?
-4. Version number for the first release (pyproject says 0.0.1; CHANGELOG says "to be set"),
-   authors and URLs (TODO placeholders in pyproject and CITATION.cff).
-5. Benchmark input dtype: float16 now; uint8 would favor cmpool in 2D/3D (fewer bytes to copy
-   per tile). Measure both?
-
-**Skipped**: nothing planned. Not attempted: anything public (push, remote, upload).
+- Done: D68 tile sweep (`docs/experiments/d68-tile-sweep.md`); new default tiles 2^20 (1D),
+  1024^2 (2D), 352^3 (3D) (D72); version 0.1.0, author in pyproject and CITATION.cff (D71).
+- In progress: benchmark rerun with the new defaults (GPU 0), then update the benchmark
+  README, README costs, `limits.md` section 5 and the guide with the new numbers.
+- Next: real-world demos (D70). Waiting for the maintainer's go-ahead on the datasets
+  (`docs/experiments/step7b-demos-proposal.md`, "Revision"): CAMELYON16 needs more than the
+  200 GB scratch limit, so it is downloaded only under supervision; the 1D malware data needs a
+  choice between BODMAS (email request) and SOREL-20M.
+- Before the first push: the dev-material move (D71,
+  `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 
 ## Current milestone: release work (D63)
 

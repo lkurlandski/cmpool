@@ -4,13 +4,13 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Now (2026-12-08)
 
-The overnight run (steps 6-9, commits 901a0fc..027e1a6) is done; its plan and morning report
+The overnight run (steps 6-9, commits f6d6a10..88ff9f0) is done; its plan and morning report
 are in git history. The maintainer answered its questions the same day: D67-D72.
 
 - Done: D68 tile sweep (`docs/experiments/d68-tile-sweep.md`); new default tiles 2^20 (1D),
   2048^2 (2D), 384^3 (3D) (D72); version 0.1.0, author in pyproject and CITATION.cff (D71).
 - Defaults changed again to powers of two (2048^2 in 2D, 384^3 in 3D); 2D and 3D benchmarks
-  rerun on GPU 2 (commit 508a374), docs updated. `bench.py` now sets the CUDA device (it used
+  rerun on GPU 2 (commit c9a287a), docs updated. `bench.py` now sets the CUDA device (it used
   to open a context on GPU 0 too when run with `--gpu N`).
 - Demos implemented (D70, D73, D74): `demos/genome1d` (BV-BRC E. coli AMR, Basset),
   `demos/mammogram2d` (CBIS-DDSM, ResNet-18), `demos/ct3d` (LIDC-IDRI, r3d_18), shared code in

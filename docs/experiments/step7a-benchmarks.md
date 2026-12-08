@@ -23,7 +23,7 @@ discrete.
    - `conv2d`, `conv2d-padded`, `conv3d`: the old 2D / 3D bodies with the cast in place of the
      uint8 scale (R = 60, S = 16; 3, 3 and 1 input channels).
 2. **Demo-body cases dropped** (`seq1d-gated`, `seq1d-deep`, `image2d`, `image2d-padded`,
-   `volume3d`). Their results stay in git history (commit 901a0fc and before). Keeping them
+   `volume3d`). Their results stay in git history (commit f6d6a10 and before). Keeping them
    labeled would mean two sets of numbers to explain; a practical-task benchmark line comes
    later with the real-world demos (step 7b).
 3. **One clean rerun of everything**, on one commit and one free GPU, with the defaults

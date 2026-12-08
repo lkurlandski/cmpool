@@ -23,8 +23,8 @@ uv run --with matplotlib python demos/benchmarks/plot.py demos/benchmarks/result
 ## Results (December 2026)
 
 NVIDIA L40S (45 GiB), torch 2.15.0, batch 4, bf16 autocast, one free GPU per run (no other
-process on it at the start or end): 1D on GPU 0 at commit e7b5ee4, 2D and 3D on GPU 2 at
-commit 508a374 (only the 2D and 3D default tiles changed in between). Other users' jobs ran on
+process on it at the start or end): 1D on GPU 0 at commit 74fb6dc, 2D and 3D on GPU 2 at
+commit c9a287a (only the 2D and 3D default tiles changed in between). Other users' jobs ran on
 the server's other GPUs and CPUs. cmpool uses its default tiles: 2^20 input elements per sample
 in 1D, 2048^2 in 2D, 384^3 in 3D. Cases:
 
@@ -66,7 +66,7 @@ Raw data: `results/*.json` (`*-big`, `*-huge`: the largest sizes, run separately
 - **Per-layer checkpointing saves almost no memory** for these bodies: each layer still holds
   its full input and output, and the first layers' outputs dominate.
 - **The byte embedding drove the old 1D numbers.** With the earlier demo body (byte
-  `nn.Embedding` before the same gated conv, uint8 input; git history before commit 794787c),
+  `nn.Embedding` before the same gated conv, uint8 input; git history before commit df7488c),
   cmpool max took 0.13x naive's time at 64M bytes, and naive ran out of memory at 256M. Without
   the embedding, naive is 7x faster at 64M (101 vs 694 ms) and fits up to 1G: the embedding's
   backward over every position, whose speed depends on how often ids repeat, was most of

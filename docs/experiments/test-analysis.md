@@ -29,7 +29,7 @@ CPU tests without compile, DDP and train-mode tests, which mutmut's wrappers bre
 - Real, fixed: the core merges had no special-value tests; see below.
 
 **Special values** (probes over every op, 1D/2D, tile sizes 1-3 and whole, ragged; CPU, GPU,
-host input): two bugs, both fixed with regression tests (commit 995aeb8):
+host input): two bugs, both fixed with regression tests (commit 9fcab83):
 
 - Grid bins lost NaN across tiles (final merge used `>` only). Global and top-k were right.
 - NaN/inf junk past a sample's end gave NaN gradients (values right): reductions with any body,

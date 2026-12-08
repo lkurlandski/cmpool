@@ -6,7 +6,7 @@ memory cmpool needs.
 
 ## Sweep
 
-cmpool only, at commit 027e1a6, on one free GPU, with the `bench.py` defaults (batch 4, bf16,
+cmpool only, at commit 88ff9f0, on one free GPU, with the `bench.py` defaults (batch 4, bf16,
 2 warmup + 5 measured steps). Ops max and mean (top-k behaves like max, attention like mean in
 every earlier run). One input size per case, large next to every tile:
 

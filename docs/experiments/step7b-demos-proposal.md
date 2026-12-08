@@ -112,3 +112,41 @@ Notes:
 
 Sources for the revision: CAMELYON16 size, https://kaiko-ai.github.io/eva/0.3/datasets/camelyon16
 (about 700 GB) and https://owkin.github.io/FLamby/fed_camelyon.html (900 GB).
+
+## Second revision (2026-12-08, after the maintainer's answer)
+
+The maintainer: 1D DNA classification if a public dataset exists, else tagging on SOREL-20M's
+behavior tags; 2D CAMELYON16 is too much, find something milder; 3D LIDC-IDRI is fine.
+
+**1D: antimicrobial resistance (AMR) from whole bacterial genomes.** BV-BRC (formerly PATRIC)
+publishes assembled genomes with laboratory susceptibility results (resistant / susceptible per
+antibiotic), free on its FTP site (`RELEASE_NOTES/PATRIC_genomes_AMR.txt` lists the
+genome-antibiotic pairs; about 68k genomes in 38 genera in 2021, more now). Task: resistant vs
+susceptible for one species and a few drugs with many labels (e.g. *E. coli* and ampicillin,
+ciprofloxacin, gentamicin; or *M. tuberculosis*), one-hot DNA input, about 5M bases per
+genome (the contigs joined with a gap of N's). Body: a published DNA conv tower (Basset- or
+DeepSEA-style convs), max-pooled over the genome, as in CNN studies of AMR that so far pool
+over a few selected loci because the whole genome does not fit. Size: a few thousand genomes
+of about 5 MB each, 10-30 GB; within the limits. Exact counts per species and drug to be
+checked on the FTP list before choosing. Fallback: SOREL-20M behavior tags.
+
+Not chosen for 1D: DNA benchmark suites (GenBench, the Genomics Long-Range Benchmark,
+GENERator's taxonomy task at 96k bases) have inputs that fit naively.
+
+**2D: CBIS-DDSM mammograms.** Full-field digitized film mammograms (about 3,000 x 5,000 pixels,
+16-bit), about 3,100 images with ROI pathology (benign / malignant, mass or calcification);
+TCIA, CC BY 3.0, 164 GB as DICOM (within the 200 GB limit, converted to uint16 memmaps and the
+DICOM deleted), downloaded with TCIA's NBIA Data Retriever. Task: malignant vs benign per
+image. Body: ImageNet-pretrained ResNet-18 or ResNet-50 up to `layer3` or `layer4`, BatchNorm
+frozen, `traced=True`. At this size naive training of ResNet-18 likely fits at a small batch on
+the L40S (tens of GiB), ResNet-50 likely not: the demo shows memory falling from tens of GiB to
+under 1 GiB, and what that buys (batch size, a deeper body). Milder than CAMELYON16 (one
+download within the limit, no pyramid conversion), at the price of images that are large but
+not gigapixel.
+
+**3D**: LIDC-IDRI as in the first revision.
+
+Sources: BV-BRC AMR data resource, https://pmc.ncbi.nlm.nih.gov/articles/PMC8575023;
+DNA long-range benchmarks, https://arxiv.org/html/2406.01627v2,
+https://arxiv.org/pdf/2502.07272; CBIS-DDSM, the TCIA collection page "CBIS-DDSM"
+(size, licence) and https://pmc.ncbi.nlm.nih.gov/articles/PMC5735920.

@@ -363,13 +363,13 @@ review.
   more representative of the architectures than integers). First release: version 0.1.0,
   author Luke Kurlandski (no email in the metadata); URLs once the repository is hosted.
 - **D72** (Accepted, supersedes D56; the maintainer's answer to D68): the default tile is the
-  smallest tile within 1.2x of the fastest, for both max and mean, in the D68 sweep on the
-  synthetic benchmark bodies (`docs/experiments/d68-tile-sweep.md`; rule fixed before the run):
-  2^20 input elements per sample in 1D, 1536^2 in 2D, 352^3 in 3D and above, each side still
-  raised to at least `4 * (R - S)` and `R`. The rule applies to every benchmark body,
-  padded (`traced=True`) included. The benchmarks use the default. *Why:* the maintainer wants
-  a tile that is fast but also shows how little memory cmpool needs, not the fastest one.
-  Against the fastest tile: 1D max 218 vs 192 ms at 124 vs 490 MiB; 2D within 1.06x for both
-  bodies at 347 / 234 MiB (max / mean) instead of 616 / 416 (the old default; 1024^2 passed
-  for the unpadded body but was 1.33-2.4x the fastest for the padded one, whose traced graph
-  costs per tile); 3D unchanged (256^3 was 1.24x the fastest for max).
+  smallest tile within 1.2x of the fastest, for both max and mean, on every synthetic
+  benchmark body (padded 2D included), among sides that are powers of two (the maintainer's
+  preference; 384 allowed in 3D, where it is clearly better than 256 and 512). Result
+  (`docs/experiments/d68-tile-sweep.md`): 2^20 input elements per sample in 1D, 2048^2 in 2D,
+  384^3 in 3D and above, each side still raised to at least `4 * (R - S)` and `R`. The
+  benchmarks use the default. *Why:* the maintainer wants a tile that is fast but also shows
+  how little memory cmpool needs, not the fastest one. 1D: 218 vs 192 ms (fastest) for max at
+  124 vs 490 MiB. 2D: 1024^2 is 1.3-2.4x the fastest for the padded body, whose traced graph
+  costs per tile. 3D: 384^3 is the fastest measured for max and mean, 512^3 no faster at 2.4x
+  the memory, 256^3 1.31x the fastest.

@@ -78,3 +78,23 @@ so that is the 2D default. Real architectures (ResNets) pad, so the padded body 
 fastest for max and 1.22x for mean, just past 1.2x. In 3D, max's memory at small tiles is the
 recompute (476 MiB at 128 and 192), not the tile. Logged as D72; the benchmarks were rerun with
 the new defaults (`demos/benchmarks/README.md`).
+
+**Amended again: powers of two.** The maintainer prefers power-of-two sides: 1024, 2048 or 4096
+in 2D; 256 or 512 in 3D, or 384 if clearly better. 2D: 1024^2 fails the rule for the padded
+body, so **2048^2** (the old default). 3D, measured on GPU 2 (`results/tiles/conv3d-pow-*`):
+
+| 3D tile (1024^3) | max | mean |
+|---|---|---|
+| 256 | 616 ms / 796 MiB | 1.63 s / 550 MiB |
+| 352 | 510 ms / 2.0 GiB | 1.50 s / 1.4 GiB |
+| **384** | **471 ms / 2.7 GiB** | **1.35 s / 1.8 GiB** |
+| 512 | 495 ms / 6.4 GiB | 1.37 s / 4.4 GiB |
+
+384^3 is the fastest for both and needs 40% of 512^3's memory: **384^3**. Final defaults:
+2^20, 2048^2, 384^3.
+
+The first rerun of the 2D and 3D benchmarks with these defaults (GPU 2) ran while another
+user's jobs loaded the CPU (load average about 30) and was discarded: cmpool copies tiles from
+host memory, so it slowed more than naive (2D max at 16384^2: 332 ms against 272-281 ms in
+quiet runs with the same tile). The 3D tile comparison above ran at the start of that load,
+but its four tiles ran back to back, and 352^3 and 512^3 came within 3-5% of the quiet sweep.

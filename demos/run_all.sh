@@ -5,11 +5,12 @@
 #   GPU          the one GPU to use (check nvidia-smi that it is free)
 #   DEMO         genome1d, mammogram2d and/or ct3d (default: all three, in that order)
 #   RESULTS_DIR  default /scratch/$USER/cmpool-demos/results
+#   EXTRA_ARGS   appended to every training run, for a test of the whole pipeline (e.g.
+#                "--limit 40 --epochs 2"; use a separate RESULTS_DIR)
 #
 # Needs each demo's data (demos/<demo>/prepare.sh). Each run appends JSON lines to
-# RESULTS_DIR/<demo>.jsonl and its output to RESULTS_DIR/<demo>-<run>.log; a finished run leaves
-# RESULTS_DIR/<demo>-<run>.done and is skipped when the script is rerun (a failed or interrupted
-# run starts over). Summary table:
+# RESULTS_DIR/<demo>.jsonl and its output to RESULTS_DIR/<demo>-<run>.log; a rerun does every
+# run again and appends, so clear RESULTS_DIR (or the demo's files in it) first. Summary table:
 #   uv run --group demos python -m demos.summarize RESULTS_DIR
 #
 # Per demo: (0) memory and time vs input size, every method (demos/scaling.py; plotted at the
@@ -24,6 +25,7 @@ cd "$(dirname "$0")/.."
 gpu=$1
 shift
 results=${RESULTS_DIR:-/scratch/$USER/cmpool-demos/results}
+read -r -a extra <<< "${EXTRA_ARGS:-}"
 if (( $# )); then demos=("$@"); else demos=(genome1d mammogram2d ct3d); fi
 mkdir -p "$results"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-16}
@@ -35,29 +37,21 @@ fail() {  # fail WHAT LOG: report a failed step and stop
 }
 
 scaling() {  # scaling DEMO
-  local done=$results/scaling/$1.done
-  [[ -e $done ]] && return 0
   echo "run_all.sh: $(date '+%F %T') $1 scaling"
   mkdir -p "$results/scaling"
   uv run --group demos python -m demos.scaling --demo "$1" --gpu "$gpu" \
     --out "$results/scaling/$1.json" > "$results/scaling/$1.log" 2>&1 \
     || fail "$1 scaling" "$results/scaling/$1.log"
-  touch "$done"
 }
 
 run() {  # run DEMO RUN ARGS...
   local demo=$1 name=$2
   shift 2
-  local done=$results/$demo-$name.done
-  if [[ -e $done ]]; then
-    echo "run_all.sh: $demo $name done before; skipped"
-    return 0
-  fi
   echo "run_all.sh: $(date '+%F %T') $demo $name"
   uv run --group demos python -m "demos.$demo.train" --gpu "$gpu" --name "$name" \
-    --out "$results/$demo.jsonl" "$@" > "$results/$demo-$name.log" 2>&1 \
+    --out "$results/$demo.jsonl" "$@" ${extra[@]+"${extra[@]}"} \
+    > "$results/$demo-$name.log" 2>&1 \
     || fail "$demo $name" "$results/$demo-$name.log"
-  touch "$done"
 }
 
 for demo in "${demos[@]}"; do

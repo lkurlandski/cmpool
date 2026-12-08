@@ -22,6 +22,7 @@ from cmpool import MaxPool
 from cmpool._geometry import input_extent
 from cmpool._geometry import outputs_per_tile
 from cmpool._reference import reference_max_pool
+from cmpool.functional import Algorithm
 from cmpool.functional import max_pool
 
 # Each layer: (kernel_size, stride, dilation).
@@ -65,15 +66,26 @@ def _draw_mode(data, geometry: Geometry, lengths: list) -> dict:
     return data.draw(st.builds(dict, k=k) | st.builds(dict, output_size=grid), label="mode")
 
 
+_ALGORITHMS: list[Algorithm] = ["windows", "tiles"]
+
+
 def _assert_matches_reference(body: nn.Module, x: Tensor, geometry: Geometry, **kwargs) -> None:
+    """
+    Values, winner indices and gradients of both algorithms against the reference.
+    """
     tile_size = kwargs.pop("tile_size", None)
     x = x.detach().requires_grad_()
-    v, i = max_pool(body, x, geometry=geometry, tile_size=tile_size, return_indices=True, **kwargs)
     rv, ri = reference_max_pool(body, x, geometry=geometry, **kwargs)
-    assert torch.equal(i, ri)
-    torch.testing.assert_close(v, rv, rtol=0, atol=1e-12)
-    for g, rg in zip(_grads(body, x, v), _grads(body, x, rv), strict=True):
-        torch.testing.assert_close(g, rg, rtol=0, atol=1e-12)
+    rgrads = _grads(body, x, rv)
+    for algorithm in _ALGORITHMS:
+        v, i = max_pool(
+            body, x, geometry=geometry, tile_size=tile_size, algorithm=algorithm,
+            return_indices=True, **kwargs,
+        )  # fmt: skip
+        assert torch.equal(i, ri), algorithm
+        torch.testing.assert_close(v, rv, rtol=0, atol=1e-12)
+        for g, rg in zip(_grads(body, x, v), rgrads, strict=True):
+            torch.testing.assert_close(g, rg, rtol=0, atol=1e-12)
 
 
 ################################################################################
@@ -150,26 +162,42 @@ def test_matches_reference_3d(layers, extra, tile_size, seed, data) -> None:
     )
 
 
+def _assert_tile_size_does_not_change_results(
+    algorithm: Algorithm,
+    tile_size: int | tuple[int, ...] | None,
+    body: nn.Module,
+    x: Tensor,
+    **mode,
+) -> None:
+    """
+    Windows: the same values bit for bit (the windows do not depend on the
+    tiles). Tiles: values from different tile kernels agree up to float noise.
+    """
+    v, i = max_pool(body, x, algorithm=algorithm, return_indices=True, **mode)
+    tv, ti = max_pool(
+        body, x, tile_size=tile_size, algorithm=algorithm, return_indices=True, **mode
+    )
+    assert torch.equal(ti, i)
+    if algorithm == "windows":
+        assert torch.equal(tv, v)
+    else:
+        torch.testing.assert_close(tv, v, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("tile_size", [1, 7, 9, 10, 23, 64, 1000, None])
-def test_tile_size_does_not_change_results(tile_size) -> None:
-    layers = [(5, 2, 1), (3, 1, 2)]
-    body = _body(layers, 2, 0)
+def test_tile_size_does_not_change_results(algorithm, tile_size) -> None:
+    body = _body([(5, 2, 1), (3, 1, 2)], 2, 0)
     x = torch.randn(2, 2, 101, dtype=torch.float64)
-    v, i = max_pool(body, x, geometry=_geometry(layers), return_indices=True)
-    tv, ti = max_pool(body, x, geometry=_geometry(layers), tile_size=tile_size, return_indices=True)
-    assert torch.equal(ti, i)
-    assert torch.equal(tv, v)
+    _assert_tile_size_does_not_change_results(algorithm, tile_size, body, x)
 
 
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("tile_size", [1, 7, 23, 1000])
-def test_top_k_tile_size_does_not_change_results(tile_size) -> None:
-    layers = [(5, 2, 1), (3, 1, 2)]
-    body = _body(layers, 2, 0)
+def test_top_k_tile_size_does_not_change_results(algorithm, tile_size) -> None:
+    body = _body([(5, 2, 1), (3, 1, 2)], 2, 0)
     x = torch.randn(2, 2, 101, dtype=torch.float64)
-    v, i = max_pool(body, x, k=5, return_indices=True)
-    tv, ti = max_pool(body, x, k=5, tile_size=tile_size, return_indices=True)
-    assert torch.equal(ti, i)
-    assert torch.equal(tv, v)
+    _assert_tile_size_does_not_change_results(algorithm, tile_size, body, x, k=5)
 
 
 def test_top_k_shapes() -> None:
@@ -219,15 +247,12 @@ def test_grid_of_ones_equals_global_max() -> None:
     assert torch.equal(gi, i[..., None, None, :])
 
 
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("tile_size", [1, 4, 7, 1000])
-def test_grid_tile_size_does_not_change_results(tile_size) -> None:
-    layers = [(3, 2, 1)]
-    body = _body(layers, 2, 0, ndim=2)
+def test_grid_tile_size_does_not_change_results(algorithm, tile_size) -> None:
+    body = _body([(3, 2, 1)], 2, 0, ndim=2)
     x = torch.randn(2, 2, 31, 19, dtype=torch.float64)
-    v, i = max_pool(body, x, output_size=(4, 3), return_indices=True)
-    tv, ti = max_pool(body, x, output_size=(4, 3), tile_size=tile_size, return_indices=True)
-    assert torch.equal(ti, i)
-    assert torch.equal(tv, v)
+    _assert_tile_size_does_not_change_results(algorithm, tile_size, body, x, output_size=(4, 3))
 
 
 def test_grid_shapes() -> None:
@@ -333,9 +358,10 @@ def test_grid_ties_keep_raster_order_within_bins_across_tiles_in_2d() -> None:
         assert i[0, 0, 1, 1].tolist() == [6, 7]
 
 
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("mode", [{}, {"k": 5}, {"output_size": (2, 2)}])
 @pytest.mark.parametrize("tile_size", [1, 3, 4, 20])
-def test_valid_neg_inf_beats_positions_past_the_end_in_2d(mode, tile_size) -> None:
+def test_valid_neg_inf_beats_positions_past_the_end_in_2d(algorithm, mode, tile_size) -> None:
     # Every valid output is -inf. Sample 1 is 6x5 in a 12x20 batch: (0, 5) is
     # past its width but earlier in raster order than (1, 0), and its junk
     # (0.0) would give a finite value if it won.
@@ -345,8 +371,8 @@ def test_valid_neg_inf_beats_positions_past_the_end_in_2d(mode, tile_size) -> No
     lengths = torch.tensor([[12, 20], [6, 5]])
     body, geometry = _identity_body(2), Geometry((1, 1))
     v, i = max_pool(
-        body, x, geometry=geometry, lengths=lengths, tile_size=tile_size, return_indices=True,
-        **mode,
+        body, x, geometry=geometry, lengths=lengths, tile_size=tile_size, algorithm=algorithm,
+        return_indices=True, **mode,
     )  # fmt: skip
     rv, ri = reference_max_pool(body, x, geometry=geometry, lengths=lengths, **mode)
     assert torch.equal(i, ri)
@@ -363,9 +389,10 @@ def test_grid_bins_of_neg_inf_keep_their_own_positions(tile_size) -> None:
     assert i.flatten().tolist() == [0, 10, 20]
 
 
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("mode", [{}, {"k": 3}, {"output_size": (2,)}, {"output_size": (4,)}])
 @pytest.mark.parametrize("tile_size", [1, 2, 3, 11])
-def test_nan_wins_as_in_torch_max(mode, tile_size) -> None:
+def test_nan_wins_as_in_torch_max(algorithm, mode, tile_size) -> None:
     # Sample 0: NaN at its last position, after finite values in earlier
     # tiles. Sample 1: all NaN (ties between NaNs go to the earliest).
     # Sample 2: NaN only past its end, which must not win.
@@ -376,8 +403,8 @@ def test_nan_wins_as_in_torch_max(mode, tile_size) -> None:
     lengths = torch.tensor([11, 11, 6])
     body, geometry = _identity_body(1), Geometry(1)
     v, i = max_pool(
-        body, x, geometry=geometry, lengths=lengths, tile_size=tile_size, return_indices=True,
-        **mode,
+        body, x, geometry=geometry, lengths=lengths, tile_size=tile_size, algorithm=algorithm,
+        return_indices=True, **mode,
     )  # fmt: skip
     rv, ri = reference_max_pool(body, x, geometry=geometry, lengths=lengths, **mode)
     assert torch.equal(i, ri)
@@ -599,17 +626,21 @@ class _Net(nn.Module):
         return self.head(self.pool(self.stem(x)).flatten(1))
 
 
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("mode", [{}, {"output_size": 4}])
-def test_compile_options_dict_matches_eager_with_bounded_recompiles(mode) -> None:
+def test_compile_options_dict_matches_eager_with_bounded_recompiles(algorithm, mode) -> None:
     torch.compiler.reset()
     counter = CompileCounter()
     layers = [(5, 2, 1), (3, 1, 1)]
     body = _body(layers, 2, 0).float()
     net = _Net(
-        body, _geometry(layers), 4, tile_size=40, compile_options={"backend": counter}, **mode
-    )
+        body, _geometry(layers), 4, tile_size=40, compile_options={"backend": counter},
+        algorithm=algorithm, **mode,
+    )  # fmt: skip
     compiled = torch.compile(net, backend="eager")
-    # The input size never changes a compiled shape: one tile graph, one recompute graph.
+    # The input size never changes a compiled shape. Windows: one (no-grad)
+    # tile graph and one window graph. Tiles: one tile graph, run again by
+    # the checkpoint's backward.
     for n in [20, 30, 50, 100, 200, 333, 1000]:
         x = torch.randn(2, 2, n)
         y = compiled(x)
@@ -619,7 +650,7 @@ def test_compile_options_dict_matches_eager_with_bounded_recompiles(mode) -> Non
         torch.testing.assert_close(y, ry)
         for g, rg in zip(grads, rgrads, strict=True):
             torch.testing.assert_close(g, rg)
-    assert counter.frame_count == 2
+    assert counter.frame_count == (2 if algorithm == "windows" else 1)
 
 
 # Declared, so static analysis does not trace (and run) the recording forward.
@@ -639,10 +670,55 @@ def test_eager_body_gets_last_tile_cut_to_its_outputs() -> None:
     # Compiled bodies get full tiles instead (bounded-recompile tests above).
     body = _ShapeRecorder()
     geometry = Geometry(5, 2)
-    max_pool(body, torch.randn(2, 2, 100), geometry=geometry, tile_size=40)
+    max_pool(body, torch.randn(2, 2, 100), geometry=geometry, tile_size=40, algorithm="windows")
     full = input_extent(geometry, outputs_per_tile(geometry, 40))[0]  # 39: 18 outputs
     # 48 outputs: tiles of 18, 18 and 12 outputs, then the recompute windows.
     assert body.sizes == [full, full, input_extent(geometry, (12,))[0], 5]
+
+
+@pytest.mark.parametrize(
+    ("mode", "grad", "algorithm"),
+    [
+        # 3 channels * 1 winner * 5 inputs <= one tile of 39 inputs.
+        ({}, True, "windows"),
+        # 3 channels * 4 bins * 5 inputs > 39.
+        ({"output_size": 4}, True, "tiles"),
+        # Without grad the search alone gives the values.
+        ({}, False, "tiles"),
+    ],
+)
+def test_auto_algorithm_keeps_memory_within_one_tile(mode, grad, algorithm) -> None:
+    body = _ShapeRecorder()
+    x = torch.randn(2, 2, 100)
+    with torch.set_grad_enabled(grad):
+        v = max_pool(body, x, geometry=Geometry(5, 2), tile_size=40, **mode)
+        rv = max_pool(body, x, geometry=Geometry(5, 2), tile_size=40, algorithm=algorithm, **mode)
+    torch.testing.assert_close(v, rv, rtol=0, atol=0)
+    full, cut = 39, input_extent(Geometry(5, 2), (12,))[0]
+    tiles = [full, full, cut]
+    windows = [5] if algorithm == "windows" else []
+    probe = [5] if grad else []  # C_out, from one run on the smallest input (cached)
+    assert body.sizes == probe + tiles + windows + tiles + windows
+
+
+def test_bad_algorithm_raises() -> None:
+    with pytest.raises(ValueError, match="algorithm must be one of"):
+        max_pool(_ShapeRecorder(), torch.randn(1, 2, 20), algorithm="window")  # ty: ignore[no-matching-overload]
+
+
+@pytest.mark.parametrize("junk", [math.nan, math.inf])
+@pytest.mark.parametrize("mode", [{}, {"k": 2}, {"output_size": (3,)}])
+def test_non_finite_input_past_the_end_leaves_gradients_finite(junk, mode) -> None:
+    # Tiles (and padded windows) run the body on the junk past sample 1's end
+    # too; their outputs are masked, but 0 * inf in the backward of the layers
+    # would still give NaN.
+    layers = [(5, 2, 1), (3, 1, 1)]
+    body = _body(layers, 2, 0)
+    x = torch.randn(2, 2, 60, dtype=torch.float64)
+    x[1, :, 17:] = junk
+    _assert_matches_reference(
+        body, x, _geometry(layers), lengths=torch.tensor([60, 17]), tile_size=8, **mode
+    )
 
 
 @torch._dynamo.config.patch(recompile_limit=3, fail_on_recompile_limit_hit=True)
@@ -767,10 +843,12 @@ class _DtypeRecorder(nn.Module):
         return y
 
 
-def _check_autocast(device: str, dtype: torch.dtype, compile: bool, **mode) -> None:
+def _check_autocast(
+    device: str, dtype: torch.dtype, compile: bool, algorithm: Algorithm = "auto", **mode
+) -> None:
     torch.compiler.reset()
     body = _DtypeRecorder().to(device)
-    net = _Net(body, Geometry(5, 2), tile_size=40, **mode).to(device)
+    net = _Net(body, Geometry(5, 2), tile_size=40, algorithm=algorithm, **mode).to(device)
     forward = torch.compile(net) if compile else net
     x = torch.randn(2, 2, 300, device=device)
     grid = mode.get("output_size")
@@ -790,17 +868,19 @@ def _check_autocast(device: str, dtype: torch.dtype, compile: bool, **mode) -> N
         assert bool(p.grad.isfinite().all())
 
 
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("mode", [{}, {"output_size": 6}])
-def test_autocast_bf16_on_cpu(mode) -> None:
-    _check_autocast("cpu", torch.bfloat16, compile=False, **mode)
+def test_autocast_bf16_on_cpu(algorithm, mode) -> None:
+    _check_autocast("cpu", torch.bfloat16, compile=False, algorithm=algorithm, **mode)
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("compile", [False, True])
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("mode", [{}, {"output_size": 6}])
-def test_autocast_on_gpu(dtype, compile, mode) -> None:
-    _check_autocast("cuda", dtype, compile, **mode)
+def test_autocast_on_gpu(dtype, compile, algorithm, mode) -> None:
+    _check_autocast("cuda", dtype, compile, algorithm=algorithm, **mode)
 
 
 ################################################################################
@@ -809,8 +889,9 @@ def test_autocast_on_gpu(dtype, compile, mode) -> None:
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
 @pytest.mark.parametrize("mode", [{}, {"output_size": 8}])
-def test_peak_device_memory_is_independent_of_input_size(mode) -> None:
+def test_peak_device_memory_is_independent_of_input_size(algorithm, mode) -> None:
     torch.manual_seed(0)
     body = nn.Sequential(
         nn.Conv1d(4, 32, 8, stride=4), nn.ReLU(), nn.Conv1d(32, 64, 4, stride=2)
@@ -823,7 +904,9 @@ def test_peak_device_memory_is_independent_of_input_size(mode) -> None:
         torch.cuda.synchronize()
         base = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
-        max_pool(body, x, geometry=geometry, tile_size=8192, **mode).sum().backward()
+        max_pool(
+            body, x, geometry=geometry, tile_size=8192, algorithm=algorithm, **mode
+        ).sum().backward()
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - base
 

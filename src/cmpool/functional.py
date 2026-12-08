@@ -1,20 +1,20 @@
 """
 Constant-memory pooling over a local body: the functional core.
 
-Max pooling runs in two passes (design.md section 3). The search pass runs the
-body tile by tile under no_grad and keeps the running top-k winners per (b, c).
-The recompute pass runs the body with grad enabled on just the winners' input
-windows. Peak device memory is one tile plus the winner windows, independent of
-the input size.
-
-Dense reductions (design.md section 5) reduce each tile to small partials under
-non-reentrant checkpointing, then combine the partials with plain autograd.
-Backward recomputes one tile at a time.
+Two algorithms (D77). Tile checkpointing, for every op: each tile is reduced to
+small partials (max: its top-k or grid-bin candidates) under non-reentrant
+checkpointing, and the partials are combined with plain autograd; backward
+recomputes one tile at a time. The window recompute, for max only (design.md
+section 3): a search pass runs the body tile by tile under no_grad and keeps
+the running winners per (b, c), then the body runs with grad on just the
+winners' input windows. Peak device memory is one tile's activations, or one
+tile plus the winner windows, independent of the input size.
 """
 
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
@@ -28,6 +28,7 @@ from torch.utils.checkpoint import checkpoint
 
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
+from cmpool._geometry import TilePlan
 from cmpool._geometry import input_extent
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import check_op
@@ -37,6 +38,7 @@ from cmpool._reductions import tile_partial
 from cmpool._tiling import Fill
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
+from cmpool._tiling import call_body
 from cmpool._tiling import fill_beyond
 from cmpool._tiling import prefetch
 from cmpool._tiling import prepare
@@ -72,6 +74,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
+    algorithm: Algorithm = "auto",
     return_indices: Literal[False] = False,
 ) -> Tensor: ...
 
@@ -90,6 +93,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
+    algorithm: Algorithm = "auto",
     return_indices: Literal[True],
 ) -> tuple[Tensor, Tensor]: ...
 
@@ -108,6 +112,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
+    algorithm: Algorithm = "auto",
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]: ...
 
@@ -125,6 +130,7 @@ def max_pool(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
+    algorithm: Algorithm = "auto",
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
     """
@@ -186,13 +192,13 @@ def max_pool(
             A padded max pool window holding only padding (dilation) gives
             -inf, as torch does.
         k: None for global max pooling. An int keeps the `k` largest values
-            per channel, sorted descending; the recompute pass then runs
+            per channel, sorted descending; the window recompute then runs
             B * C_out * k windows.
         output_size: None for global pooling. An int (broadcast to all
             spatial dims) or one int per dim gives adaptive max pooling over a
             grid of that size: bins follow `torch.nn.AdaptiveMaxPool*d` over
-            each sample's valid output positions. The recompute pass then runs
-            B * C_out * prod(output_size) windows. Cannot be combined with `k`.
+            each sample's valid output positions. The window recompute then
+            runs B * C_out * prod(output_size) windows. Cannot be combined with `k`.
         lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
             the full extent. Output positions whose window crosses a sample's
             extent are ignored.
@@ -215,6 +221,24 @@ def max_pool(
             compiled versions. `fullgraph=True` across the pool is not
             supported. Do not wrap the pool in activation checkpointing: it
             would re-run the search in backward.
+        algorithm: How the pool saves memory when gradients are needed
+            (docs/guide.md, "How the pools save memory"). Both first find the
+            winners tile by tile. "windows": find them under no_grad, then run
+            the body again with grad on each winner's receptive field:
+            B * C_out * K windows (K = 1, k or prod(output_size)); fast when
+            these are small, but their memory grows with C_out, K and the
+            receptive field. "tiles": run each tile under activation
+            checkpointing, keeping only its candidates; backward runs each
+            tile again (two forwards and one backward of the whole input,
+            like `cmpool.functional.reduce`), memory one tile's activations.
+            "auto": "windows" if the winner windows hold no more input than
+            one tile, else "tiles"; without grad always "tiles" (the search
+            alone). With "tiles", the limits of `reduce`'s checkpointing
+            apply (parameters changed between forward and backward give wrong
+            gradients), and NOT DETECTED: a non-deterministic kernel can move
+            a near-tie when backward runs a tile again, so the gradient may
+            reach a position whose value differs from the returned one by
+            float noise.
         return_indices: Also return the winners' output positions. Exact ties
             inside the body (max or avg pools, constant pads) and near-ties
             under reduced precision can pick a different winner of equal or
@@ -243,7 +267,8 @@ def max_pool(
     return _max_pool(
         body, x, geometry=geometry, strict=strict, traced=traced, k=k, output_size=output_size,
         lengths=lengths, pad_value=pad_value, tile_size=tile_size,
-        compile_options=compile_options, compiling=compiling, return_indices=return_indices,
+        compile_options=compile_options, algorithm=algorithm, compiling=compiling,
+        return_indices=return_indices,
     )  # fmt: skip
 
 
@@ -261,6 +286,7 @@ def _max_pool(
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
     compile_options: dict[str, Any] | bool | None,
+    algorithm: Algorithm,
     compiling: bool,
     return_indices: bool,
 ) -> Tensor | tuple[Tensor, Tensor]:
@@ -268,6 +294,10 @@ def _max_pool(
         raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
     if k is not None and output_size is not None:
         raise ValueError("Pass k or output_size, not both: top-k per grid bin is not supported.")
+    if algorithm not in _ALGORITHMS:
+        raise ValueError(
+            f"algorithm must be one of {', '.join(map(repr, _ALGORITHMS))}, got {algorithm!r}."
+        )
     geometry, device, extents, fill, graph = prepare(
         body, x, geometry, strict, traced, lengths, pad_value
     )
@@ -287,11 +317,21 @@ def _max_pool(
     target = body if graph is None else graph
     ends = None if graph is None else extents.to(device)
     run = body_runner(target, compile_options, compiling)
-    with torch.no_grad():
-        winners = _search(
-            run, target, x, geometry, extents, fill, ends, tile_size, topk, grid, device
+    plan = tile_plan(geometry, x, tile_size)
+    valid_outputs = valid_output_counts(geometry, extents, device)
+    K = topk if grid is None else math.prod(grid)
+    if algorithm == "auto":
+        algorithm = _choose_algorithm(target, x, plan, K, ends is not None, device)
+    if algorithm == "tiles":
+        values, winners = _search(
+            run, target, x, plan, valid_outputs, fill, ends, topk, grid, device
         )
-    values = _recompute(run, target, x, geometry, winners, fill, ends, device)
+    else:
+        with torch.no_grad():
+            _, winners = _search(
+                run, target, x, plan, valid_outputs, fill, ends, topk, grid, device
+            )
+        values = _recompute(run, target, x, geometry, winners, fill, ends, device)
     if grid is not None:
         B, C_out = values.shape[:2]
         values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, -1)
@@ -300,6 +340,52 @@ def _max_pool(
     if return_indices:
         return values, winners
     return values
+
+
+Algorithm = Literal["auto", "windows", "tiles"]
+
+_ALGORITHMS = ("auto", "windows", "tiles")
+
+
+def _choose_algorithm(
+    body: nn.Module, x: Tensor, plan: TilePlan, K: int, traced: bool, device: torch.device
+) -> Literal["windows", "tiles"]:
+    """
+    The algorithm `algorithm="auto"` runs.
+
+    Without grad, "tiles" is the search alone, which "windows" runs too. With
+    grad, "windows" if the winner windows hold no more input than one tile
+    (B * C_out * K windows against B * one tile), so one tile bounds memory.
+    """
+    if not torch.is_grad_enabled():
+        return "tiles"
+    geometry = plan.geometry
+    window = math.prod(input_extent(geometry, (1,) * geometry.ndim))
+    per_tile = tuple(
+        min(t, n) for t, n in zip(plan.outputs_per_tile, plan.num_outputs, strict=True)
+    )
+    tile = math.prod(input_extent(geometry, per_tile))
+    C_out = _out_channels(body, x, geometry, traced, device)
+    return "windows" if C_out * K * window <= tile else "tiles"
+
+
+# body -> its number of output channels, for `_choose_algorithm`. Weak keys, as in _tiling.
+_OUT_CHANNELS: weakref.WeakKeyDictionary[nn.Module, int] = weakref.WeakKeyDictionary()
+
+
+def _out_channels(
+    body: nn.Module, x: Tensor, geometry: Geometry, traced: bool, device: torch.device
+) -> int:
+    """
+    C_out of `body`, from one cached eager run on a zero input of the smallest size.
+    """
+    if body not in _OUT_CHANNELS:
+        size = geometry.min_size
+        xt = torch.zeros((1, x.shape[1], *size), dtype=x.dtype, device=device)
+        ends = torch.tensor([size], device=device) if traced else None
+        with torch.no_grad():
+            _OUT_CHANNELS[body] = call_body(body, xt, ends).shape[1]
+    return _OUT_CHANNELS[body]
 
 
 def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
@@ -439,42 +525,71 @@ def _search(
     run: Callable[..., Tensor],
     body: nn.Module,
     x: Tensor,
-    geometry: Geometry,
-    extents: Tensor,
+    plan: TilePlan,
+    valid_outputs: Tensor,
     fill: Fill | None,
     ends: Tensor | None,
-    tile_size: int | Sequence[int] | None,
     k: int,
     grid: tuple[int, ...] | None,
     device: torch.device,
-) -> Tensor:
+) -> tuple[Tensor, Tensor]:
     """
-    Run `body` tile by tile and return the winning output positions per channel.
+    Run `body` tile by tile and return the winners per channel.
+
+    With grad enabled, each tile runs under non-reentrant checkpointing and
+    returns only its candidates (whose values carry gradients), so autograd
+    keeps no tile activations; backward runs each tile again. Otherwise tile
+    inputs are prefetched and nothing is recorded.
 
     Returns:
-        (B, C_out, K, ndim) int64 on `device`: the `k` winners best first
-        (K = k), or with a `grid`, the winner of each grid bin in raster order
-        (K = prod(grid)).
+        values (B, C_out, K) in the body's output dtype and output positions
+        (B, C_out, K, ndim) int64, on `device`: the `k` winners best first
+        (K = k), or with a `grid`, the winner of each grid bin in raster
+        order (K = prod(grid)).
     """
-    ndim = geometry.ndim
-    plan = tile_plan(geometry, x, tile_size)
+    ndim = plan.geometry.ndim
     num_outputs = plan.num_outputs
-    valid_outputs = valid_output_counts(geometry, extents, device)
     # Raster-order strides over the output grid, for tie-breaking across tiles.
     raster = tuple(math.prod(num_outputs[d + 1 :]) for d in range(ndim))
     bins = None if grid is None else _adaptive_bins(valid_outputs, grid)
 
-    best: tuple[Tensor, Tensor] | None = None
-    for tile, moved in prefetch(x, plan, device):
+    def candidates(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, Tensor]:
         y = run_tile(run, body, x, plan, tile, fill, ends, device, moved)
-        if bins is None:
-            invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
-            best = merge_topk(best, y, tile.out_start, invalid, k, raster)
-        else:
-            best = _merge_bins(best, y, tile.out_start, bins, raster)
+        if bins is not None:
+            return _tile_bins(y, tile.out_start, bins, raster)
+        invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
+        return _tile_topk(y, tile.out_start, invalid, k, raster)
 
-    assert best is not None
-    return torch.stack(_unravel(best[1], num_outputs), dim=-1)
+    def merge(best: tuple | None, found: tuple) -> tuple:
+        if best is None:
+            return found
+        return _merge_topk(best, found, k) if bins is None else _merge_bin_winners(best, found)
+
+    best: tuple | None = None
+    if torch.is_grad_enabled():
+        # NOTE: the merges run without grad, carrying each candidate's index in
+        # `kept`; the winners' values are gathered from `kept` once at the end.
+        # Autograd then keeps only the candidate values of each tile (as
+        # `_reduce` keeps partials), not a merge graph per tile.
+        # NOTE: no prefetch and no RNG replay, as in `_reduce`.
+        kept: list[Tensor] = []
+        offset = 0
+        for tile in plan:
+            values, flat = checkpoint(
+                candidates, x, tile, use_reentrant=False, preserve_rng_state=False
+            )
+            source = offset + torch.arange(values.shape[2], device=device).expand_as(flat)
+            offset += values.shape[2]
+            kept.append(values)
+            best = merge(best, (values.detach(), flat, source))
+        assert best is not None
+        values = torch.cat(kept, dim=2).gather(2, best[2])
+    else:
+        for tile, moved in prefetch(x, plan, device):
+            best = merge(best, candidates(x, tile, moved))
+        assert best is not None
+        values = best[0]
+    return values, torch.stack(_unravel(best[1], num_outputs), dim=-1)
 
 
 def _unravel(flat: Tensor, shape: Sequence[int]) -> list[Tensor]:
@@ -518,6 +633,7 @@ def _first_max(values: Tensor, valid: Tensor, dim: int) -> tuple[Tensor, Tensor,
     Max over `dim` among valid positions; ties go to the first one.
 
     A valid -inf beats every invalid position, and a NaN wins as in `torch.max`.
+    The max carries the gradient of the chosen position only.
 
     Args:
         values: Any shape.
@@ -528,10 +644,13 @@ def _first_max(values: Tensor, valid: Tensor, dim: int) -> tuple[Tensor, Tensor,
         (max, index of the first valid position holding it, any valid
         position), `dim` removed. Without valid positions: -inf at index 0.
     """
-    best = values.masked_fill(~valid, -math.inf).amax(dim=dim, keepdim=True)
-    hit = valid & ((values == best) | (values.isnan() & best.isnan()))
+    masked = values.masked_fill(~valid, -math.inf)
+    best = masked.detach().amax(dim=dim, keepdim=True)
+    hit = valid & ((masked == best) | (masked.isnan() & best.isnan()))
     index = hit.to(torch.uint8).argmax(dim=dim)  # argmax returns the first maximum
-    return best.squeeze(dim), index, hit.any(dim=dim)
+    # NOTE: gather rather than amax for the value, so that a gradient reaches
+    # only the chosen position (amax splits it among ties).
+    return masked.gather(dim, index.unsqueeze(dim)).squeeze(dim), index, hit.any(dim=dim)
 
 
 def merge_topk(
@@ -559,6 +678,19 @@ def merge_topk(
     Returns:
         The updated running (values, flat positions); only `k` are kept.
     """
+    candidates = _tile_topk(y, out_start, invalid, k, raster)
+    return candidates if best is None else _merge_topk(best, candidates, k)
+
+
+def _tile_topk(
+    y: Tensor, out_start: Sequence[int], invalid: Tensor, k: int, raster: Sequence[int]
+) -> tuple[Tensor, Tensor]:
+    """
+    One tile's top-k per (b, c) as (values, flat positions), sorted best first.
+
+    See `merge_topk` for the arguments. Each value carries the gradient of its
+    own position only.
+    """
     per_tile = tuple(y.shape[2:])
     # NOTE: within a tile, local raster order agrees with global raster
     # order, so the first maximum and a stable sort break ties correctly.
@@ -580,21 +712,29 @@ def merge_topk(
         order = invalid.to(torch.uint8).argsort(dim=2, stable=True)  # (B, 1, P)
         y = y.masked_fill(invalid, -math.inf).gather(2, order.expand_as(y))
         values, local = torch.sort(y, dim=2, descending=True, stable=True)
-        values, local = values[..., :k], local[..., :k]  # (B, C_out, k')
+        # NOTE: copies, not views, which would keep the whole sorted tile alive.
+        values, local = values[..., :k].clone(), local[..., :k].clone()  # (B, C_out, k')
         local = order.expand_as(y).gather(2, local)
     coords = _unravel(local, per_tile)  # ndim of (B, C_out, k')
     flat = sum((c + s) * r for c, s, r in zip(coords, out_start, raster, strict=True))
     assert isinstance(flat, Tensor)  # (B, C_out, k')
     flat = flat + invalid.expand(*y.shape[:2], -1).gather(2, local) * _INVALID
-    if best is None:
-        return values, flat
+    return values, flat
+
+
+def _merge_topk(best: tuple[Tensor, ...], candidates: tuple[Tensor, ...], k: int) -> tuple:
+    """
+    Merge two (values, flat positions, *more) top-k lists into the top `k`.
+
+    Ties go to the earlier position. Further tensors of the same shape (B,
+    C_out, k') follow their candidates.
+    """
+    merged = [torch.cat([a, b], dim=2) for a, b in zip(best, candidates, strict=True)]
     # Order candidates by position, then stably by value: ties keep the earliest.
-    values = torch.cat([best[0], values], dim=2)
-    flat = torch.cat([best[1], flat], dim=2)
-    order = flat.argsort(dim=2)
-    values, flat = values.gather(2, order), flat.gather(2, order)
-    order = values.argsort(dim=2, descending=True, stable=True)[..., :k]
-    return values.gather(2, order), flat.gather(2, order)
+    order = merged[1].argsort(dim=2)
+    merged = [t.gather(2, order) for t in merged]
+    order = merged[0].argsort(dim=2, descending=True, stable=True)[..., :k]
+    return tuple(t.gather(2, order) for t in merged)
 
 
 def _adaptive_bins(valid_outputs: Tensor, grid: tuple[int, ...]) -> list[tuple[Tensor, Tensor]]:
@@ -643,6 +783,22 @@ def _merge_bins(
         The updated running (values, flat positions). A bin that has met no
         position yet holds -inf at a position offset by `_INVALID`.
     """
+    candidates = _tile_bins(y, out_start, bins, raster)
+    return candidates if best is None else _merge_bin_winners(best, candidates)
+
+
+def _tile_bins(
+    y: Tensor,
+    out_start: tuple[int, ...],
+    bins: list[tuple[Tensor, Tensor]],
+    raster: Sequence[int],
+) -> tuple[Tensor, Tensor]:
+    """
+    One tile's winner per adaptive grid bin as (values, flat positions).
+
+    See `_merge_bins` for the arguments. Each value carries the gradient of
+    its own position only.
+    """
     B = y.shape[0]
     ndim = len(bins)
     # Bins are boxes, so the max over a bin is a max over one dim at a time.
@@ -679,13 +835,22 @@ def _merge_bins(
     flat = sum((coords[..., d] + out_start[d]) * raster[d] for d in range(ndim))
     assert isinstance(flat, Tensor) and seen is not None  # (B, C_out, K)
     flat = flat + (~seen).flatten(1).unsqueeze(1) * _INVALID
-    if best is None:
-        return values, flat
+    return values, flat
+
+
+def _merge_bin_winners(best: tuple[Tensor, ...], candidates: tuple[Tensor, ...]) -> tuple:
+    """
+    Per grid bin, the better of two (values, flat positions, *more) winners.
+
+    Ties go to the earlier position. Further tensors of the same shape follow
+    their winners.
+    """
+    values, flat = candidates[:2]
     # A NaN beats every number, as in `_first_max`; equal values (NaN too) go by position.
     nan, best_nan = values.isnan(), best[0].isnan()
     tied = (values == best[0]) | (nan & best_nan)
     better = (values > best[0]) | (nan & ~best_nan) | (tied & (flat < best[1]))
-    return torch.where(better, values, best[0]), torch.where(better, flat, best[1])
+    return tuple(torch.where(better, c, b) for b, c in zip(best, candidates, strict=True))
 
 
 ################################################################################

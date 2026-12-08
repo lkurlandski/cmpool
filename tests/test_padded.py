@@ -21,6 +21,7 @@ from cmpool._analysis import analyze
 from cmpool._reductions import ReduceOp
 from cmpool._reference import reference_max_pool
 from cmpool._reference import reference_reduce
+from cmpool.functional import Algorithm
 from cmpool.functional import max_pool
 from cmpool.functional import reduce
 
@@ -139,10 +140,13 @@ def test_max_pool_matches_reference(data: st.DataObject, ndim: int) -> None:
     x, lengths = _inputs(data, geometry, batch=data.draw(st.integers(1, 3)))
     mode = _mode(data, geometry, lengths)
     tile = tuple(data.draw(st.integers(1, 40 if ndim == 1 else 14)) for _ in range(ndim))
+    algorithms: list[Algorithm] = ["windows", "tiles"]
+    algorithm = data.draw(st.sampled_from(algorithms), label="algorithm")
     x.requires_grad_()
     v, i = max_pool(
-        body, x, traced=True, lengths=lengths, tile_size=tile, return_indices=True, **mode
-    )
+        body, x, traced=True, lengths=lengths, tile_size=tile, algorithm=algorithm,
+        return_indices=True, **mode,
+    )  # fmt: skip
     rv, ri = reference_max_pool(body, x, lengths=lengths, geometry=geometry, **mode)
     assert torch.equal(i, ri)
     torch.testing.assert_close(v, rv, rtol=0, atol=1e-12)
@@ -434,8 +438,9 @@ def test_stream_with_wide_end_padding_and_pad_value(n: int) -> None:
 ################################################################################
 
 
+@pytest.mark.parametrize("algorithm", ["windows", "tiles"])
 @pytest.mark.parametrize("mode", [{}, {"k": 2}])
-def test_compiled_traced_body_has_bounded_graphs(mode) -> None:
+def test_compiled_traced_body_has_bounded_graphs(algorithm, mode) -> None:
     torch.compiler.reset()
     counter = CompileCounter()
     torch.manual_seed(0)
@@ -443,9 +448,12 @@ def test_compiled_traced_body_has_bounded_graphs(mode) -> None:
         nn.Conv1d(2, 4, 5, 2, 2), nn.Tanh(), _Residual(1, 4, 2), nn.AvgPool1d(2, ceil_mode=True)
     )
     pool = cmpool.MaxPool(body, traced=True, tile_size=40, compile_options={"backend": counter},
-                          **mode)  # fmt: skip
-    eager = cmpool.MaxPool(body, traced=True, tile_size=40, compile_options=False, **mode)
-    # The input size never changes a compiled shape: one tile graph, one recompute graph.
+                          algorithm=algorithm, **mode)  # fmt: skip
+    eager = cmpool.MaxPool(
+        body, traced=True, tile_size=40, compile_options=False, algorithm=algorithm, **mode
+    )
+    # The input size never changes a compiled shape: windows, one tile graph
+    # and one window graph; tiles, one tile graph.
     for n in [20, 33, 50, 100, 333, 1000]:
         x = torch.randn(2, 2, n)
         lengths = torch.tensor([n, n // 2 + 1])
@@ -456,7 +464,7 @@ def test_compiled_traced_body_has_bounded_graphs(mode) -> None:
         torch.testing.assert_close(y, ry)
         for g, rg in zip(grads, rgrads, strict=True):
             torch.testing.assert_close(g, rg)
-    assert counter.frame_count == 2
+    assert counter.frame_count == (2 if algorithm == "windows" else 1)
 
 
 def test_autocast_bf16_on_cpu() -> None:
@@ -472,7 +480,8 @@ def test_autocast_bf16_on_cpu() -> None:
 
 
 @pytest.mark.gpu
-def test_peak_device_memory_is_independent_of_input_size() -> None:
+@pytest.mark.parametrize("algorithm", ["windows", "tiles"])
+def test_peak_device_memory_is_independent_of_input_size(algorithm) -> None:
     torch.manual_seed(0)
     body = nn.Sequential(
         nn.Conv1d(4, 32, 8, stride=4, padding=2), nn.ReLU(), nn.Conv1d(32, 64, 3, padding="same")
@@ -484,7 +493,7 @@ def test_peak_device_memory_is_independent_of_input_size() -> None:
         torch.cuda.synchronize()
         base = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
-        max_pool(body, x, traced=True, k=4, tile_size=8192).sum().backward()
+        max_pool(body, x, traced=True, k=4, tile_size=8192, algorithm=algorithm).sum().backward()
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - base
 

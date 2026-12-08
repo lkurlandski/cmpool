@@ -405,3 +405,18 @@ review.
   option, and explain in the user docs how and why each algorithm saves memory (release work in
   `docs/scope-and-roadmap.md`). For now the 2D demo's second pool is mean.
 
+- **D77** (Accepted, the maintainer, 2026-12-08; implements D76): max pooling gets a second
+  algorithm built exactly like the dense reductions, so cmpool has two algorithms in all: *tile
+  checkpointing* (every op) and the *window recompute* (max only). With gradients, each tile runs
+  under non-reentrant checkpointing and returns its candidates (top-k or grid-bin winners, values
+  picked by index so each carries one position's gradient); the merges run outside with plain
+  autograd. Memory: one tile's activations plus `B * C_out * K` candidates per tile; time: two
+  forwards and one backward of every tile. Without gradients it is the search alone. Option
+  `algorithm="auto" | "windows" | "tiles"` on `max_pool` and `MaxPool`, default `"auto"`: windows
+  when the winner windows' input (`B * C_out * K * prod(window)`) is at most one tile's
+  (`B * prod(tile)`), else tiles, so `tile_size` bounds memory either way; `C_out` comes from one
+  cached no-grad run on the smallest input. Rejected: a no-grad search, then checkpointed reruns
+  of only the tiles holding winners (exact positions, but a third algorithm and one more
+  forward). Accepted rough edge: the backward recomputes each tile and picks its candidates
+  again; a non-deterministic kernel could move a near-tie, sending the gradient to a position
+  whose value differs from the returned one by float noise.

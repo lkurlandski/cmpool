@@ -330,3 +330,6 @@ review.
   the body's first parameter or buffer, else on the input's. *Why:* users need to state and read
   a geometry, not tile it; one device rule for all entry points, and buffers let a body without
   parameters pick the GPU (`docs/experiments/step3-proposal.md`).
+- **D66** (Accepted, release step 5): the name stays `cmpool` (package, import and PyPI name).
+  *Why:* free on PyPI, no ML project of that name, already used everywhere; ten alternatives
+  were considered (`docs/prior-work.md`, "Name").

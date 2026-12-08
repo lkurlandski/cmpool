@@ -69,7 +69,15 @@ Each milestone ends with tests passing and docs updated. Order after M5 set by D
 Agreed at the reassessment (2026-12-07). Done before the first public release; the order and
 progress are in `status.md`.
 
-- **Name**: `cmpool` is a working name; settle it and check it is free on PyPI.
+- ~~**Name**~~: `cmpool` (D66).
+- **Paper**: the maintainer is considering a paper (e.g. MLSys or JOSS). Decide the venue
+  before the public release, since it constrains the release: MLSys reviews double-blind
+  (arXiv allowed per the 2026 call; the repo would need an anonymized copy for review); JOSS
+  needs a public repo with an OSI licence and, per its 2026 scope update, real public
+  development history and use, and it asks whether the work goes beyond AI-generated code.
+  Either way, keep the git history (no squash when dev material moves) and design the
+  benchmarks and real-world demos as the paper's evaluation (baselines: naive, checkpointing,
+  Streaming CNN, IPS where comparable).
 - ~~**Supported versions**~~: the full suite passes on torch 2.14 / Python 3.10 (see
   `status.md`).
 - ~~**`-inf` winners**~~: fixed exactly (see `status.md`).

@@ -43,7 +43,9 @@ file. Planned order (correctness and structure first, then docs, packaging last)
    Raff et al. credited for the recompute). No packaged library does the generic winner
    recompute; closest are Streaming CNN (whole-network tiling, output map kept) and IPS (top-M
    fixed patches by a separate scorer). Name: `cmpool` is free on PyPI; GitHub has only trivial
-   repos of that name (one a C memory allocator). Maintainer decides whether to keep it.
+   repos of that name (one a C memory allocator). Maintainer: keep `cmpool` (D66).
+   Maintainer is considering a paper (MLSys or JOSS); see "Paper" in the roadmap's release
+   work: it shapes steps 7-9.
    **Next: step 6.**
 6. Rough edges: one list in the docs, items in the docstrings they concern.
 7. Real-world demos: proposal of tasks/datasets first (size, licence, server limits). Review the

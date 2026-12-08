@@ -138,7 +138,7 @@ compute. Memory: one tile's activations plus `O(num_tiles * B * C_out)` partials
 near-constant, not strictly constant, but the partials are negligible next to one tile's
 activations. This supersedes the custom-Function design (D17).
 
-## 6. Public API (proposed)
+## 6. Public API
 
 The public names are those in `cmpool.__all__` plus `cmpool.functional`; every other module is
 private (D64).

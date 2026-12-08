@@ -44,17 +44,64 @@ Progress:
   traced=False) and a literal `torch.randn(4, 1)` are silently accepted (verify/check catch
   them); parameters changed between a `Reduce` forward and backward give wrong gradients
   silently (max pool raises, plain autograd).
-- Step 7a in progress: synthetic bodies committed (`docs/experiments/step7a-benchmarks.md`);
-  full rerun started in the background on GPU 0 (script: all cases and ops, results into
-  `demos/benchmarks/results/{gated1d,conv2d,conv3d}-*.json` and `results/padded/`). No tests
-  run meanwhile (CPU thread limit, timing noise). Then: README tables, plots, delete the old
-  JSON/PNG, D67. If a session restarts: check which JSON files exist and rerun the missing ones.
+- Step 7a done: synthetic bodies, one clean rerun on GPU 0, 1D up to 2G, 1D tile sweep
+  (`docs/experiments/step7a-benchmarks.md`, `demos/benchmarks/README.md`). D67, D68.
+- Step 7b done (proposal only): `docs/experiments/step7b-demos-proposal.md`.
+- Step 8 done: README rewritten, `docs/guide.md`, `tests/test_docs.py` runs every snippet.
+- Step 9 done (local): pyproject classifiers and sdist list, `CHANGELOG.md`, `CITATION.cff`;
+  sdist and wheel built, wheel installed in a clean venv on /scratch, the sdist's tests pass
+  against it (481 CPU, 39 GPU); venv deleted. Dev-material plan:
+  `docs/experiments/step9-dev-material-plan.md` (not executed).
+- Final pass: README and docs re-read and fixed; `scripts/check.sh --all` passes (522 tests,
+  8.5 min, GPU 0).
 
 Not allowed tonight: pushing, creating remotes, uploading anywhere (PyPI, artifact hosts),
 deleting history, changing Accepted decisions, using more than one GPU.
 
 End with a **Morning report** section here: what was done (commits), decisions taken (each
 logged as Proposed in decisions.md), questions for the maintainer, anything skipped and why.
+
+## Morning report (2026-12-08)
+
+**Commits** (local, nothing pushed): 901a0fc (step 6, limits), 794787c (synthetic benchmark
+bodies), 918c67d (benchmark rerun, 7b proposal, user docs, packaging files), and the final
+docs pass with this report.
+
+**Most important finding.** The 1D benchmark's speedup was mostly the byte embedding. With a
+library-only body (same gated conv, continuous float16 input), naive is 7x faster than before
+and fits up to 1G positions (40 GiB, OOM at 2G); cmpool max is now about **2x slower than
+naive** in 1D (1.1x with 2^21 tiles), while its memory stays at 63 MiB. In 2D max is 0.54x
+naive (was 0.38x), in 3D 1.00x (was 0.70x); mean and attention 1.7x / 2.7x / 4-5x. README,
+guide and `limits.md` now say plainly that cmpool trades time for memory and that time depends
+on the body. This matters for the paper's framing: memory is the claim, speed is not.
+
+**Done**: steps 6-9 as planned (see "Progress" above). New rough edges confirmed by experiment
+and documented: a body changed after the pool is made (traced=False) and `self.training`
+branches go unchecked; constant-only random tensors pass static analysis; parameters changed
+between a `Reduce` forward and backward give wrong gradients silently.
+
+**Decisions taken (Proposed, in decisions.md)**:
+
+- D67: benchmarks use synthetic bodies; demo-body cases dropped (alternative: keep them
+  labeled).
+- D68: revisit the default 1D tile (D56 Accepted, so unchanged): 2^21 is 1.7x faster for the
+  synthetic body at 4x the memory.
+- Not logged as decisions (docs only): body-validation.md section 6's rough-edge list moved
+  into `limits.md` (one list, plus docstrings); pyproject sdist includes only the public docs.
+
+**Questions for the maintainer**:
+
+1. D67 and D68. If D68: rerun the M8a tile sweep on the synthetic bodies (1D/2D/3D)?
+2. Real-world demos (7b): which of A-F; the recommendation is the two synthetic tasks
+   (megapixel MNIST, 1D needle) first, then CAMELYON16 (CC0) on a subset under 200 GB.
+3. Dev-material move: the worktree plan in `docs/experiments/step9-dev-material-plan.md`; keep
+   the notes branch private or publish it?
+4. Version number for the first release (pyproject says 0.0.1; CHANGELOG says "to be set"),
+   authors and URLs (TODO placeholders in pyproject and CITATION.cff).
+5. Benchmark input dtype: float16 now; uint8 would favor cmpool in 2D/3D (fewer bytes to copy
+   per tile). Measure both?
+
+**Skipped**: nothing planned. Not attempted: anything public (push, remote, upload).
 
 ## Current milestone: release work (D63)
 

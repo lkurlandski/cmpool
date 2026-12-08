@@ -69,7 +69,8 @@ values, indices = pool(images, return_indices=True)  # (2, 64, 4), (2, 64, 4, 2)
 Check a pool against a naive run of the body in your tests:
 
 ```python
-report = cmpool.verify(pool.double(), images.double())
+pool = pool.double()  # float64, so the comparison can be tight
+report = cmpool.verify(pool, images.double())
 assert report.ok
 ```
 
@@ -99,7 +100,9 @@ against running the body on the whole input ([benchmarks](demos/benchmarks/READM
 - **Mean and attention pooling** run each tile's forward twice: 1.7x naive's time in 2D, 2.7x
   in 3D, 4-5x for the cheap 1D body.
 
-cmpool is for inputs that do not fit, or barely fit: it trades time for memory.
+Per-layer gradient checkpointing does not help with such inputs: each layer still holds its
+whole input and output. cmpool is for inputs that do not fit, or barely fit: it trades time for
+memory.
 
 ## Limits
 

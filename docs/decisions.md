@@ -400,4 +400,8 @@ review.
   single very large inputs. Open idea from the discussion: max pooling as a dense reduction
   (per-tile checkpointing, one tile's memory, dense-reduction time) or merged winner windows,
   for wide bodies with large receptive fields (`docs/experiments/demos.md`, finding 2).
+- **D76** (Accepted, the maintainer, 2026-12-08): before the release, add max pooling by
+  per-tile checkpointing next to the winner recompute, consider exposing the algorithm as a user
+  option, and explain in the user docs how and why each algorithm saves memory (release work in
+  `docs/scope-and-roadmap.md`). For now the 2D demo's second pool is mean.
 

@@ -24,7 +24,8 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   genome1d and ct3d still downloading on 2026-12-08 (background retry loops rerun
   `prepare.sh` until `index.csv` exists). Test subsets in `/scratch/$USER/cmpool-demos/test-*`
   (delete when done).
-- Next: the maintainer reviews the demos and the plan, then runs `demos/run_all.sh GPU`.
+- Next: the maintainer runs `demos/run_all.sh GPU` (about 17 h); meanwhile the next release
+  work item, e.g. max pooling by per-tile checkpointing (D76).
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

@@ -1,51 +1,119 @@
 # cmpool
 
-Constant-memory pooling over convolutional feature extractors for PyTorch.
+Constant-memory pooling over convolutional feature extractors, for PyTorch.
 
-Status: early development. See `docs/` for the design.
+cmpool pools a local feature extractor (the **body**: convs, local pools, pointwise layers,
+residual and gated blocks) over inputs too large to run it on whole: long sequences, gigapixel
+images, large volumes. Device memory stays flat as the input grows, and the results (values,
+winner positions and gradients) are those of running the body on the whole input.
 
-Generalizes the fixed-memory temporal max pooling of Raff et al., "Classifying Sequences of Extreme
-Length with Constant Memory Applied to Malware Detection" (AAAI 2021): a local body is run over a
-huge input in tiles without gradients to find max-pooling winners, then re-run with gradients only
-on the winners' input windows, so peak memory does not depend on input size.
+Max pooling follows Raff et al., "Classifying Sequences of Extreme Length with Constant Memory
+Applied to Malware Detection" (AAAI 2021): run the body over the input in tiles without
+gradients to find each channel's winner, then run it again, with gradients, only on the
+winners' input windows. cmpool turns that into a library: any local body (checked from its
+code), 1D to 3D, top-k and adaptive grids, mean, logsumexp and attention pooling, variable
+lengths, padded bodies, streaming inference, `torch.compile` and autocast.
 
-## Bodies
+Status: pre-release (0.0.1). The API may still change.
 
-A body is a local feature extractor: convs, pools, pointwise ops, residual and gated merges
-(`docs/body-validation.md`). cmpool proves it valid by static analysis when the pool is made, and
-infers its receptive field and stride.
+## Install
 
-Bodies that pad (conv `padding`, `ceil_mode` pools, constant pads) need `traced=True`:
+From a clone of this repository (Python >= 3.10, PyTorch >= 2.14):
 
-```python
-pool = cmpool.MaxPool(resnet_stem_and_blocks, traced=True, k=4)
+```
+pip install .
 ```
 
-The pool then runs the body as its traced graph, which pads at each sample's real edges, so
-results match running the body on each sample alone. The graph is a snapshot, as with
-`torch.jit.trace`: cmpool rejects or follows the changes it can detect (hooks, train/eval
-branches, replaced submodules), and the rest is listed in `docs/limits.md`.
-Unpadded bodies do not need the flag. Reflect, replicate, circular and size-dependent ("SAME")
-padding are not supported.
+## Quickstart
+
+1D: pool a gated conv over long sequences of varying length, kept on the host.
+
+```python
+import torch
+from torch import nn
+
+import cmpool
+
+
+class GatedConv(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(4, 2 * 64, 32, stride=16)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        a, b = self.conv(x).chunk(2, dim=1)
+        return a * torch.sigmoid(b)
+
+
+pool = cmpool.MaxPool(GatedConv())  # receptive field 32, stride 16, read from the code
+head = nn.Linear(64, 1)
+x = torch.randn(4, 4, 100_000)  # (batch, channels, length); may stay on the host
+lengths = torch.tensor([100_000, 70_000, 5_000, 64])  # true lengths; the rest is padding
+logits = head(pool(x, lengths=lengths))  # (4, 1)
+logits.sum().backward()
+```
+
+2D: the same for images, with top-k pooling. Padded convs need `traced=True`.
+
+```python
+body = nn.Sequential(
+    nn.Conv2d(3, 32, 7, stride=4, padding=3),
+    nn.ReLU(),
+    nn.Conv2d(32, 64, 3, stride=2, padding=1),
+)
+pool = cmpool.MaxPool(body, k=4, traced=True)
+images = torch.randn(2, 3, 512, 512)
+values, indices = pool(images, return_indices=True)  # (2, 64, 4), (2, 64, 4, 2)
+```
+
+Check a pool against a naive run of the body in your tests:
+
+```python
+report = cmpool.verify(pool.double(), images.double())
+assert report.ok
+```
+
+The [user guide](docs/guide.md) covers bodies, choosing a pool, lengths, winner positions,
+devices, training with autocast and `torch.compile`, and streaming inference.
+
+## Choosing a pool
+
+- `cmpool.MaxPool(body)`: global max per channel. Cheapest: backward touches only the winners'
+  windows. `k=` keeps the top k, `output_size=` gives an adaptive max grid.
+- `cmpool.Reduce(body, op=...)`: `"mean"`, `"sum"`, `"logsumexp"` or
+  `cmpool.AttentionPool(C_out)` (a learned query). Every position gets a gradient, so each tile
+  runs forward twice.
 
 ## What it costs
 
-Measured on one L40S, batch 4, bf16, against running the body on the whole input
-(`demos/benchmarks/README.md`):
+Measured on one L40S, batch 4, bf16, synthetic conv bodies, input in pinned host memory,
+against running the body on the whole input ([benchmarks](demos/benchmarks/README.md)):
 
-- **Memory** is flat in input size (hundreds of MiB to about 2 GiB, set by the tile size), where
-  the naive forward grows with the input and runs out of memory (45 GiB) at 256M bytes (1D),
-  32768^2 (2D) and 1536^3 (3D).
-- **Max and top-k pooling** are faster than naive on large inputs: 8x faster in 1D at 64M bytes,
-  2.3-2.6x in 2D at 16384^2, and 1.2-1.4x in 3D at 1024^3. On small 2D and 3D inputs they are
-  slower than naive.
-- **Mean and attention pooling** take each tile's forward twice (per-tile checkpointing): about
-  half naive's time in 1D, but about 1.6x slower in 2D and 2.6x slower in 3D.
+- **Memory is flat** in input size: about 60 MiB in 1D, 0.4-0.6 GiB in 2D and 1.4-2.1 GiB in 3D
+  (set by the tile size), where the naive forward grows with the input and runs out of memory
+  (45 GiB) at 2G positions (1D), 32768^2 (2D) and 1536^3 (3D).
+- **Time depends on the body.** Max and top-k pooling skip the full backward pass, so they are
+  faster than naive when the body's backward is costly: about half naive's time in 2D at
+  16384^2, equal in 3D at 1024^3. With a single cheap conv (1D) cmpool's overhead dominates and
+  it is about 2x slower (1.1x with a larger `tile_size`). On small inputs it is always slower.
+- **Mean and attention pooling** run each tile's forward twice: 1.7x naive's time in 2D, 2.7x
+  in 3D, 4-5x for the cheap 1D body.
+
+cmpool is for inputs that do not fit, or barely fit: it trades time for memory.
 
 ## Limits
 
-Everything cmpool rejects, cannot detect, or does at a cost is in `docs/limits.md`. Run
-`cmpool.verify(pool, x)` in your tests: it compares the pool against a naive run of the body.
+Everything cmpool rejects, cannot detect, or does at a cost is in [docs/limits.md](docs/limits.md).
+In short: the body must be local (no `GroupNorm`, attention or positional embeddings before the
+pool), deterministic (eval-mode BatchNorm and Dropout only), and unchanged after the pool is
+made; `cmpool.verify` catches what static analysis cannot.
+
+## Documentation
+
+- [User guide](docs/guide.md) and [limits](docs/limits.md).
+- Design: [algorithm and API](docs/design.md), [what makes a valid body](docs/body-validation.md).
+- [Prior work](docs/prior-work.md): what cmpool takes from where.
+- [Benchmarks](demos/benchmarks/README.md) and demos in `demos/`.
 
 ## Development
 

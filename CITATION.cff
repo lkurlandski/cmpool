@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: >-
+  If you use cmpool, please cite it as below, and cite Raff et al. (2021), whose method it
+  generalizes.
+title: "cmpool: constant-memory pooling over convolutional feature extractors"
+type: software
+# TODO(maintainer): authors, version, date-released and repository-code before the release.
+authors:
+  - name: "TODO"
+license: BSD-3-Clause
+keywords:
+  - pytorch
+  - pooling
+  - memory
+  - convolution
+references:
+  - type: conference-paper
+    title: "Classifying Sequences of Extreme Length with Constant Memory Applied to Malware Detection"
+    authors:
+      - family-names: Raff
+        given-names: Edward
+      - family-names: Fleshman
+        given-names: William
+      - family-names: Zak
+        given-names: Richard
+      - family-names: Anderson
+        given-names: Hyrum S.
+      - family-names: Filar
+        given-names: Bobby
+      - family-names: McLean
+        given-names: Mark
+    collection-title: "Proceedings of the AAAI Conference on Artificial Intelligence"
+    volume: 35
+    issue: 11
+    doi: 10.1609/aaai.v35i11.17131
+    year: 2021

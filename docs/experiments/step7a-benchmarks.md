@@ -37,5 +37,22 @@ attention), sizes, the default tile (D56; tuned on the demo bodies, whose convs 
 
 ## Result
 
-See `demos/benchmarks/README.md` (rerun of 2026-12-07/08) and the "Embedding effect" note
-below.
+Done as proposed; full numbers in `demos/benchmarks/README.md`. One run on GPU 0 (no other
+process at start or end), about 1.5 hours, plus a 1D run at 1G and 2G positions and a 1D tile
+sweep.
+
+- **The embedding was most of the 1D story.** Without it, naive is 7x faster at 64M (101 vs
+  694 ms) and fits up to 1G positions (40 GiB); it runs out of memory at 2G. cmpool's own time
+  barely moved (89 vs 91 ms at 64M). cmpool max is now about 2x *slower* than naive at 256M and
+  1G, instead of 8x faster; its memory stays at 63 MiB.
+- **2D and 3D**: max is 0.54x naive at 16384^2 (was 0.38x) and 1.00x at 1024^3 (was 0.70x);
+  mean and attention 1.7x and 2.7x (were 1.6x and 2.6x). The bodies' convs are unchanged, so the
+  change is most likely the float16 input (twice the bytes of uint8): cmpool copies tiles from
+  the host, and its time grew more than naive's. Not isolated by a separate run.
+- **Default 1D tile**: for `gated1d`, 2^21 is 1.7x faster than the default 2^19 (max at 256M:
+  198 vs 344 ms; memory 246 vs 63 MiB); 2^23 is no faster. The M8a sweep picked 2^19 on the
+  embedding body, where per-position work is heavier. The default tile is D56 (Accepted), so it
+  is not changed; D68 (Proposed) asks whether to revisit it.
+
+The README's cost section, `docs/limits.md` section 5 and the guide now state that time depends
+on the body, with these numbers.

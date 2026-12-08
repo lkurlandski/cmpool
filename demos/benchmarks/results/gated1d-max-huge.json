@@ -1,0 +1,57 @@
+{
+  "meta": {
+    "args": {
+      "case": "gated1d",
+      "op": "max",
+      "methods": [
+        "cmpool",
+        "naive",
+        "checkpoint"
+      ],
+      "sizes": [
+        2147483648
+      ],
+      "batch_size": 4,
+      "tile_sizes": null,
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/gated1d-max-huge.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.0.1",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 2147483648,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 2.7256284249015152,
+      "peak_mib": 63.26025390625,
+      "oom": false
+    },
+    {
+      "size": 2147483648,
+      "method": "naive",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": true
+    },
+    {
+      "size": 2147483648,
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": true
+    }
+  ]
+}

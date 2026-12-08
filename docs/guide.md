@@ -1,0 +1,232 @@
+# User guide
+
+cmpool pools a convolutional feature extractor (the **body**) over inputs too large to run it on
+whole: long sequences, gigapixel images, large volumes. Device memory stays flat as the input
+grows, and the results (values, winner positions and gradients) equal running the body on the
+whole input. The design docs (`design.md`, `body-validation.md`) explain how; this guide shows
+how to use it. Everything cmpool rejects or cannot detect is in `limits.md`.
+
+Contents: 1. How it works; 2. Bodies; 3. Choosing a pool; 4. Variable lengths; 5. Winner
+positions; 6. Devices and host input; 7. Training (autocast, compile, DDP); 8. Streaming
+inference; 9. Testing a pool.
+
+## 1. How it works
+
+A body is local: each output position depends only on a bounded window of the input (its
+receptive field). cmpool runs the body over the input in **tiles**, never all at once.
+
+- **Max pooling** (`cmpool.MaxPool`): a search pass runs every tile without gradients and keeps
+  the winning position per channel; a recompute pass runs the body again, with gradients, on
+  just the winners' input windows. The backward pass only touches those windows.
+- **Dense reductions** (`cmpool.Reduce`: mean, sum, logsumexp, attention): every position gets
+  a gradient, so each tile is reduced to a small partial under activation checkpointing, and
+  backward recomputes one tile at a time.
+
+The input can stay on the host (CPU, pinned or memory-mapped); only tiles and winner windows
+are copied to the GPU.
+
+## 2. Bodies
+
+A body is an `nn.Module` mapping `(B, C_in, *spatial)` to `(B, C_out, *spatial_out)`, channels
+first, in 1, 2 or 3 spatial dims. It may use convs, local pools, pointwise ops (activations,
+`Linear` / `LayerNorm` over channels, eval-mode `BatchNorm`), residual and gated merges.
+cmpool reads the body's code when the pool is made (static analysis with `torch.fx`), proves it
+local and infers its receptive field and stride:
+
+```python
+import torch
+from torch import nn
+
+import cmpool
+
+body = nn.Sequential(
+    nn.Conv2d(3, 16, 4, stride=4),
+    nn.GELU(),
+    nn.Conv2d(16, 32, 3, stride=2),
+    nn.GELU(),
+    nn.Conv2d(32, 64, 3),
+)
+pool = cmpool.MaxPool(body)
+print(pool.geometry)  # receptive field (28, 28), stride (8, 8)
+```
+
+A body it cannot prove valid is rejected with an error naming the layer and a fix:
+
+```python
+bad = nn.Sequential(nn.Conv1d(1, 8, 3), nn.GroupNorm(1, 8))
+try:
+    cmpool.MaxPool(bad)
+except ValueError as error:
+    print(error)  # body.1 (GroupNorm) normalizes across spatial positions, ...
+```
+
+Layers that look at the whole input (`GroupNorm`, attention, `Adaptive*Pool`, positional
+embeddings) belong after the pool, in the head.
+
+**Token inputs** (bytes, characters, nucleotides) are `(B, 1, N)` integer tensors; the body
+embeds them itself, so the embedding's large output never needs gradients outside the winners'
+windows:
+
+```python
+class TokenBody(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Embedding(256, 8)
+        self.conv = nn.Conv1d(8, 64, 16, stride=8)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.embed(x.squeeze(1)).mT  # (B, 8, N)
+        return torch.relu(self.conv(h))
+
+
+tokens = torch.randint(0, 256, (2, 1, 10_000))
+values = cmpool.MaxPool(TokenBody())(tokens)  # (2, 64)
+```
+
+**Padded bodies** (conv `padding`, `ceil_mode` pools, constant pads) need `traced=True`. The
+pool then runs the body's traced graph, which pads at each sample's real edges, so results match
+running the body on each sample alone. The graph is a snapshot, like `torch.jit.trace`: make a
+new pool after changing the body (`limits.md` section 2).
+
+```python
+padded = nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))
+pool = cmpool.MaxPool(padded, traced=True)
+```
+
+Reflect, replicate, circular and size-dependent ("SAME") padding are not supported.
+
+**Opaque blocks.** If the analysis cannot follow a block you know is local and unpadded (a
+custom op, Python control flow), declare its geometry. cmpool trusts the declaration, so check
+it with `pool.check(x)` (section 9):
+
+```python
+@cmpool.local(receptive_field=5, stride=1)
+class Smooth(nn.Module):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return nn.functional.avg_pool1d(x, 5, stride=1)
+
+
+pool = cmpool.MaxPool(nn.Sequential(nn.Conv1d(1, 8, 3), Smooth()))
+pool.check(torch.randn(2, 1, 100))  # probes: raises if the declaration is wrong
+```
+
+As a last resort, `strict=False` with an explicit `geometry=` accepts ops the analysis cannot
+follow (with a warning) and checks the body with empirical probes on the first input instead.
+
+## 3. Choosing a pool
+
+| Pool | Output | Gradients reach | Cost vs one forward |
+|---|---|---|---|
+| `MaxPool(body)` | `(B, C_out)` | the winner's window per channel | one search pass plus a small recompute |
+| `MaxPool(body, k=4)` | `(B, C_out, 4)`, sorted descending | the k winners' windows | as above, k times the recompute |
+| `MaxPool(body, output_size=(2, 2))` | `(B, C_out, 2, 2)`, as `AdaptiveMaxPool2d` | one winner per bin | as above, one recompute per bin |
+| `Reduce(body, op="mean")` (or `"sum"`, `"logsumexp"`) | `(B, C_out)`, float32 | every position | about twice the forward |
+| `Reduce(body, op=cmpool.AttentionPool(C_out))` | `(B, C_out)`, float32 | every position, and the query | about twice the forward |
+
+Max pooling is the cheapest and suits sparse evidence (a motif, a lesion). Mean and attention
+use every position, at the price of a second forward per tile.
+
+```python
+x = torch.randn(2, 3, 256, 256)
+top4 = cmpool.MaxPool(body, k=4)(x)  # (2, 64, 4)
+grid = cmpool.MaxPool(body, output_size=2)(x)  # (2, 64, 2, 2)
+mean = cmpool.Reduce(body, op="mean")(x)  # (2, 64)
+attention = cmpool.Reduce(body, op=cmpool.AttentionPool(64))(x)  # (2, 64)
+```
+
+`cmpool.functional.max_pool(body, x, ...)` and `cmpool.functional.reduce(body, x, ...)` do the
+same without a module (the analysis is cached per body).
+
+## 4. Variable lengths
+
+Pad a batch to its largest sample and pass each sample's true extent as `lengths`: `(B,)` in
+1D, `(B, ndim)` in 2D and 3D. Each sample is pooled over its own valid outputs only, and what
+lies past its end (even NaN) changes neither values nor gradients.
+
+```python
+seq_body = nn.Sequential(nn.Conv1d(1, 32, 9, stride=4), nn.ReLU())
+x = torch.randn(3, 1, 5000)
+lengths = torch.tensor([5000, 1200, 40])
+values = cmpool.MaxPool(seq_body)(x, lengths=lengths)
+```
+
+A sample shorter than the body's minimum input (`geometry.min_size`, the receptive field for an
+unpadded body) has no output and raises; `pad_value=0.0` pads it up to that size instead.
+
+## 5. Winner positions
+
+`return_indices=True` also returns the winners' positions in the body's output, int64 with a
+trailing axis of one coordinate per spatial dim (also in 1D). `geometry.input_window` maps a
+position to the input window it was computed from:
+
+```python
+pool = cmpool.MaxPool(seq_body)
+values, indices = pool(x, lengths=lengths, return_indices=True)  # indices: (3, 32, 1)
+window = pool.geometry.input_window(indices[0, 0].tolist())  # (slice(start, stop),)
+```
+
+## 6. Devices and host input
+
+The pool computes on the device of the body's first parameter or buffer (else on the input's).
+Keep a large input on the host, ideally pinned; cmpool copies one tile at a time, overlapped
+with compute where it can:
+
+```python
+x = torch.randn(4, 1, 100_000)  # on the host; .pin_memory() on a CUDA machine
+if torch.cuda.is_available():
+    seq_body = seq_body.cuda()
+values = cmpool.MaxPool(seq_body)(x)  # on the body's device
+```
+
+Memory-mapped tensors (e.g. `torch.from_file`, or `torch.from_numpy` on a `numpy.memmap`) work
+the same way: only the parts each tile needs are read. `tile_size=` (input elements per spatial
+dim) trades memory for speed. The default was tuned on the demo bodies; a cheap body can run
+much faster with larger tiles, a wide one may need smaller tiles to fit (`limits.md` section 5).
+
+## 7. Training
+
+The pool is an ordinary module: put it in a model, call `backward`, step an optimizer. Put
+BatchNorm in eval mode (train-mode BatchNorm and Dropout are rejected, because they make
+outputs depend on the batch or on chance).
+
+- **Autocast**: the body runs under the caller's autocast. `Reduce` returns float32.
+- **`torch.compile`**: compiling a model that contains the pool compiles the body, once per
+  batch size and not per input size. The pool itself is a graph break (no `fullgraph=True`).
+  Keep batches the same size, or run a ragged last batch uncompiled
+  (`torch.compiler.set_stance("force_eager")`). `compile_options=` overrides this.
+- **DDP**: works as for any module.
+- Do not wrap the pool in activation checkpointing: it already keeps only the winners' windows.
+
+## 8. Streaming inference
+
+For a 1D input that arrives in pieces (a socket, a file read in chunks), a stream gives the
+same result as the pool on the whole input, with device memory of about one tile:
+
+```python
+pool = cmpool.MaxPool(seq_body)
+stream = pool.stream()
+for chunk in torch.randn(2, 1, 20_000).split(3000, dim=-1):
+    stream.update(chunk)
+values, indices = stream.result(return_indices=True)
+```
+
+Streams run without gradients, in 1D only, with one length per stream.
+
+## 9. Testing a pool
+
+`cmpool.verify` runs the pool and a naive reference (the body run on each sample's whole
+extent) on an input and compares values, winner positions and gradients. It is the check for
+the cases cmpool cannot detect by itself (`limits.md` section 2), so put it in your test suite,
+on inputs small enough for the naive run:
+
+```python
+pool = cmpool.MaxPool(seq_body.double().cpu(), k=2)
+report = cmpool.verify(pool, torch.randn(2, 1, 3000, dtype=torch.float64))
+assert report.ok, report
+```
+
+`pool.check(x)` runs the empirical probes instead (locality, batch independence, determinism,
+tiling) on crops of `x`; use it for `@cmpool.local` declarations.
+
+Under reduced precision, loosen `verify`'s `atol` and `rtol`, and expect a few winner
+mismatches between near-equal values.

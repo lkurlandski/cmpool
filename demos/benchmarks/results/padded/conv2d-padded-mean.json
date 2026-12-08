@@ -1,0 +1,57 @@
+{
+  "meta": {
+    "args": {
+      "case": "conv2d-padded",
+      "op": "mean",
+      "methods": [
+        "cmpool"
+      ],
+      "sizes": [
+        4096,
+        8192,
+        16384
+      ],
+      "batch_size": 4,
+      "tile_sizes": null,
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/padded/conv2d-padded-mean.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.0.1",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 4096,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.06431026989594102,
+      "peak_mib": 416.1240234375,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.2407701420597732,
+      "peak_mib": 416.13671875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": null,
+      "time_s": 0.91691913921386,
+      "peak_mib": 416.1875,
+      "oom": false
+    }
+  ]
+}

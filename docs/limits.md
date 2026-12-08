@@ -122,10 +122,16 @@ There are three kinds:
 3. **Overlapping winner windows are recomputed separately.** When the receptive field is much
    larger than the stride (deep 2D bodies), neighboring winners share most of their window, and
    the recompute repeats that work.
-4. **Small 2D and 3D inputs**: max and top-k pooling are slower than running the body naively
-   (`demos/benchmarks/README.md`). The gain comes on inputs that don't fit, or barely fit.
-5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): about half of
-   naive's time in 1D, but about 1.6x slower in 2D and 2.6x slower in 3D.
+4. **Time depends on the body** (`demos/benchmarks/README.md`). Max and top-k pooling skip
+   the full backward, so they beat naive only when the body's backward is costly next to
+   cmpool's overhead (host-to-device copies per tile, per-tile work): about 0.5x naive's time
+   for the 2D benchmark body, 1.0x in 3D, but about 2x for a single cheap 1D conv. On small
+   inputs cmpool is always slower. The gain is memory, on inputs that don't fit or barely fit.
+5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): 1.7x naive's
+   time in 2D, 2.7x in 3D, 4-5x for a cheap 1D body.
+6. **The default tile size was tuned on the demo bodies.** A cheap body can be much faster with
+   larger tiles: the 1D benchmark body runs 1.7x faster with `tile_size=2**21` than with the
+   default 2^19, at 250 MiB instead of 63 MiB. Try a few sizes for your body.
 
 ## 6. Versions
 

@@ -44,6 +44,11 @@ Progress:
   traced=False) and a literal `torch.randn(4, 1)` are silently accepted (verify/check catch
   them); parameters changed between a `Reduce` forward and backward give wrong gradients
   silently (max pool raises, plain autograd).
+- Step 7a in progress: synthetic bodies committed (`docs/experiments/step7a-benchmarks.md`);
+  full rerun started in the background on GPU 0 (script: all cases and ops, results into
+  `demos/benchmarks/results/{gated1d,conv2d,conv3d}-*.json` and `results/padded/`). No tests
+  run meanwhile (CPU thread limit, timing noise). Then: README tables, plots, delete the old
+  JSON/PNG, D67. If a session restarts: check which JSON files exist and rerun the missing ones.
 
 Not allowed tonight: pushing, creating remotes, uploading anywhere (PyPI, artifact hosts),
 deleting history, changing Accepted decisions, using more than one GPU.

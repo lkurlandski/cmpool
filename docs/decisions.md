@@ -333,3 +333,16 @@ review.
 - **D66** (Accepted, release step 5): the name stays `cmpool` (package, import and PyPI name).
   *Why:* free on PyPI, no ML project of that name, already used everywhere; ten alternatives
   were considered (`docs/prior-work.md`, "Name").
+- **D67** (Proposed, unattended run, release step 7a): the benchmarks use synthetic,
+  library-only bodies (`gated1d`, `conv2d`, `conv2d-padded`, `conv3d`) with continuous float16
+  input, not the demo bodies; the demo-body cases are dropped (results in git history), and
+  everything was rerun once on one GPU. Alternative: keep the demo-body cases, labeled, next to
+  the synthetic ones. *Why:* the 1D demo body's byte embedding made most of naive's cost and is
+  data-dependent; one set of numbers is simpler to explain
+  (`docs/experiments/step7a-benchmarks.md`).
+- **D68** (Proposed, unattended run, release step 7a): revisit the default 1D tile (D56: 2^19
+  per sample). For the synthetic 1D body 2^21 is 1.7x faster at 246 instead of 63 MiB; the M8a
+  sweep picked 2^19 on the embedding body. Recommendation: rerun the M8a sweep on the synthetic
+  bodies (1D, and 2D/3D to check D56 there) and pick the default from both; or keep 2^19 and
+  document "try larger tiles for cheap bodies" (done in `docs/limits.md`). Not changed tonight:
+  D56 is Accepted.

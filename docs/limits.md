@@ -116,7 +116,20 @@ There are three kinds:
    windows (`k = prod(output_size)` for a grid). A wide body (large `C_out`) with a large 2D
    receptive field can make the recompute the larger term. The default tile (2^20 input elements
    per sample in 1D, 2048^2 in 2D, 384^3 in 3D) was chosen on the benchmark bodies; a wide body
-   may need a smaller `tile_size`.
+   may need a smaller `tile_size`. Both terms grow with the batch size. Measured on real
+   pretrained bodies (bf16, the real-data demos in `demos/`):
+   - Max pooling over an ImageNet ResNet-18 through `layer4` (`C_out` 512, receptive field 435)
+     runs out of memory on a 45 GiB GPU at batch 2 on 12-megapixel images, where a naive run
+     needs 5.4 GiB: the recompute is 512 windows of 435^2 pixels per sample, more than the
+     image. Use a dense reduction (attention, mean) for such bodies, or a body with fewer output
+     channels or a smaller receptive field.
+   - The default tile can be nearly as large as the input: a 250 x 512 x 512 CT volume is
+     barely larger than a 384^3 tile, so attention pooling over r3d_18 through `layer2` took
+     23 GiB (naive: 27).
+     A tile of a few times the receptive field fixes this: 128^3 took 1.2 GiB at 2-4x naive's
+     time; 1024^2 for the ResNet-18 above took 0.7 GiB (naive: 5.4) at about the same speed.
+     Much smaller tiles are slow, since each tile reads a halo of the receptive field around it
+     (512^2 for the same ResNet: about 30x slower).
 2. **Constant memory needs the input on the host** (CPU, pinned or memory-mapped). An input
    already on the GPU costs its own size.
 3. **Overlapping winner windows are recomputed separately.** When the receptive field is much

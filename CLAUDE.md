@@ -46,7 +46,7 @@ Start with `docs/status.md` (where we are, what's next). Then read only what the
 - Support for frameworks other than PyTorch.
 - Model export (ONNX etc.) for now; `torch.compile` compatibility matters more.
 
-Reference models (a 1D byte model, a 2D example; synthetic data) and benchmarks live in `demos/`,
+Real-data demos (1D genomes, 2D mammograms, 3D CT; D70, D73) and benchmarks live in `demos/`,
 never in the installed package.
 
 ## Engineering principles
@@ -85,8 +85,8 @@ src/cmpool/
   _validation.py      # probes, verify
 tests/
 demos/
-  seq1d/
-  image2d/
+  common.py           # shared by the real-data demos: data, methods, training
+  genome1d/ mammogram2d/ ct3d/   # prepare.sh, convert.py, train.py each
   benchmarks/
 docs/
 ```

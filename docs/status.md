@@ -12,12 +12,17 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Defaults changed again to powers of two (2048^2 in 2D, 384^3 in 3D); 2D and 3D benchmarks
   rerun on GPU 2 (commit 508a374), docs updated. `bench.py` now sets the CUDA device (it used
   to open a context on GPU 0 too when run with `--gpu N`).
-- Next session: the real-world demos (D70), starting from the second revision of
-  `docs/experiments/step7b-demos-proposal.md`.
-- Next: real-world demos (D70). Waiting for the maintainer's go-ahead on the datasets
-  (`docs/experiments/step7b-demos-proposal.md`, "Revision"): CAMELYON16 needs more than the
-  200 GB scratch limit, so it is downloaded only under supervision; the 1D malware data needs a
-  choice between BODMAS (email request) and SOREL-20M.
+- Demos implemented (D70, D73, D74): `demos/genome1d` (BV-BRC E. coli AMR, Basset),
+  `demos/mammogram2d` (CBIS-DDSM, ResNet-18), `demos/ct3d` (LIDC-IDRI, r3d_18), shared code in
+  `demos/common.py`, data scripts `demos/*/prepare.sh` and `demos/tcia.sh`, runner
+  `demos/run_all.sh`, table `demos/summarize.py`. Synthetic demos removed. Light-tested on
+  subsets; setup, findings and the ~17 h plan in `docs/experiments/demos.md`. Library fix:
+  traced bodies on ragged uint16 input (`fill_beyond`).
+- Data in `/scratch/$USER/cmpool-demos/` (about 235 GB when done, D73): mammogram2d ready;
+  genome1d and ct3d still downloading on 2026-12-08 (background retry loops rerun
+  `prepare.sh` until `index.csv` exists). Test subsets in `/scratch/$USER/cmpool-demos/test-*`
+  (delete when done).
+- Next: the maintainer reviews the demos and the plan, then runs `demos/run_all.sh GPU`.
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

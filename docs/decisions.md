@@ -373,3 +373,19 @@ review.
   124 vs 490 MiB. 2D: 1024^2 is 1.3-2.4x the fastest for the padded body, whose traced graph
   costs per tile. 3D: 384^3 is the fastest measured for max and mean, 512^3 no faster at 2.4x
   the memory, 256^3 1.31x the fastest.
+- **D73** (Accepted, the maintainer's answers of 2026-12-08): the demo datasets are BV-BRC
+  E. coli AMR genomes (1D), CBIS-DDSM (2D) and LIDC-IDRI (3D) (`step7b-demos-proposal.md`,
+  second revision). All three stay in `/scratch/$USER/cmpool-demos/` at once (about 0.5 TB
+  allowed, about 235 GB used), downloaded in full; raw files are deleted after conversion.
+  Every download and preprocessing step is a committed script (`demos/*/prepare.sh`). The
+  synthetic demos (`demos/seq1d`, `demos/image2d`) are removed (D70: no synthetic tasks); the
+  full runs take about one day on one GPU and are run by the maintainer.
+- **D74** (Proposed, for review with the demos): the demo protocol and models
+  (`docs/experiments/demos.md`). cmpool is trained at full size with each demo's own tile (a few
+  times the receptive field: 2^18, 1024^2, 128^3; the defaults use 4-20x more memory on these
+  bodies); naive and per-stage checkpointing get 50-step measurement runs only (exactness makes
+  their trained accuracy equal cmpool's), and naive is trained at the largest size that fits
+  (crop to 2 Mb, downscale 2x). Attention is the pool in 2D (max pooling's recompute over
+  ResNet-18 `layer4` is OOM), attention and max in 3D, max and attention in 1D.
+  *Alternatives:* train every baseline to the end (about 2x the time, same accuracy); a 1x1
+  projection to few channels so 2D max pooling fits.

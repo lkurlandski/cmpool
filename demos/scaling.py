@@ -40,8 +40,18 @@ def largest_sample(data: Path) -> tuple[np.ndarray, int]:
     The largest training sample (memory-mapped) and the number of targets.
     """
     dataset = common.ArrayDataset(data, "train")
-    arrays = [np.load(data / row["file"], mmap_mode="r") for row in dataset.rows]
-    return max(arrays, key=lambda a: a.size), len(dataset.targets)
+    sizes = {}
+    for row in dataset.rows:  # one file open at a time
+        with (data / row["file"]).open("rb") as f:
+            version = np.lib.format.read_magic(f)
+            read_header = {
+                (1, 0): np.lib.format.read_array_header_1_0,
+                (2, 0): np.lib.format.read_array_header_2_0,
+            }[version]
+            shape, _, _ = read_header(f)
+        sizes[row["file"]] = int(np.prod(shape))
+    largest = max(sizes, key=lambda file: sizes[file])
+    return np.load(data / largest, mmap_mode="r"), len(dataset.targets)
 
 
 def measure(model: common.Classifier, x: torch.Tensor, lengths: torch.Tensor, repeats: int):

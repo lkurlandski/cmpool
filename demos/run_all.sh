@@ -28,13 +28,20 @@ if (( $# )); then demos=("$@"); else demos=(genome1d mammogram2d ct3d); fi
 mkdir -p "$results"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-16}
 
+fail() {  # fail WHAT LOG: report a failed step and stop
+  echo "run_all.sh: $(date '+%F %T') $1 FAILED; the end of $2:" >&2
+  tail -n 5 "$2" >&2
+  exit 1
+}
+
 scaling() {  # scaling DEMO
   local done=$results/scaling/$1.done
   [[ -e $done ]] && return 0
   echo "run_all.sh: $(date '+%F %T') $1 scaling"
   mkdir -p "$results/scaling"
   uv run --group demos python -m demos.scaling --demo "$1" --gpu "$gpu" \
-    --out "$results/scaling/$1.json" > "$results/scaling/$1.log" 2>&1
+    --out "$results/scaling/$1.json" > "$results/scaling/$1.log" 2>&1 \
+    || fail "$1 scaling" "$results/scaling/$1.log"
   touch "$done"
 }
 
@@ -48,7 +55,8 @@ run() {  # run DEMO RUN ARGS...
   fi
   echo "run_all.sh: $(date '+%F %T') $demo $name"
   uv run --group demos python -m "demos.$demo.train" --gpu "$gpu" --name "$name" \
-    --out "$results/$demo.jsonl" "$@" > "$results/$demo-$name.log" 2>&1
+    --out "$results/$demo.jsonl" "$@" > "$results/$demo-$name.log" 2>&1 \
+    || fail "$demo $name" "$results/$demo-$name.log"
   touch "$done"
 }
 

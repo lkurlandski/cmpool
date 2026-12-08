@@ -125,11 +125,11 @@ There are three kinds:
 4. **Time depends on the body** (`demos/benchmarks/README.md`). Max and top-k pooling skip
    the full backward, so they beat naive only when the body's backward is costly next to
    cmpool's overhead (host-to-device copies per tile, per-tile work): about 0.6x naive's time
-   for the 2D benchmark body, 1.0x in 3D, but 1.2x for a single cheap 1D conv on its largest
-   inputs. On small
-   inputs cmpool is always slower. The gain is memory, on inputs that don't fit or barely fit.
-5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): 1.7x naive's
-   time in 2D, 2.9x in 3D, 3-3.5x for a cheap 1D body.
+   for the 2D benchmark body, about 0.9-1.0x in 3D, but 1.2x for a single cheap 1D conv on its
+   largest inputs. On small inputs cmpool is always slower. The gain is memory, on inputs that
+   don't fit or barely fit.
+5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): 1.8x naive's
+   time in 2D, 2.5x in 3D, 3-3.5x for a cheap 1D body.
 6. **The default tile trades a little speed for memory.** It is the smallest tile within 1.2x
    of the fastest on the benchmark bodies, so a larger `tile_size` can be up to about 20% faster
    on those bodies, and more on bodies that differ from them. Try a few sizes for your body.

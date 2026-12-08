@@ -181,8 +181,8 @@ values = cmpool.MaxPool(seq_body)(x)  # on the body's device
 Memory-mapped tensors (e.g. `torch.from_file`, or `torch.from_numpy` on a `numpy.memmap`) work
 the same way: only the parts each tile needs are read. `tile_size=` (input elements per spatial
 dim) trades memory for speed. The default is the smallest tile that came within 1.2x of the
-fastest on the benchmark bodies: memory stays low (about 100-350 MiB in 1D and 2D) at most of
-the speed. A wide body may need smaller tiles to fit (`limits.md` section 5).
+fastest on the benchmark bodies: memory stays low (about 100-130 MiB in 1D, 0.4-0.6 GiB in
+2D) at most of the speed. A wide body may need smaller tiles to fit (`limits.md` section 5).
 
 ## 7. Training
 

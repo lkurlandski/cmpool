@@ -22,10 +22,11 @@ uv run --with matplotlib python demos/benchmarks/plot.py demos/benchmarks/result
 
 ## Results (December 2026)
 
-NVIDIA L40S (45 GiB), torch 2.15.0, batch 4, bf16 autocast, all on GPU 0, with no other
-process on it at the start or end of any run; 1D and 3D at commit e7b5ee4, 2D at commit
-1d54a85 (the 2D default tile changed in between; nothing else did). cmpool uses its default
-tiles: 2^20 input elements per sample in 1D, 1536^2 in 2D, 352^3 in 3D. Cases:
+NVIDIA L40S (45 GiB), torch 2.15.0, batch 4, bf16 autocast, one free GPU per run (no other
+process on it at the start or end): 1D on GPU 0 at commit e7b5ee4, 2D and 3D on GPU 2 at
+commit 508a374 (only the 2D and 3D default tiles changed in between). Other users' jobs ran on
+the server's other GPUs and CPUs. cmpool uses its default tiles: 2^20 input elements per sample
+in 1D, 2048^2 in 2D, 384^3 in 3D. Cases:
 
 - `gated1d`: one input channel, a gated conv to 128 channels (conv to 256, `a * sigmoid(b)`),
   R = S = 512, as in Raff et al. 2021 without the byte embedding.
@@ -41,7 +42,7 @@ Raw data: `results/*.json` (`*-big`, `*-huge`: the largest sizes, run separately
 
 ### Findings
 
-- **Memory is flat for cmpool**: 106-126 MiB in 1D, 234-351 MiB in 2D, 1.4-2.1 GiB in 3D once
+- **Memory is flat for cmpool**: 106-126 MiB in 1D, 416-624 MiB in 2D, 1.8-2.7 GiB in 3D once
   an input spans a full tile. Naive and checkpointing grow with the input and run out of memory
   at 2G positions (1D), 32768^2 (2D) and 1536^3 (3D), where cmpool still runs.
 - **Time at the largest size naive fits** (cmpool time / naive time; below 1 means cmpool is
@@ -50,17 +51,18 @@ Raw data: `results/*.json` (`*-big`, `*-huge`: the largest sizes, run separately
   | | max | top-4 | mean | attention |
   |---|---|---|---|---|
   | 1D, 1G | 1.16x | 1.21x | 3.54x | 3.08x |
-  | 2D, 16384^2 | 0.57x | 0.58x | 1.78x | 1.73x |
-  | 3D, 1024^3 | 0.99x | 1.08x | 2.86x | 2.85x |
+  | 2D, 16384^2 | 0.58x | 0.57x | 1.77x | 1.75x |
+  | 3D, 1024^3 | 0.88x | 1.03x | 2.58x | 2.45x |
 
   cmpool buys memory with time, and how much time depends on the body. Max and top-k skip the
   full backward, so they win when the body's backward is expensive next to cmpool's overhead
-  (copying tiles from the host, per-tile work): in 2D they take under 0.6x naive's time, and in
-  1D they are faster from 16M to 64M positions (0.55-0.66x). The 1D body is a single cheap
-  conv, so at 256M and beyond cmpool is 1.2x slower. Mean and attention run each tile's forward
-  twice (per-tile checkpointing) and take 1.7-3.5x naive's time. On small inputs cmpool is
-  slower than naive for every op, and its fixed memory can exceed naive's (max and top-4 at 1M
-  in 1D and 1024^2 in 2D, and below 512^3 in 3D).
+  (copying tiles from the host, per-tile work): in 2D they take under 0.6x naive's time, in 3D
+  about the same as naive, and in 1D they are faster from 16M to 64M positions (0.55-0.66x).
+  The 1D body is a single cheap conv, so at 256M and beyond cmpool is 1.2x slower. Mean and
+  attention run each tile's forward twice (per-tile checkpointing) and take 1.7-3.5x naive's
+  time at the largest sizes. On small inputs cmpool is slower than naive for every op, and its
+  fixed memory can exceed naive's (max and top-4 at 1M in 1D, up to 2048^2 in 2D and below
+  512^3 in 3D).
 - **Per-layer checkpointing saves almost no memory** for these bodies: each layer still holds
   its full input and output, and the first layers' outputs dominate.
 - **The byte embedding drove the old 1D numbers.** With the earlier demo body (byte
@@ -74,9 +76,10 @@ Raw data: `results/*.json` (`*-big`, `*-huge`: the largest sizes, run separately
 
 ### Tile size
 
-The default tile is the smallest one within 1.2x of the fastest tile, for both max and mean,
-on these bodies (the padded 2D body included): most of the speed at a fraction of the memory.
-Sweep (cmpool only, `results/tiles/`), time per step / peak memory:
+The default tile is the smallest power-of-two side (or 384 in 3D) within 1.2x of the fastest
+tile, for both max and mean, on these bodies (the padded 2D body included): most of the speed
+at a fraction of the memory. Sweep (cmpool only, `results/tiles/`), time per step / peak
+memory:
 
 | 1D tile | max, 256M | mean, 256M |
 |---|---|---|
@@ -88,37 +91,44 @@ Sweep (cmpool only, `results/tiles/`), time per step / peak memory:
 | 2D tile | max, 16384^2 | mean, 16384^2 | padded max, 16384^2 | padded mean, 16384^2 |
 |---|---|---|---|---|
 | 1024 | 274 ms / 154 MiB | 982 ms / 104 MiB | 372 ms / 154 MiB | 1.06 s / 104 MiB |
-| **1536 (default)** | 288 ms / 347 MiB | 878 ms / 234 MiB | 296 ms / 347 MiB | 973 ms / 234 MiB |
-| 2048 | 281 ms / 616 MiB | 900 ms / 416 MiB | 285 ms / 616 MiB | 940 ms / 416 MiB |
-| 3072 | 280 ms / 1.4 GiB | 906 ms / 935 MiB | 280 ms / 1.4 GiB | 971 ms / 936 MiB |
+| **2048 (default)** | 281 ms / 616 MiB | 900 ms / 416 MiB | 285 ms / 616 MiB | 940 ms / 416 MiB |
+| 4096 | 308 ms / 2.4 GiB | 925 ms / 1.6 GiB | - | - |
 
-In 2D, 1024^2 is the fastest for the unpadded body's max, but 1.3x the fastest for the padded
-body at 16384^2 (372 vs 280 ms for max) and 2.4x at 8192^2: a padded body runs through its traced graph, which
-costs per tile. In 3D, 256^3 is 1.24x the fastest (448^3: 452 ms for max at 1024^3, against
-495 ms at the default 352^3 and 562 ms at 256^3), so 352^3 stays.
+| 3D tile | max, 1024^3 | mean, 1024^3 |
+|---|---|---|
+| 256 | 616 ms / 796 MiB | 1.63 s / 550 MiB |
+| **384 (default)** | 471 ms / 2.7 GiB | 1.35 s / 1.8 GiB |
+| 512 | 495 ms / 6.4 GiB | 1.37 s / 4.4 GiB |
+
+In 2D, 1024^2 is as fast for the unpadded body but 1.3x the fastest for the padded body at
+16384^2 (and 2.4x at 8192^2): a padded body runs through its traced graph, which costs per
+tile. In 3D, 256^3 is 1.31x the fastest, and 512^3 is no faster than 384^3 at 2.4x the memory.
 
 ### Padded bodies
 
 `conv2d-padded` is the 2D body with `padding=1` on its three 3x3 convs, run with `traced=True`;
 `--traced` runs the unpadded body through the traced graph too. cmpool only (`results/padded/`).
-Peak memory was the same for all three (344-351 MiB for max, 234 MiB for mean).
+Peak memory was the same for all three (607-616 MiB for max, 416 MiB for mean).
 
 | op, side | unpadded | unpadded, traced | padded, traced |
 |---|---|---|---|
-| max, 4096^2 | 35 ms | 23 ms | 27 ms |
-| max, 8192^2 | 81 ms | 72 ms | 76 ms |
-| max, 16384^2 | 288 ms | 275 ms | 298 ms |
-| mean, 4096^2 | 57 ms | 55 ms | 63 ms |
-| mean, 8192^2 | 224 ms | 223 ms | 245 ms |
-| mean, 16384^2 | 880 ms | 887 ms | 964 ms |
+| max, 4096^2 | 37 ms | 41 ms | 39 ms |
+| max, 8192^2 | 79 ms | 94 ms | 82 ms |
+| max, 16384^2 | 293 ms | 283 ms | 297 ms |
+| mean, 4096^2 | 73 ms | 78 ms | 90 ms |
+| mean, 8192^2 | 246 ms | 224 ms | 265 ms |
+| mean, 16384^2 | 884 ms | 876 ms | 961 ms |
 
-Running the traced graph costs nothing measurable at this tile size (the unpadded runs differ
-by run-to-run noise). Padding costs up to about 10% (the masks before each padded op and a few
-more outputs per tile).
+Running the traced graph costs nothing beyond run-to-run noise at this tile size. Padding
+costs up to about 10% on large inputs (the masks before each padded op and a few more outputs
+per tile).
 
 ### Caveats
 
 - Steps under ~20 ms vary by up to 3x between runs; medians of 5 steps.
+- The server is shared: other users' jobs load its CPUs and host memory, and cmpool, which
+  copies tiles from host memory, feels that more than naive. Large-input times vary by about
+  10-20% between runs (2D max at 16384^2 with the same tile: 272-332 ms).
 - The input is float16, 2 bytes per element, as continuous features for these architectures
   would be. The earlier runs with uint8 input (1 byte) and otherwise the same 2D and 3D convs
   had cmpool max at 0.38x naive in 2D (16384^2) and 0.70x in 3D (1024^3), so with uint8 images
@@ -181,78 +191,78 @@ Time / peak memory per training step.
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 1024^2 | 6 ms / 128 MiB | 3 ms / 104 MiB | 6 ms / 147 MiB | 2.48x |
-| 2048^2 | 14 ms / 308 MiB | 8 ms / 416 MiB | 9 ms / 449 MiB | 1.84x |
-| 4096^2 | 35 ms / 345 MiB | 30 ms / 1.6 GiB | 32 ms / 1.8 GiB | 1.16x |
-| 8192^2 | 81 ms / 347 MiB | 124 ms / 6.5 GiB | 132 ms / 7.0 GiB | 0.66x |
-| 16384^2 | 288 ms / 347 MiB | 504 ms / 26.0 GiB | 533 ms / 26.5 GiB | 0.57x |
+| 1024^2 | 8 ms / 128 MiB | 2 ms / 104 MiB | 8 ms / 147 MiB | 3.61x |
+| 2048^2 | 18 ms / 512 MiB | 8 ms / 416 MiB | 10 ms / 449 MiB | 2.34x |
+| 4096^2 | 37 ms / 608 MiB | 30 ms / 1.6 GiB | 34 ms / 1.8 GiB | 1.22x |
+| 8192^2 | 79 ms / 616 MiB | 124 ms / 6.5 GiB | 132 ms / 7.0 GiB | 0.64x |
+| 16384^2 | 293 ms / 616 MiB | 506 ms / 26.0 GiB | 536 ms / 26.5 GiB | 0.58x |
 
 2D top-4:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 1024^2 | 8 ms / 128 MiB | 2 ms / 104 MiB | 6 ms / 147 MiB | 3.30x |
-| 2048^2 | 12 ms / 308 MiB | 7 ms / 416 MiB | 8 ms / 449 MiB | 1.72x |
-| 4096^2 | 23 ms / 345 MiB | 30 ms / 1.6 GiB | 32 ms / 1.8 GiB | 0.77x |
-| 8192^2 | 76 ms / 351 MiB | 123 ms / 6.5 GiB | 130 ms / 7.0 GiB | 0.61x |
-| 16384^2 | 286 ms / 351 MiB | 497 ms / 26.0 GiB | 527 ms / 26.5 GiB | 0.58x |
+| 1024^2 | 9 ms / 128 MiB | 4 ms / 104 MiB | 6 ms / 147 MiB | 2.54x |
+| 2048^2 | 17 ms / 512 MiB | 8 ms / 416 MiB | 9 ms / 449 MiB | 2.27x |
+| 4096^2 | 36 ms / 608 MiB | 30 ms / 1.6 GiB | 32 ms / 1.8 GiB | 1.22x |
+| 8192^2 | 97 ms / 624 MiB | 123 ms / 6.5 GiB | 130 ms / 7.0 GiB | 0.79x |
+| 16384^2 | 287 ms / 624 MiB | 500 ms / 26.0 GiB | 530 ms / 26.5 GiB | 0.57x |
 
 2D mean:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 1024^2 | 16 ms / 104 MiB | 2 ms / 104 MiB | 5 ms / 147 MiB | 7.12x |
-| 2048^2 | 28 ms / 234 MiB | 7 ms / 416 MiB | 7 ms / 449 MiB | 3.92x |
-| 4096^2 | 57 ms / 234 MiB | 30 ms / 1.6 GiB | 32 ms / 1.8 GiB | 1.93x |
-| 8192^2 | 224 ms / 234 MiB | 122 ms / 6.5 GiB | 130 ms / 7.0 GiB | 1.84x |
-| 16384^2 | 880 ms / 234 MiB | 495 ms / 26.0 GiB | 525 ms / 26.5 GiB | 1.78x |
+| 1024^2 | 16 ms / 104 MiB | 2 ms / 104 MiB | 4 ms / 147 MiB | 6.61x |
+| 2048^2 | 28 ms / 416 MiB | 8 ms / 416 MiB | 8 ms / 449 MiB | 3.72x |
+| 4096^2 | 73 ms / 416 MiB | 30 ms / 1.6 GiB | 31 ms / 1.8 GiB | 2.47x |
+| 8192^2 | 246 ms / 416 MiB | 122 ms / 6.5 GiB | 130 ms / 7.0 GiB | 2.02x |
+| 16384^2 | 884 ms / 416 MiB | 499 ms / 26.0 GiB | 528 ms / 26.5 GiB | 1.77x |
 
 2D attention:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 1024^2 | 12 ms / 104 MiB | 4 ms / 104 MiB | 9 ms / 147 MiB | 2.91x |
-| 2048^2 | 32 ms / 234 MiB | 8 ms / 416 MiB | 10 ms / 449 MiB | 4.16x |
-| 4096^2 | 69 ms / 234 MiB | 30 ms / 1.6 GiB | 32 ms / 1.8 GiB | 2.30x |
-| 8192^2 | 228 ms / 234 MiB | 124 ms / 6.5 GiB | 132 ms / 7.0 GiB | 1.83x |
-| 16384^2 | 899 ms / 234 MiB | 519 ms / 26.0 GiB | 548 ms / 26.5 GiB | 1.73x |
+| 1024^2 | 22 ms / 104 MiB | 5 ms / 104 MiB | 12 ms / 147 MiB | 4.52x |
+| 2048^2 | 29 ms / 416 MiB | 7 ms / 416 MiB | 9 ms / 449 MiB | 4.01x |
+| 4096^2 | 86 ms / 416 MiB | 30 ms / 1.6 GiB | 32 ms / 1.8 GiB | 2.86x |
+| 8192^2 | 233 ms / 416 MiB | 124 ms / 6.5 GiB | 132 ms / 7.0 GiB | 1.87x |
+| 16384^2 | 913 ms / 416 MiB | 521 ms / 26.0 GiB | 549 ms / 26.5 GiB | 1.75x |
 
 3D max:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 128^3 | 18 ms / 476 MiB | 3 ms / 72 MiB | 8 ms / 72 MiB | 6.56x |
-| 256^3 | 27 ms / 672 MiB | 8 ms / 576 MiB | 9 ms / 576 MiB | 3.29x |
-| 512^3 | 83 ms / 1.9 GiB | 68 ms / 4.5 GiB | 73 ms / 4.5 GiB | 1.23x |
-| 768^3 | 232 ms / 2.0 GiB | 230 ms / 15.2 GiB | 246 ms / 15.2 GiB | 1.01x |
-| 1024^3 | 540 ms / 2.0 GiB | 544 ms / 34.0 GiB | 584 ms / 34.0 GiB | 0.99x |
+| 128^3 | 24 ms / 476 MiB | 3 ms / 72 MiB | 7 ms / 72 MiB | 8.66x |
+| 256^3 | 35 ms / 672 MiB | 8 ms / 576 MiB | 10 ms / 576 MiB | 4.26x |
+| 512^3 | 84 ms / 2.4 GiB | 68 ms / 4.5 GiB | 73 ms / 4.5 GiB | 1.24x |
+| 768^3 | 276 ms / 2.7 GiB | 230 ms / 15.2 GiB | 247 ms / 15.2 GiB | 1.20x |
+| 1024^3 | 482 ms / 2.7 GiB | 546 ms / 34.0 GiB | 585 ms / 34.0 GiB | 0.88x |
 
 3D top-4:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 128^3 | 55 ms / 1.9 GiB | 3 ms / 72 MiB | 8 ms / 72 MiB | 20.09x |
-| 256^3 | 67 ms / 1.9 GiB | 13 ms / 576 MiB | 9 ms / 576 MiB | 5.14x |
-| 512^3 | 132 ms / 1.9 GiB | 68 ms / 4.5 GiB | 72 ms / 4.5 GiB | 1.96x |
-| 768^3 | 289 ms / 2.0 GiB | 230 ms / 15.2 GiB | 246 ms / 15.2 GiB | 1.26x |
-| 1024^3 | 588 ms / 2.1 GiB | 543 ms / 34.0 GiB | 582 ms / 34.0 GiB | 1.08x |
+| 128^3 | 68 ms / 1.9 GiB | 1 ms / 72 MiB | 5 ms / 72 MiB | 47.94x |
+| 256^3 | 74 ms / 1.9 GiB | 13 ms / 576 MiB | 9 ms / 576 MiB | 5.75x |
+| 512^3 | 145 ms / 2.4 GiB | 68 ms / 4.5 GiB | 73 ms / 4.5 GiB | 2.14x |
+| 768^3 | 276 ms / 2.7 GiB | 230 ms / 15.2 GiB | 247 ms / 15.2 GiB | 1.20x |
+| 1024^3 | 562 ms / 2.7 GiB | 546 ms / 34.0 GiB | 584 ms / 34.0 GiB | 1.03x |
 
 3D mean:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 128^3 | 10 ms / 66 MiB | 1 ms / 72 MiB | 4 ms / 72 MiB | 7.18x |
-| 256^3 | 22 ms / 549 MiB | 8 ms / 576 MiB | 9 ms / 576 MiB | 2.74x |
-| 512^3 | 175 ms / 1.4 GiB | 67 ms / 4.5 GiB | 73 ms / 4.5 GiB | 2.59x |
-| 768^3 | 630 ms / 1.4 GiB | 229 ms / 15.2 GiB | 246 ms / 15.2 GiB | 2.75x |
-| 1024^3 | 1.55 s / 1.4 GiB | 543 ms / 34.0 GiB | 582 ms / 34.0 GiB | 2.86x |
+| 128^3 | 17 ms / 66 MiB | 2 ms / 72 MiB | 6 ms / 72 MiB | 8.32x |
+| 256^3 | 28 ms / 549 MiB | 8 ms / 576 MiB | 9 ms / 576 MiB | 3.42x |
+| 512^3 | 177 ms / 1.8 GiB | 68 ms / 4.5 GiB | 73 ms / 4.5 GiB | 2.61x |
+| 768^3 | 612 ms / 1.8 GiB | 230 ms / 15.2 GiB | 246 ms / 15.2 GiB | 2.66x |
+| 1024^3 | 1.41 s / 1.8 GiB | 545 ms / 34.0 GiB | 584 ms / 34.0 GiB | 2.58x |
 
 3D attention:
 
 | size | cmpool | naive | checkpointing | cmpool time / naive |
 |---|---|---|---|---|
-| 128^3 | 10 ms / 66 MiB | 2 ms / 72 MiB | 7 ms / 72 MiB | 4.89x |
-| 256^3 | 22 ms / 549 MiB | 8 ms / 576 MiB | 10 ms / 576 MiB | 2.70x |
-| 512^3 | 175 ms / 1.4 GiB | 68 ms / 4.5 GiB | 73 ms / 4.5 GiB | 2.58x |
-| 768^3 | 632 ms / 1.4 GiB | 230 ms / 15.2 GiB | 246 ms / 15.2 GiB | 2.75x |
-| 1024^3 | 1.55 s / 1.4 GiB | 545 ms / 34.0 GiB | 585 ms / 34.0 GiB | 2.85x |
+| 128^3 | 23 ms / 66 MiB | 4 ms / 72 MiB | 10 ms / 72 MiB | 5.69x |
+| 256^3 | 29 ms / 549 MiB | 9 ms / 576 MiB | 14 ms / 576 MiB | 3.17x |
+| 512^3 | 174 ms / 1.8 GiB | 68 ms / 4.5 GiB | 73 ms / 4.5 GiB | 2.56x |
+| 768^3 | 624 ms / 1.8 GiB | 231 ms / 15.2 GiB | 248 ms / 15.2 GiB | 2.70x |
+| 1024^3 | 1.34 s / 1.8 GiB | 548 ms / 34.0 GiB | 587 ms / 34.0 GiB | 2.45x |

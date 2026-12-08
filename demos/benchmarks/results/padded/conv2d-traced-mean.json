@@ -17,12 +17,12 @@
       "traced": true,
       "warmup": 2,
       "repeats": 5,
-      "gpu": 0,
+      "gpu": 2,
       "skip_free_check": false,
       "out": "demos/benchmarks/results/padded/conv2d-traced-mean.json"
     },
     "gpu": "NVIDIA L40S",
-    "device": "cuda:0",
+    "device": "cuda:2",
     "torch": "2.15.0+cu132",
     "cmpool": "0.1.0",
     "python": "3.13.9",
@@ -33,24 +33,24 @@
       "size": 4096,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.05494511825963855,
-      "peak_mib": 234.1240234375,
+      "time_s": 0.07776636071503162,
+      "peak_mib": 416.1240234375,
       "oom": false
     },
     {
       "size": 8192,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.22306353086605668,
-      "peak_mib": 234.146484375,
+      "time_s": 0.2244517682120204,
+      "peak_mib": 416.13671875,
       "oom": false
     },
     {
       "size": 16384,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.8873696308583021,
-      "peak_mib": 234.224609375,
+      "time_s": 0.8763881498016417,
+      "peak_mib": 416.1875,
       "oom": false
     }
   ]

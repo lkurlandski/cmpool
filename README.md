@@ -14,7 +14,7 @@ winners' input windows. cmpool turns that into a library: any local body (checke
 code), 1D to 3D, top-k and adaptive grids, mean, logsumexp and attention pooling, variable
 lengths, padded bodies, streaming inference, `torch.compile` and autocast.
 
-Status: pre-release (0.0.1). The API may still change.
+Status: first release (0.1.0), alpha. The API may still change before 1.0.
 
 ## Install
 

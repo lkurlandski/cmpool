@@ -3,9 +3,9 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, minor versions may break the API).
 
-## [Unreleased]
+## [0.1.0] - unreleased
 
-First release (version number to be set). Constant-memory pooling over local bodies in 1D, 2D
+First release. Constant-memory pooling over local bodies in 1D, 2D
 and 3D:
 
 - `cmpool.MaxPool` and `cmpool.functional.max_pool`: global, top-k and adaptive-grid max pooling

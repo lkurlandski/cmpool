@@ -7,15 +7,18 @@
         "cmpool"
       ],
       "sizes": [
-        67108864,
         268435456
       ],
       "batch_size": 4,
       "tile_sizes": [
+        131072,
+        262144,
         524288,
+        1048576,
         2097152,
+        4194304,
         8388608,
-        33554432
+        16777216
       ],
       "fp32": false,
       "traced": false,
@@ -34,67 +37,67 @@
   },
   "results": [
     {
-      "size": 67108864,
+      "size": 268435456,
       "method": "cmpool",
-      "tile_size": 524288,
-      "time_s": 0.088044926058501,
-      "peak_mib": 63.26025390625,
+      "tile_size": 131072,
+      "time_s": 1.212188629899174,
+      "peak_mib": 17.50732421875,
       "oom": false
     },
     {
-      "size": 67108864,
+      "size": 268435456,
       "method": "cmpool",
-      "tile_size": 2097152,
-      "time_s": 0.05206805467605591,
-      "peak_mib": 246.27197265625,
-      "oom": false
-    },
-    {
-      "size": 67108864,
-      "method": "cmpool",
-      "tile_size": 8388608,
-      "time_s": 0.05463120806962252,
-      "peak_mib": 978.31884765625,
-      "oom": false
-    },
-    {
-      "size": 67108864,
-      "method": "cmpool",
-      "tile_size": 33554432,
-      "time_s": 0.0674120900221169,
-      "peak_mib": 3842.25146484375,
+      "tile_size": 262144,
+      "time_s": 0.6333876829594374,
+      "peak_mib": 33.7578125,
       "oom": false
     },
     {
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 524288,
-      "time_s": 0.3439792557619512,
+      "time_s": 0.3429660298861563,
       "peak_mib": 63.26025390625,
       "oom": false
     },
     {
       "size": 268435456,
       "method": "cmpool",
+      "tile_size": 1048576,
+      "time_s": 0.21769558871164918,
+      "peak_mib": 124.26416015625,
+      "oom": false
+    },
+    {
+      "size": 268435456,
+      "method": "cmpool",
       "tile_size": 2097152,
-      "time_s": 0.19769313372671604,
+      "time_s": 0.19547327607870102,
       "peak_mib": 246.27197265625,
       "oom": false
     },
     {
       "size": 268435456,
       "method": "cmpool",
+      "tile_size": 4194304,
+      "time_s": 0.19169202726334333,
+      "peak_mib": 490.28759765625,
+      "oom": false
+    },
+    {
+      "size": 268435456,
+      "method": "cmpool",
       "tile_size": 8388608,
-      "time_s": 0.19813307421281934,
+      "time_s": 0.19625313393771648,
       "peak_mib": 978.31884765625,
       "oom": false
     },
     {
       "size": 268435456,
       "method": "cmpool",
-      "tile_size": 33554432,
-      "time_s": 0.21563631715252995,
-      "peak_mib": 3906.50634765625,
+      "tile_size": 16777216,
+      "time_s": 0.2041604002006352,
+      "peak_mib": 1954.38134765625,
       "oom": false
     }
   ]

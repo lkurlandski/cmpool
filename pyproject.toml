@@ -1,13 +1,13 @@
 [project]
 name = "cmpool"
-version = "0.0.1"
+version = "0.1.0"
 description = "Constant-memory pooling over convolutional feature extractors for PyTorch."
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["torch>=2.14"]
-# TODO(maintainer): authors = [{ name = "..." }] before the first upload.
+authors = [{ name = "Luke Kurlandski" }]
 keywords = ["pytorch", "pooling", "memory", "convolution", "long sequences", "large images"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -24,7 +24,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# TODO(maintainer): project URLs once the repository is hosted, e.g.
+# TODO: project URLs once the repository is hosted, e.g.
 # [project.urls]
 # Homepage = "..."
 # Documentation = "..."

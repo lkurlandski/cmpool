@@ -114,9 +114,9 @@ There are three kinds:
 1. **Memory is flat in input size, not small.** Device memory is one tile's activations plus
    the recompute: the body's activations on one receptive-field window, times `B * C_out * k`
    windows (`k = prod(output_size)` for a grid). A wide body (large `C_out`) with a large 2D
-   receptive field can make the recompute the larger term. The default tile (2^19 input elements
-   per sample in 1D, 2048^2 in 2D, 352^3 in 3D) suits the demo bodies; a wide body may need a
-   smaller `tile_size`.
+   receptive field can make the recompute the larger term. The default tile (2^20 input elements
+   per sample in 1D, 1024^2 in 2D, 352^3 in 3D) was chosen on the benchmark bodies; a wide body
+   may need a smaller `tile_size`.
 2. **Constant memory needs the input on the host** (CPU, pinned or memory-mapped). An input
    already on the GPU costs its own size.
 3. **Overlapping winner windows are recomputed separately.** When the receptive field is much
@@ -129,9 +129,9 @@ There are three kinds:
    inputs cmpool is always slower. The gain is memory, on inputs that don't fit or barely fit.
 5. **Dense reductions run each tile's forward twice** (per-tile checkpointing): 1.7x naive's
    time in 2D, 2.7x in 3D, 4-5x for a cheap 1D body.
-6. **The default tile size was tuned on the demo bodies.** A cheap body can be much faster with
-   larger tiles: the 1D benchmark body runs 1.7x faster with `tile_size=2**21` than with the
-   default 2^19, at 250 MiB instead of 63 MiB. Try a few sizes for your body.
+6. **The default tile trades a little speed for memory.** It is the smallest tile within 1.2x
+   of the fastest on the benchmark bodies, so a larger `tile_size` can be up to about 20% faster
+   on those bodies, and more on bodies that differ from them. Try a few sizes for your body.
 
 ## 6. Versions
 

@@ -1,0 +1,95 @@
+{
+  "meta": {
+    "args": {
+      "case": "conv2d",
+      "op": "max",
+      "methods": [
+        "cmpool"
+      ],
+      "sizes": [
+        16384
+      ],
+      "batch_size": 4,
+      "tile_sizes": [
+        512,
+        768,
+        1024,
+        1536,
+        2048,
+        3072,
+        4096
+      ],
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/tiles/conv2d-max.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.1.0",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 512,
+      "time_s": 0.8636129721999168,
+      "peak_mib": 38.2548828125,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 768,
+      "time_s": 0.40064752334728837,
+      "peak_mib": 88.29052734375,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 1024,
+      "time_s": 0.27424920396879315,
+      "peak_mib": 154.01123046875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 1536,
+      "time_s": 0.2884343699552119,
+      "peak_mib": 346.560546875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 2048,
+      "time_s": 0.2809918071143329,
+      "peak_mib": 616.05615234375,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 3072,
+      "time_s": 0.2797387042082846,
+      "peak_mib": 1384.9462890625,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 4096,
+      "time_s": 0.3078967211768031,
+      "peak_mib": 2462.61669921875,
+      "oom": false
+    }
+  ]
+}

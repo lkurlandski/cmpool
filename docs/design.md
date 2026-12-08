@@ -25,8 +25,8 @@ k * R), independent of T.
   when `R < S`).
 - **Tile**: a block of *output* positions processed together, plus the input slice (with halo)
   needed to compute them. `tile_size` (D27) is given in input elements per spatial dim and rounded
-  down to whole output positions. The default (D56) is a tile of 2^19 input elements per sample
-  in 1D, 2048^2 in 2D and 352^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and one
+  down to whole output positions. The default (D72) is a tile of 2^20 input elements per sample
+  in 1D, 1024^2 in 2D and 352^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and one
   output's slice. For a padded body, a tile's slice starts on the stride grid (clipped at 0) and
   the body's outputs next to the slice's artificial edges are cropped off (the exactness rule,
   `docs/experiments/m9-padded-bodies.md`).

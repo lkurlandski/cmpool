@@ -333,16 +333,32 @@ review.
 - **D66** (Accepted, release step 5): the name stays `cmpool` (package, import and PyPI name).
   *Why:* free on PyPI, no ML project of that name, already used everywhere; ten alternatives
   were considered (`docs/prior-work.md`, "Name").
-- **D67** (Proposed, unattended run, release step 7a): the benchmarks use synthetic,
+- **D67** (Accepted 2026-12-08, release step 7a): the benchmarks use synthetic,
   library-only bodies (`gated1d`, `conv2d`, `conv2d-padded`, `conv3d`) with continuous float16
   input, not the demo bodies; the demo-body cases are dropped (results in git history), and
   everything was rerun once on one GPU. Alternative: keep the demo-body cases, labeled, next to
   the synthetic ones. *Why:* the 1D demo body's byte embedding made most of naive's cost and is
   data-dependent; one set of numbers is simpler to explain
   (`docs/experiments/step7a-benchmarks.md`).
-- **D68** (Proposed, unattended run, release step 7a): revisit the default 1D tile (D56: 2^19
+- **D68** (Accepted 2026-12-08 as "revisit"; outcome in D72): revisit the default 1D tile (D56: 2^19
   per sample). For the synthetic 1D body 2^21 is 1.7x faster at 246 instead of 63 MiB; the M8a
   sweep picked 2^19 on the embedding body. Recommendation: rerun the M8a sweep on the synthetic
   bodies (1D, and 2D/3D to check D56 there) and pick the default from both; or keep 2^19 and
   document "try larger tiles for cheap bodies" (done in `docs/limits.md`). Not changed tonight:
   D56 is Accepted.
+- **D69** (Accepted, the maintainer's answer to D67): benchmarks measure cmpool's core
+  operations alone (synthetic, library-only bodies, no training-loop parts); the real-world
+  demos report memory and time too, but need not isolate the library. *Why:* benchmark numbers
+  must not mix cmpool with other parts of a model that cmpool also affects.
+- **D70** (Accepted, the maintainer's answer on step 7b): demos use real datasets, real tasks
+  and published architectures (no synthetic tasks), trained for a few epochs, each reporting
+  accuracy, memory and time. Server limits may be exceeded only under the maintainer's
+  supervision. Candidates: `docs/experiments/step7b-demos-proposal.md`, "Revision".
+- **D71** (Accepted, the maintainer's answer on step 9): the formal documentation is public
+  (README, `CHANGELOG.md`, `CITATION.cff`, `docs/guide.md`, `docs/limits.md`, `docs/design.md`,
+  `docs/body-validation.md`, `docs/prior-work.md`); the working documentation (status,
+  decisions, workflow, experiments, CLAUDE.md, style, roadmap) is not published. The move
+  follows `docs/experiments/step9-dev-material-plan.md`, with the notes branch kept private,
+  done right before the first push. Benchmark input stays float16 (the maintainer: floats are
+  more representative of the architectures than integers). First release: version 0.1.0,
+  author Luke Kurlandski (no email in the metadata); URLs once the repository is hosted.

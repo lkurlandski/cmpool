@@ -4,9 +4,11 @@ message: >-
   generalizes.
 title: "cmpool: constant-memory pooling over convolutional feature extractors"
 type: software
-# TODO(maintainer): authors, version, date-released and repository-code before the release.
+# TODO: date-released and repository-code when the repository is hosted and released.
+version: 0.1.0
 authors:
-  - name: "TODO"
+  - family-names: Kurlandski
+    given-names: Luke
 license: BSD-3-Clause
 keywords:
   - pytorch

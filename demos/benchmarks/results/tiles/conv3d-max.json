@@ -1,0 +1,86 @@
+{
+  "meta": {
+    "args": {
+      "case": "conv3d",
+      "op": "max",
+      "methods": [
+        "cmpool"
+      ],
+      "sizes": [
+        1024
+      ],
+      "batch_size": 4,
+      "tile_sizes": [
+        128,
+        192,
+        256,
+        352,
+        448,
+        512
+      ],
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/tiles/conv3d-max.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.1.0",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 2.056001178920269,
+      "peak_mib": 476.03857421875,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 192,
+      "time_s": 0.6843191343359649,
+      "peak_mib": 476.03857421875,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 256,
+      "time_s": 0.562201963737607,
+      "peak_mib": 795.87353515625,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 352,
+      "time_s": 0.4953552493825555,
+      "peak_mib": 2096.49462890625,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 448,
+      "time_s": 0.45198348769918084,
+      "peak_mib": 4345.62939453125,
+      "oom": false
+    },
+    {
+      "size": 1024,
+      "method": "cmpool",
+      "tile_size": 512,
+      "time_s": 0.47242388408631086,
+      "peak_mib": 6503.5302734375,
+      "oom": false
+    }
+  ]
+}

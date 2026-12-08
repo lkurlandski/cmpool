@@ -47,9 +47,9 @@ __all__ = [
     "valid_output_counts",
 ]
 
-# Default tile side in input elements, by number of spatial dims (D27, D56): the
-# fastest tile in the M8a sweep for each number of dims.
-_DEFAULT_TILE_SIDE = {1: 2**19, 2: 2048, 3: 352}
+# Default tile side in input elements, by number of spatial dims (D27, D72): the
+# smallest tile within 1.2x of the fastest in the D68 sweep, for max and mean.
+_DEFAULT_TILE_SIDE = {1: 2**20, 2: 1024, 3: 352}
 
 
 ################################################################################

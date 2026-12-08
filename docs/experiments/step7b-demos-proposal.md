@@ -75,3 +75,40 @@ space; whether the paper needs Streaming CNN and IPS reruns or published numbers
   https://github.com/DIAGNijmegen/pathology-streaming-pipeline.
 
 Numbers in brackets refer to `docs/prior-work.md`.
+
+## Revision after the maintainer's answer (2026-12-08)
+
+The maintainer's answer: real datasets, real tasks, real architectures. No synthetic tasks
+(A and B are dropped). A few epochs, not state-of-the-art training. Each demo reports memory and
+time as well as accuracy. Server limits may be exceeded only under the maintainer's
+supervision.
+
+One demo per number of dims. Each uses a published architecture as the body and compares cmpool
+with naive and per-layer checkpointing at the same resolution (where those fit), plus naive at
+the largest resolution that fits:
+
+| Dim | Data and task | Body (architecture) | Pools | Size on disk |
+|---|---|---|---|---|
+| 2D | CAMELYON16 (C): slide-level tumor vs normal, 270 train / 129 test slides | ImageNet-pretrained torchvision ResNet-18 up to `layer3` or `layer4`, BatchNorm frozen (eval), padded convs, so `traced=True` (as in Streaming CNN [5]) | max, top-k, attention | 700-900 GB raw TIFF, **over the 200 GB limit**. Plan: download in batches to /scratch, convert each slide once to one pyramid level (level 2, about 2 um/px, uint8 memmap), delete the raw TIFF. Converted set: about 100-200 GB |
+| 3D | LIDC-IDRI (F): scan-level "has a nodule rated malignant (>= 4) by a radiologist", about 1,010 CT scans at full resolution (512^2 x 100-500 slices) | torchvision `r3d_18` (3D ResNet-18, Kinetics-pretrained) stem and first stages, BatchNorm frozen | max, attention | about 125 GB DICOM, converted to int16 memmaps (about 100 GB); within the limit |
+| 1D | Raw-byte malware classification, MalConv's own setting [1]: family classification on BODMAS (E, binaries on request by email) or on a subset of SOREL-20M's disarmed binaries (public S3; behavior tags as labels) | MalConv (embedding, gated conv, R = S = 512) as in Raff et al. 2021 | max (the paper's), attention | a subset of 20-50k files, under 100 GB |
+
+Notes:
+
+1. **Frozen BatchNorm.** Real CNNs use BatchNorm; cmpool needs eval-mode BatchNorm (statistics
+   frozen, affine parameters still trained), as Streaming CNN and IPS also do. The demos say so.
+2. **1D needs a choice.** Benign binaries are not redistributable, so a public 1D task is
+   malware family classification (malware only). BODMAS needs an email request; SOREL-20M has
+   its own terms of use. Both mean storing live or disarmed malware on the server. No real
+   non-malware 1D task at this length was found: genome-scale DNA classification exists in
+   papers (e.g. tuberculosis drug resistance) but without a standard raw-sequence dataset and
+   architecture.
+3. **Order**: 2D first (the flagship and the largest gain), then 3D, then 1D if the malware
+   data is acceptable.
+4. **Reported per demo**: test accuracy or AUC after a few epochs; peak device memory; time per
+   epoch; for naive and checkpointing, the largest resolution that fits (or OOM).
+5. **Downloads**: only after the maintainer's go-ahead, and CAMELYON16 only while the
+   maintainer supervises the overrun of the disk limit.
+
+Sources for the revision: CAMELYON16 size, https://kaiko-ai.github.io/eva/0.3/datasets/camelyon16
+(about 700 GB) and https://owkin.github.io/FLamby/fed_camelyon.html (900 GB).

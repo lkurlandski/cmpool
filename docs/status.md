@@ -23,8 +23,11 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Data in `/scratch/$USER/cmpool-demos/` (D73), all three prepared on 2026-12-08: genome1d
   8,664 genomes, mammogram2d 3,032 images, ct3d 769 labelled scans. Test subsets in
   `/scratch/$USER/cmpool-demos/test-*` (delete when done).
-- Next: the maintainer runs `demos/run_all.sh GPU` (about 19 h); meanwhile the next release
-  work item, e.g. max pooling by per-tile checkpointing (D76).
+- Running (started 2026-12-08, about 19 h): the maintainer's `demos/run_all.sh` in tmux, on
+  one GPU (likely GPU 3); results in `/scratch/$USER/cmpool-demos/results/`. Pick a different
+  free GPU for other work and leave that one alone.
+- Next: the next release work item, max pooling by per-tile checkpointing, an algorithm option
+  and user docs on how each algorithm saves memory (D76, `docs/scope-and-roadmap.md`).
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

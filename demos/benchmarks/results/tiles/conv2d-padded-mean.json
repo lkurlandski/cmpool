@@ -1,0 +1,101 @@
+{
+  "meta": {
+    "args": {
+      "case": "conv2d-padded",
+      "op": "mean",
+      "methods": [
+        "cmpool"
+      ],
+      "sizes": [
+        8192,
+        16384
+      ],
+      "batch_size": 4,
+      "tile_sizes": [
+        1024,
+        1536,
+        2048,
+        3072
+      ],
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/tiles/conv2d-padded-mean.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.1.0",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 1024,
+      "time_s": 0.2818441679701209,
+      "peak_mib": 104.1875,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 1536,
+      "time_s": 0.23808031994849443,
+      "peak_mib": 234.146484375,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 2048,
+      "time_s": 0.2433427320793271,
+      "peak_mib": 416.13671875,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 3072,
+      "time_s": 0.24839715380221605,
+      "peak_mib": 936.1240234375,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 1024,
+      "time_s": 1.0605006087571383,
+      "peak_mib": 104.3828125,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 1536,
+      "time_s": 0.9730015359818935,
+      "peak_mib": 234.24609375,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 2048,
+      "time_s": 0.9397464641369879,
+      "peak_mib": 416.1875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 3072,
+      "time_s": 0.9708511405624449,
+      "peak_mib": 936.146484375,
+      "oom": false
+    }
+  ]
+}

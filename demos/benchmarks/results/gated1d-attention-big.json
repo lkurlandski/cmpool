@@ -24,7 +24,7 @@
     "gpu": "NVIDIA L40S",
     "device": "cuda:0",
     "torch": "2.15.0+cu132",
-    "cmpool": "0.0.1",
+    "cmpool": "0.1.0",
     "python": "3.13.9",
     "busy_after": null
   },
@@ -33,15 +33,15 @@
       "size": 1073741824,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 3.7369074509479105,
-      "peak_mib": 62.78759765625,
+      "time_s": 2.622058039996773,
+      "peak_mib": 109.24853515625,
       "oom": false
     },
     {
       "size": 1073741824,
       "method": "naive",
       "tile_size": null,
-      "time_s": 0.8493722858838737,
+      "time_s": 0.8515047789551318,
       "peak_mib": 40960.25048828125,
       "oom": false
     },
@@ -49,7 +49,7 @@
       "size": 1073741824,
       "method": "checkpoint",
       "tile_size": null,
-      "time_s": 0.8507765308022499,
+      "time_s": 0.850536891259253,
       "peak_mib": 40960.25048828125,
       "oom": false
     }

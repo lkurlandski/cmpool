@@ -1,0 +1,101 @@
+{
+  "meta": {
+    "args": {
+      "case": "conv2d-padded",
+      "op": "max",
+      "methods": [
+        "cmpool"
+      ],
+      "sizes": [
+        8192,
+        16384
+      ],
+      "batch_size": 4,
+      "tile_sizes": [
+        1024,
+        1536,
+        2048,
+        3072
+      ],
+      "fp32": false,
+      "traced": false,
+      "warmup": 2,
+      "repeats": 5,
+      "gpu": 0,
+      "skip_free_check": false,
+      "out": "demos/benchmarks/results/tiles/conv2d-padded-max.json"
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.1.0",
+    "python": "3.13.9",
+    "busy_after": null
+  },
+  "results": [
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 1024,
+      "time_s": 0.1797409588471055,
+      "peak_mib": 154.13623046875,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 1536,
+      "time_s": 0.07628230191767216,
+      "peak_mib": 346.65478515625,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 2048,
+      "time_s": 0.07676941622048616,
+      "peak_mib": 616.181640625,
+      "oom": false
+    },
+    {
+      "size": 8192,
+      "method": "cmpool",
+      "tile_size": 3072,
+      "time_s": 0.07823040802031755,
+      "peak_mib": 1379.06201171875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 1024,
+      "time_s": 0.3719111760146916,
+      "peak_mib": 154.13623046875,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 1536,
+      "time_s": 0.2958143590949476,
+      "peak_mib": 346.65478515625,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 2048,
+      "time_s": 0.28533224714919925,
+      "peak_mib": 616.181640625,
+      "oom": false
+    },
+    {
+      "size": 16384,
+      "method": "cmpool",
+      "tile_size": 3072,
+      "time_s": 0.28007985558360815,
+      "peak_mib": 1386.25830078125,
+      "oom": false
+    }
+  ]
+}

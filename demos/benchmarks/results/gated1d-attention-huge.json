@@ -24,7 +24,7 @@
     "gpu": "NVIDIA L40S",
     "device": "cuda:0",
     "torch": "2.15.0+cu132",
-    "cmpool": "0.0.1",
+    "cmpool": "0.1.0",
     "python": "3.13.9",
     "busy_after": null
   },
@@ -33,8 +33,8 @@
       "size": 2147483648,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 7.547775454819202,
-      "peak_mib": 66.81884765625,
+      "time_s": 5.32838579127565,
+      "peak_mib": 112.24853515625,
       "oom": false
     },
     {

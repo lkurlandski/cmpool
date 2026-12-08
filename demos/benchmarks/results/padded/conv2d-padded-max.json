@@ -14,7 +14,7 @@
       "batch_size": 4,
       "tile_sizes": null,
       "fp32": false,
-      "traced": false,
+      "traced": true,
       "warmup": 2,
       "repeats": 5,
       "gpu": 0,
@@ -24,7 +24,7 @@
     "gpu": "NVIDIA L40S",
     "device": "cuda:0",
     "torch": "2.15.0+cu132",
-    "cmpool": "0.0.1",
+    "cmpool": "0.1.0",
     "python": "3.13.9",
     "busy_after": null
   },
@@ -33,24 +33,24 @@
       "size": 4096,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.03921307297423482,
-      "peak_mib": 607.18701171875,
+      "time_s": 0.05864185094833374,
+      "peak_mib": 154.13623046875,
       "oom": false
     },
     {
       "size": 8192,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.07673452934250236,
-      "peak_mib": 616.181640625,
+      "time_s": 0.17472484102472663,
+      "peak_mib": 154.13623046875,
       "oom": false
     },
     {
       "size": 16384,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.2760278293862939,
-      "peak_mib": 616.181640625,
+      "time_s": 0.37281409511342645,
+      "peak_mib": 154.13623046875,
       "oom": false
     }
   ]

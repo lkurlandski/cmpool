@@ -17,7 +17,9 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   `demos/common.py`, data scripts `demos/*/prepare.sh` and `demos/tcia.sh`, runner
   `demos/run_all.sh`, table `demos/summarize.py`. Synthetic demos removed. Light-tested on
   subsets; setup, findings and the ~17 h plan in `docs/experiments/demos.md`. Library fix:
-  traced bodies on ragged uint16 input (`fill_beyond`).
+  traced bodies on ragged uint16 input (`fill_beyond`). After review (D75): 2D mean pooling in
+  place of max, LIDC median-rating labels, `demos/scaling.py` (memory vs input size), one
+  generic `common.main(spec)` for all demos.
 - Data in `/scratch/$USER/cmpool-demos/` (about 235 GB when done, D73): mammogram2d ready;
   genome1d and ct3d still downloading on 2026-12-08 (background retry loops rerun
   `prepare.sh` until `index.csv` exists). Test subsets in `/scratch/$USER/cmpool-demos/test-*`

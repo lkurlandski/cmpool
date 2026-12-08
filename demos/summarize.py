@@ -15,8 +15,8 @@ from pathlib import Path
 
 
 def describe_input(record: dict) -> str:
-    if record.get("max_length"):
-        return f"cropped to {record['max_length'] / 1e6:.1f} Mb"
+    if record.get("crop"):
+        return f"cropped to {record['crop']:,}"
     if record.get("downscale", 1) > 1:
         return f"downscaled {record['downscale']}x"
     return "full"

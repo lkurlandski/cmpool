@@ -9,8 +9,8 @@ sample's true extent in `lengths`.
 
 Methods compared, all with the same body, pool and head:
 
-- cmpool: `cmpool.MaxPool` or `cmpool.Reduce` (attention) on the host batch; the device sees
-  tiles and winner windows only.
+- cmpool: `cmpool.MaxPool` (max) or `cmpool.Reduce` (attention, mean) on the host batch; the
+  device sees tiles and winner windows only.
 - naive: each sample is copied to the device whole and the body runs on it; activations of the
   whole batch are kept for backward.
 - checkpoint: as naive, but the body runs under `checkpoint_sequential`, one segment per
@@ -19,6 +19,8 @@ Methods compared, all with the same body, pool and head:
 
 Each epoch appends one JSON record (loss, test AUC per target, peak device memory, time) to the
 results file; an out-of-memory error ends the run with a record saying so.
+
+A demo's train.py defines its body and a `Spec`, and calls `main(spec)`.
 """
 
 from __future__ import annotations
@@ -26,12 +28,14 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import functools
 import hashlib
 import json
 import math
 import os
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +49,7 @@ from torch.utils.data import Dataset
 import cmpool
 
 METHODS = ("cmpool", "naive", "checkpoint")
-POOLS = ("max", "attention")
+POOLS = ("max", "attention", "mean")
 
 ################################################################################
 # Data
@@ -114,17 +118,20 @@ def collate(samples: list[tuple[Tensor, Tensor]]) -> tuple[Tensor, Tensor, Tenso
     return x, lengths, torch.stack([t for _, t in samples])
 
 
-def downscale(x: Tensor, factor: int) -> Tensor:
+def resize(x: Tensor, *, crop: int | None, downscale: int) -> Tensor:
     """
-    (1, *spatial) -> (1, *spatial // factor): the mean over factor^ndim blocks, same dtype.
+    (1, *spatial) -> each spatial dim cut to at most `crop`, then shrunk `downscale` times (the
+    mean over downscale^ndim blocks, same dtype).
 
-    For the baselines at a resolution that fits; a module-level function so DataLoader
-    workers can pickle it (use functools.partial).
+    For the baselines at a size that fits; a module-level function so DataLoader workers can
+    pickle it (with functools.partial).
     """
-    if factor == 1:
-        return x
-    pool = {2: nn.functional.avg_pool2d, 3: nn.functional.avg_pool3d}[x.dim() - 1]
-    return pool(x.unsqueeze(0).float(), factor).squeeze(0).round().to(x.dtype)
+    if crop is not None:
+        x = x[(slice(None), *(slice(0, crop) for _ in x.shape[1:]))]
+    if downscale > 1:
+        pool = {2: nn.functional.avg_pool2d, 3: nn.functional.avg_pool3d}[x.dim() - 1]
+        x = pool(x.unsqueeze(0).float(), downscale).squeeze(0).round().to(x.dtype)
+    return x
 
 
 ################################################################################
@@ -174,7 +181,7 @@ class Classifier(nn.Module):
         channels: the body's output channels.
         targets: number of outputs.
         method: one of METHODS.
-        pool: "max" (global max per channel) or "attention" (cmpool.AttentionPool).
+        pool: "max" (global max per channel), "attention" (cmpool.AttentionPool) or "mean".
         traced, tile_size: passed to the cmpool pool.
     """
 
@@ -192,15 +199,14 @@ class Classifier(nn.Module):
         super().__init__()
         self.body = body
         self.method = method
+        self.pool_name = pool
         self.attention = cmpool.AttentionPool(channels) if pool == "attention" else None
         self.pool: cmpool.MaxPool | cmpool.Reduce | None = None
-        if method == "cmpool":
-            if self.attention is None:
-                self.pool = cmpool.MaxPool(body, traced=traced, tile_size=tile_size)
-            else:
-                self.pool = cmpool.Reduce(
-                    body, op=self.attention, traced=traced, tile_size=tile_size
-                )
+        if method == "cmpool" and pool == "max":
+            self.pool = cmpool.MaxPool(body, traced=traced, tile_size=tile_size)
+        elif method == "cmpool":
+            op = self.attention if self.attention is not None else "mean"
+            self.pool = cmpool.Reduce(body, op=op, traced=traced, tile_size=tile_size)
         self.head = nn.Linear(channels, targets)
 
     def train(self, mode: bool = True) -> Classifier:
@@ -226,10 +232,12 @@ class Classifier(nn.Module):
                 y = checkpoint_sequential(self.body, len(self.body), sample, use_reentrant=False)
             else:
                 y = self.body(sample)
-            if self.attention is None:
-                features.append(y.flatten(2).amax(-1))
-            else:
+            if self.attention is not None:
                 features.append(self.attention(y))
+            elif self.pool_name == "mean":
+                features.append(y.flatten(2).float().mean(-1))
+            else:
+                features.append(y.flatten(2).amax(-1))
         return self.head(torch.cat(features))
 
 
@@ -238,21 +246,62 @@ class Classifier(nn.Module):
 ################################################################################
 
 
-def make_parser(description: str, *, data: str) -> argparse.ArgumentParser:
+@dataclass(frozen=True)
+class Spec:
     """
-    The options every demo takes; a demo adds its own (body, resolution) and defaults.
+    What a demo defines: its body and the defaults of its runs.
+
+    Args:
+        name: the demo's directory under demos/ (and under the data root).
+        description: one line for --help.
+        make_body: builds the body, an nn.Sequential of stages (see Classifier).
+        channels: the body's output channels.
+        traced: whether the body is padded (cmpool's traced=True).
+        tile_size: cmpool's tile for this body (input elements per spatial dim).
+        pool, batch_size, lr, epochs: training defaults.
     """
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument(
-        "--data", type=Path, default=Path(os.path.expandvars(data)), help="prepare.sh's DATA_DIR"
-    )
+
+    name: str
+    description: str
+    make_body: Callable[[], nn.Sequential]
+    channels: int
+    traced: bool
+    tile_size: int
+    pool: str
+    batch_size: int
+    lr: float
+    epochs: int = 5
+
+    def data(self) -> Path:
+        return Path(os.path.expandvars(f"/scratch/$USER/cmpool-demos/{self.name}"))
+
+    def classifier(self, *, method: str, pool: str, targets: int, tile_size: int) -> Classifier:
+        return Classifier(
+            self.make_body(),
+            channels=self.channels,
+            targets=targets,
+            method=method,
+            pool=pool,
+            traced=self.traced,
+            tile_size=tile_size,
+        )
+
+
+def make_parser(spec: Spec) -> argparse.ArgumentParser:
+    """
+    The options of a demo's train.py, with the demo's defaults.
+    """
+    parser = argparse.ArgumentParser(description=spec.description)
+    parser.add_argument("--data", type=Path, default=spec.data(), help="prepare.sh's DATA_DIR")
     parser.add_argument("--gpu", type=int, required=True, help="the one GPU to use")
     parser.add_argument("--method", choices=METHODS, default="cmpool")
-    parser.add_argument("--pool", choices=POOLS, default="attention")
-    parser.add_argument("--tile-size", type=int, default=None, help="cmpool tile (default: demo's)")
-    parser.add_argument("--epochs", type=int, default=3)
-    parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--pool", choices=POOLS, default=spec.pool)
+    parser.add_argument("--tile-size", type=int, default=spec.tile_size, help="cmpool's tile")
+    parser.add_argument("--epochs", type=int, default=spec.epochs)
+    parser.add_argument("--batch-size", type=int, default=spec.batch_size)
+    parser.add_argument("--lr", type=float, default=spec.lr)
+    parser.add_argument("--crop", type=int, default=None, help="cut each dim to N (baselines)")
+    parser.add_argument("--downscale", type=int, default=1, help="shrink N times (baselines)")
     parser.add_argument("--workers", type=int, default=4, help="data loader processes")
     parser.add_argument("--limit", type=int, default=None, help="samples per split (testing)")
     parser.add_argument(
@@ -264,6 +313,24 @@ def make_parser(description: str, *, data: str) -> argparse.ArgumentParser:
         "--name", default=None, help="run label in the results (default: METHOD-POOL)"
     )
     return parser
+
+
+def main(spec: Spec) -> None:
+    """
+    A demo's train.py: parse the options, train and evaluate, report.
+    """
+    args = make_parser(spec).parse_args()
+    device = setup(args)
+    transform = functools.partial(resize, crop=args.crop, downscale=args.downscale)
+    train_set = ArrayDataset(args.data, "train", limit=args.limit, transform=transform)
+    test_set = ArrayDataset(args.data, "test", limit=args.limit, transform=transform)
+    model = spec.classifier(
+        method=args.method,
+        pool=args.pool,
+        targets=len(train_set.targets),
+        tile_size=args.tile_size,
+    )
+    run(model, train_set, test_set, args, device, demo=spec.name)
 
 
 def setup(args: argparse.Namespace) -> torch.device:

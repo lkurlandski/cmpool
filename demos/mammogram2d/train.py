@@ -5,17 +5,16 @@ Each sample is a whole CBIS-DDSM mammogram (digitized film, about 3,000 x 5,000 
 gray) labelled malignant if any of its biopsied findings is; the official train/test split.
 The body is an ImageNet-pretrained ResNet-18 through `layer4` (receptive field 435, stride 32),
 with its first conv summed to one input channel and BatchNorm frozen; its padded convs need
-`traced=True`. Its outputs are attention-pooled over the whole image (or max-pooled with
-`--pool max`, whose recompute is costly for this body: see docs/experiments/demos.md).
+`traced=True`. Its outputs are attention- or mean-pooled over the whole image. (Max pooling,
+`--pool max`, runs out of memory with this body: its recompute is one 435^2 window per channel
+per image; see docs/experiments/demos.md.)
 
 Data: demos/mammogram2d/prepare.sh. Run (from the repository root):
     uv run --group demos python -m demos.mammogram2d.train --gpu 0 [--method naive]
-        [--downscale 2] [--out results/mammogram2d.jsonl]
+        [--pool mean] [--downscale 2] [--out results/mammogram2d.jsonl]   (--help for all)
 """
 
 from __future__ import annotations
-
-import functools
 
 import torchvision
 from torch import nn
@@ -43,29 +42,17 @@ def resnet18() -> nn.Sequential:
     )
 
 
-def main() -> None:
-    parser = common.make_parser(
-        __doc__.split("\n\n")[0], data="/scratch/$USER/cmpool-demos/mammogram2d"
-    )
-    parser.add_argument("--downscale", type=int, default=1, help="shrink images (baselines)")
-    parser.set_defaults(pool="attention", batch_size=4, lr=1e-4, epochs=5, tile_size=TILE_SIZE)
-    args = parser.parse_args()
-    device = common.setup(args)
-
-    transform = functools.partial(common.downscale, factor=args.downscale)
-    train_set = common.ArrayDataset(args.data, "train", limit=args.limit, transform=transform)
-    test_set = common.ArrayDataset(args.data, "test", limit=args.limit, transform=transform)
-    model = common.Classifier(
-        resnet18(),
-        channels=CHANNELS,
-        targets=len(train_set.targets),
-        method=args.method,
-        pool=args.pool,
-        traced=True,
-        tile_size=args.tile_size,
-    )
-    common.run(model, train_set, test_set, args, device, demo="mammogram2d")
-
+SPEC = common.Spec(
+    name="mammogram2d",
+    description=__doc__.split("\n\n")[0].strip(),
+    make_body=resnet18,
+    channels=CHANNELS,
+    traced=True,
+    tile_size=TILE_SIZE,
+    pool="attention",
+    batch_size=4,
+    lr=1e-4,
+)
 
 if __name__ == "__main__":
-    main()
+    common.main(SPEC)

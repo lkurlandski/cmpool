@@ -380,7 +380,7 @@ review.
   Every download and preprocessing step is a committed script (`demos/*/prepare.sh`). The
   synthetic demos (`demos/seq1d`, `demos/image2d`) are removed (D70: no synthetic tasks); the
   full runs take about one day on one GPU and are run by the maintainer.
-- **D74** (Proposed, for review with the demos): the demo protocol and models
+- **D74** (Accepted 2026-12-08, with the changes in D75): the demo protocol and models
   (`docs/experiments/demos.md`). cmpool is trained at full size with each demo's own tile (a few
   times the receptive field: 2^18, 1024^2, 128^3; the defaults use 4-20x more memory on these
   bodies); naive and per-stage checkpointing get 50-step measurement runs only (exactness makes
@@ -389,3 +389,15 @@ review.
   ResNet-18 `layer4` is OOM), attention and max in 3D, max and attention in 1D.
   *Alternatives:* train every baseline to the end (about 2x the time, same accuracy); a 1x1
   projection to few channels so 2D max pooling fits.
+- **D75** (Accepted, the maintainer's answers on the demos, 2026-12-08): no gigapixel dataset;
+  the three demos show off-the-shelf networks with less memory, and users adapt them to larger
+  inputs. 2D trains attention and mean pooling (max pooling over ResNet-18 `layer4` runs out of
+  memory), replacing the max measurement in D74. The 3D label is the nodule-level LIDC
+  convention (median rating of nodules marked by at least 3 radiologists: above 3 malignant,
+  below 3 benign, 3 left out; scan malignant if any nodule is), with our own grouping of marks
+  instead of pylidc (`demos/ct3d/convert.py`). Every demo also measures memory and time vs
+  input size (`demos/scaling.py`). Streaming inference gets a demo with the multi-GPU work for
+  single very large inputs. Open idea from the discussion: max pooling as a dense reduction
+  (per-tile checkpointing, one tile's memory, dense-reduction time) or merged winner windows,
+  for wide bodies with large receptive fields (`docs/experiments/demos.md`, finding 2).
+

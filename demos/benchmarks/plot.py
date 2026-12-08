@@ -32,7 +32,7 @@ STYLE = {
         "color": "#00b894",
         "marker": "^",
         "linestyle": (0, (3, 3)),
-        "label": "per-layer checkpointing",
+        "label": "checkpointing",
     },
 }
 NAMES = {"cmpool": "cmpool", "naive": "naive", "checkpoint": "checkpointing"}
@@ -42,6 +42,10 @@ CASES = {
     "gated1d": ("1D: gated conv, R=S=512, 1 input channel", "input length", 1),
     "conv2d": ("2D: 4 strided convs, R=60, S=16, 3 input channels", "input side", 2),
     "conv3d": ("3D: 4 strided convs, R=60, S=16, 1 input channel", "input side", 3),
+    # demos/scaling.py: sizes are input elements per sample, labelled as in 1D
+    "genome1d": ("1D demo: Basset on E. coli genomes (cut)", "input bases", 1),
+    "mammogram2d": ("2D demo: ResNet-18 on a mammogram (cut)", "input pixels", 1),
+    "ct3d": ("3D demo: r3d_18 on a CT scan (cut)", "input voxels", 1),
 }
 INK = "#333333"
 GRID = "#e5e5e5"
@@ -51,7 +55,7 @@ def size_label(size: float, ndim: int) -> str:
     if ndim == 1:
         for unit, scale in (("G", 2**30), ("M", 2**20), ("K", 2**10)):
             if size >= scale:
-                return f"{size / scale:g}{unit}"
+                return f"{size / scale:.3g}{unit}"
         return f"{size:g}"
     return f"{size:g}" + ("²" if ndim == 2 else "³")
 
@@ -86,7 +90,7 @@ def plot_case(case: str, rows: dict, meta: dict, gpu_mib: float, out: Path) -> N
     title, xlabel, ndim = CASES[case]
     ops = [op for op in OPS if (case, op) in rows]
     fig, axes = plt.subplots(
-        2, len(ops), figsize=(3.6 * len(ops), 6.2), sharex="col", squeeze=False
+        2, len(ops), figsize=(max(3.6 * len(ops), 5.4), 6.2), sharex="col", squeeze=False
     )
     for j, op in enumerate(ops):
         mem_ax, time_ax = axes[0, j], axes[1, j]

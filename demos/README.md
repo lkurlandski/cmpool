@@ -9,7 +9,7 @@ activation checkpointing), and reports test AUC, peak device memory and time.
 |---|---|---|---|
 | `genome1d` | antimicrobial resistance (5 drugs) from the whole E. coli genome, about 5 M bases | BV-BRC (8,664 genomes) | Basset conv tower |
 | `mammogram2d` | malignant vs benign from the full mammogram, about 16 Mpx | CBIS-DDSM (3,032 images) | ImageNet ResNet-18 |
-| `ct3d` | suspicious nodule from the whole chest CT, about 45 M voxels | LIDC-IDRI (1,018 scans) | Kinetics 3D ResNet-18 |
+| `ct3d` | malignant-looking nodule from the whole chest CT, about 45 M voxels | LIDC-IDRI (769 of 1,018 scans labelled) | Kinetics 3D ResNet-18 |
 
 Install the demos' extra dependencies with `uv sync --group demos`. From the repository root:
 
@@ -18,9 +18,17 @@ demos/genome1d/prepare.sh          # data, to /scratch/$USER/cmpool-demos/<demo>
 demos/mammogram2d/prepare.sh       # (about 46, 94 and 95 GB after conversion)
 demos/ct3d/prepare.sh
 uv run --group demos python -m demos.genome1d.train --gpu 0     # one run; --help for options
+uv run --group demos python -m demos.scaling --demo ct3d --gpu 0 --out DIR/ct3d.json
 demos/run_all.sh 0                 # every run of the experiments, on GPU 0 (about 17 h)
 uv run --group demos python -m demos.summarize /scratch/$USER/cmpool-demos/results
 ```
+
+`scaling.py` measures peak memory and step time of every method on one sample cut to growing
+sizes (`benchmarks/plot.py` draws the curves): cmpool's memory stays flat while naive's and
+checkpointing's grow with the input.
+
+To adapt a demo to another task, copy its `train.py`: a body (an `nn.Sequential` of stages)
+and a `common.Spec`; any data in the `index.csv` layout of `common.py` works.
 
 Each `prepare.sh` downloads the raw data, converts it to one `.npy` array per sample plus an
 `index.csv` (the layout in `common.py`), and deletes the raw files; it can be rerun after a

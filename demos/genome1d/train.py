@@ -12,12 +12,10 @@ does not fit.
 
 Data: demos/genome1d/prepare.sh. Run (from the repository root):
     uv run --group demos python -m demos.genome1d.train --gpu 0 [--method naive]
-        [--pool attention] [--max-length 1000000] [--out results/genome1d.jsonl]
+        [--pool attention] [--crop 2097152] [--out results/genome1d.jsonl]   (--help for all)
 """
 
 from __future__ import annotations
-
-import functools
 
 import torch
 from torch import Tensor
@@ -60,32 +58,17 @@ def basset() -> nn.Sequential:
     )
 
 
-def crop(x: Tensor, max_length: int) -> Tensor:
-    return x[..., :max_length]
-
-
-def main() -> None:
-    parser = common.make_parser(
-        __doc__.split("\n\n")[0], data="/scratch/$USER/cmpool-demos/genome1d"
-    )
-    parser.add_argument("--max-length", type=int, default=None, help="crop genomes (baselines)")
-    parser.set_defaults(pool="max", batch_size=8, lr=1e-3, epochs=5, tile_size=TILE_SIZE)
-    args = parser.parse_args()
-    device = common.setup(args)
-
-    transform = functools.partial(crop, max_length=args.max_length) if args.max_length else None
-    train_set = common.ArrayDataset(args.data, "train", limit=args.limit, transform=transform)
-    test_set = common.ArrayDataset(args.data, "test", limit=args.limit, transform=transform)
-    model = common.Classifier(
-        basset(),
-        channels=CHANNELS,
-        targets=len(train_set.targets),
-        method=args.method,
-        pool=args.pool,
-        tile_size=args.tile_size,
-    )
-    common.run(model, train_set, test_set, args, device, demo="genome1d")
-
+SPEC = common.Spec(
+    name="genome1d",
+    description=__doc__.split("\n\n")[0].strip(),
+    make_body=basset,
+    channels=CHANNELS,
+    traced=False,
+    tile_size=TILE_SIZE,
+    pool="max",
+    batch_size=8,
+    lr=1e-3,
+)
 
 if __name__ == "__main__":
-    main()
+    common.main(SPEC)

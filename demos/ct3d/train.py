@@ -2,20 +2,20 @@
 3D demo: suspicion of malignancy from the whole chest CT scan.
 
 Each sample is a whole LIDC-IDRI CT volume (512 x 512 pixels x 100-500 slices, Hounsfield
-units), labelled malignant if a radiologist rated some nodule in it 4 or 5 out of 5; the split
-is by patient. The body is the Kinetics-pretrained 3D ResNet-18 (torchvision `r3d_18`, Tran et
-al. 2018) through `layer2` (receptive field 25 x 51 x 51, stride 2 x 4 x 4), with its first conv
-summed to one input channel, BatchNorm frozen, and slices in place of video frames; its padded
-convs need `traced=True`. Its outputs are attention- or max-pooled over the whole volume.
+units), labelled malignant if it has a nodule whose median malignancy rating (by at least 3
+radiologists) is above 3, benign if it has no such nodule and none rated exactly 3 (see
+convert.py); the split is by patient. The body is the Kinetics-pretrained 3D ResNet-18
+(torchvision `r3d_18`, Tran et al. 2018) through `layer2` (receptive field 25 x 51 x 51, stride
+2 x 4 x 4), with its first conv summed to one input channel, BatchNorm frozen, and slices in
+place of video frames; its padded convs need `traced=True`. Its outputs are attention- or
+max-pooled over the whole volume.
 
 Data: demos/ct3d/prepare.sh. Run (from the repository root):
     uv run --group demos python -m demos.ct3d.train --gpu 0 [--method naive] [--pool max]
-        [--downscale 2] [--out results/ct3d.jsonl]
+        [--downscale 2] [--out results/ct3d.jsonl]   (--help for all)
 """
 
 from __future__ import annotations
-
-import functools
 
 import torchvision
 from torch import nn
@@ -41,27 +41,17 @@ def r3d_18() -> nn.Sequential:
     )
 
 
-def main() -> None:
-    parser = common.make_parser(__doc__.split("\n\n")[0], data="/scratch/$USER/cmpool-demos/ct3d")
-    parser.add_argument("--downscale", type=int, default=1, help="shrink volumes (baselines)")
-    parser.set_defaults(pool="attention", batch_size=2, lr=1e-4, epochs=5, tile_size=TILE_SIZE)
-    args = parser.parse_args()
-    device = common.setup(args)
-
-    transform = functools.partial(common.downscale, factor=args.downscale)
-    train_set = common.ArrayDataset(args.data, "train", limit=args.limit, transform=transform)
-    test_set = common.ArrayDataset(args.data, "test", limit=args.limit, transform=transform)
-    model = common.Classifier(
-        r3d_18(),
-        channels=CHANNELS,
-        targets=len(train_set.targets),
-        method=args.method,
-        pool=args.pool,
-        traced=True,
-        tile_size=args.tile_size,
-    )
-    common.run(model, train_set, test_set, args, device, demo="ct3d")
-
+SPEC = common.Spec(
+    name="ct3d",
+    description=__doc__.split("\n\n")[0].strip(),
+    make_body=r3d_18,
+    channels=CHANNELS,
+    traced=True,
+    tile_size=TILE_SIZE,
+    pool="attention",
+    batch_size=2,
+    lr=1e-4,
+)
 
 if __name__ == "__main__":
-    main()
+    common.main(SPEC)

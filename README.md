@@ -79,8 +79,10 @@ devices, training with autocast and `torch.compile`, and streaming inference.
 
 ## Choosing a pool
 
-- `cmpool.MaxPool(body)`: global max per channel. Cheapest: backward touches only the winners'
-  windows. `k=` keeps the top k, `output_size=` gives an adaptive max grid.
+- `cmpool.MaxPool(body)`: global max per channel. Cheapest: by default backward touches only
+  the winners' input windows. `k=` keeps the top k, `output_size=` gives an adaptive max grid.
+  For wide bodies with large receptive fields, whose windows don't fit, `algorithm="tiles"`
+  checkpoints each tile instead ([guide](docs/guide.md), section 1).
 - `cmpool.Reduce(body, op=...)`: `"mean"`, `"sum"`, `"logsumexp"` or
   `cmpool.AttentionPool(C_out)` (a learned query). Every position gets a gradient, so each tile
   runs forward twice.
@@ -93,11 +95,13 @@ against running the body on the whole input ([benchmarks](demos/benchmarks/READM
 - **Memory is flat** in input size: about 110-130 MiB in 1D, 0.4-0.6 GiB in 2D and 1.8-2.7 GiB
   in 3D (set by the tile size), where the naive forward grows with the input and runs out of
   memory (45 GiB) at 2G positions (1D), 32768^2 (2D) and 1536^3 (3D).
-- **Time depends on the body.** Max and top-k pooling skip the full backward pass, so they are
-  faster than naive when the body's backward is costly: under 0.6x naive's time in 2D at
-  16384^2, about equal in 3D at 1024^3. With a single cheap conv (1D) cmpool's overhead dominates on
-  the largest inputs, where it is 1.2x slower. On small inputs it is always slower.
-- **Mean and attention pooling** run each tile's forward twice: 1.8x naive's time in 2D, 2.5x
+- **Time depends on the body.** Max and top-k pooling (window recompute) skip the full backward
+  pass, so they are faster than naive when the body's backward is costly: under 0.6x naive's
+  time in 2D at 16384^2, about equal in 3D at 1024^3. With a single cheap conv (1D) cmpool's
+  overhead dominates on the largest inputs, where it is 1.2x slower. On small inputs it is
+  always slower.
+- **Mean and attention pooling** (and max with `algorithm="tiles"`) run each tile's forward
+  twice: 1.8x naive's time in 2D, 2.5x
   in 3D, 3-3.5x for the cheap 1D body.
 
 Per-layer gradient checkpointing does not help with such inputs: each layer still holds its

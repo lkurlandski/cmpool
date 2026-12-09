@@ -31,16 +31,16 @@ autograd keeps for backward; cmpool has two ways to avoid keeping them for the w
 The window recompute is much faster when the windows are few and small: a body with few
 channels or a small receptive field. It costs more than tile checkpointing when they are many
 and large: 512 channels with a 435 x 435 receptive field (ResNet-18 to `layer4`) are 512
-windows of 190,000 pixels per image, 97 times a 1024^2 tile. `MaxPool(..., algorithm=...)`
+windows of 189,000 pixels per image, 23 times the default 2048^2 tile. `MaxPool(..., algorithm=...)`
 chooses:
 
 - `"windows"` (default): the window recompute. Fastest wherever its memory fits: on a 3D CT
   body (128 channels, 25 x 51 x 51 windows) it took 10.8 GiB where tiles take about 1.2 GiB,
   but ran about 3x faster.
 - `"tiles"`: tile checkpointing. Use it when the windows run out of memory (wide bodies with
-  large receptive fields): over ResNet-18 to `layer4` it costs what mean pooling costs, 0.7 GiB
-  where the windows did not fit in 45 GiB. Peak memory is then about one tile's activations,
-  set by `tile_size`.
+  large receptive fields): over ResNet-18 to `layer4` (2 images of 12 Mpx, bf16) it costs what
+  mean pooling costs, 0.7 GiB, where the windows did not fit in 45 GiB. Peak memory is then
+  about one tile's activations, set by `tile_size`.
 
 Rule of thumb: the windows hold `C_out * K` receptive fields of input per sample; if that is
 much more than one tile, try `"tiles"`. cmpool does not choose for you, since memory alone does
@@ -207,8 +207,9 @@ values = cmpool.MaxPool(seq_body)(x)  # on the body's device
 Memory-mapped tensors (e.g. `torch.from_file`, or `torch.from_numpy` on a `numpy.memmap`) work
 the same way: only the parts each tile needs are read. `tile_size=` (input elements per spatial
 dim) trades memory for speed. The default is the smallest tile that came within 1.2x of the
-fastest on the benchmark bodies: memory stays low (about 100-130 MiB in 1D, 0.4-0.6 GiB in
-2D) at most of the speed. A wide body may need smaller tiles to fit (`limits.md` section 5).
+fastest on the benchmark bodies, where memory stays low (about 110-130 MiB in 1D, 0.4-0.6 GiB
+in 2D, 1.8-2.7 GiB in 3D) at most of the speed. A wide body may need smaller tiles to fit
+(`limits.md` section 5).
 
 ## 7. Training
 
@@ -237,7 +238,9 @@ for chunk in torch.randn(2, 1, 20_000).split(3000, dim=-1):
 values, indices = stream.result(return_indices=True)
 ```
 
-Streams run without gradients, in 1D only, with one length per stream.
+`Reduce.stream()` works the same way. Streams run without gradients, in 1D only, with one
+length per stream; a `MaxPool` with `output_size=` cannot stream, since its bins depend on
+the total length.
 
 ## 9. Testing a pool
 

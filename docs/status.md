@@ -32,31 +32,22 @@ are kept.
 4. Review with the maintainer; then step 9 (dev-material move, plan in
    `docs/experiments/step9-dev-material-plan.md`), then hosting items.
 
-**Work list while the jobs run** (2026-12-09; the maintainer asked for a list worked through in
-order with little oversight). Public files must read as user documentation (D81). Each item
-ends with `scripts/check.sh` passing and a commit on `dev`. The tigris jobs run from their own
-clone, so local edits do not affect them.
+**Release cleanup done** (2026-12-09, work list worked through without oversight, commits
+2-12 after 47af757): benchmarks README without development history; demo data under
+`CMPOOL_DEMOS_DIR` (set by `run_all.sbatch` to `/scratch/$USER/cmpool-demos`; export it on the
+main server); `design.md` without unbuilt plans, open questions or the API listing;
+`body-validation.md` as a reference; no development references in public files (src/tests
+were already clean); stale `algorithm="auto"` removed from `limits.md`; README and guide
+snippets run from a clean venv with the wheel; `CONTRIBUTING.md` drafted (needs the
+maintainer's review); `scripts/release-tree.sh` (allowlist export, dev only) with a passing
+dry run; roadmap ideas drafted as issues (`docs/experiments/issues-draft.md`).
 
-1. `demos/benchmarks/README.md`: drop development history (old bodies, commits, server notes).
-2. Demo data paths: one `CMPOOL_DEMOS_DIR` variable instead of `/scratch/$USER` defaults;
-   `demos/README.md` without tigris, `run_all.sbatch` or `docs/workflow.md`.
-3. `docs/design.md`: drop open questions and unbuilt plans; no API listing duplicating the guide.
-4. `docs/body-validation.md`: rewrite for readers (how bodies are checked), not as a spec.
-5. `docs/prior-work.md` and the other public docs: no references to development files.
-6. `src/`, `tests/`: comments that only make sense with the development notes.
-7. README, guide, limits: fresh-eyes pass; run every snippet from a clean venv with the wheel.
-8. `CONTRIBUTING.md` from `docs/style.md` (draft for the maintainer's review).
-9. `scripts/release-files.txt` and `scripts/release-tree.sh` (dev only): list of public paths,
-   export to a directory; dry run: export to the scratchpad, run `scripts/check.sh` there,
-   build the sdist, grep for development references and links to files not exported.
-10. Roadmap "Ideas" as draft issue texts (dev only), for when the repository is public.
-
-Not in the list (need the results or the maintainer): the demo write-up, creating `main`,
-pushing.
+Left for after the results: `limits.md` 5.1 quotes memory from the preliminary demo runs
+(L40S); recheck against the tigris numbers in the write-up.
 
 **Open decisions for the maintainer**:
 
-- `docs/style.md` -> `CONTRIBUTING.md`, roadmap "Ideas" -> issues (step 9 plan).
+- Review the `CONTRIBUTING.md` draft and the issue drafts; when to open the issues.
 - Hosting: project URLs in `pyproject.toml`, `CITATION.cff` date and URL, README links made
   absolute (PyPI breaks the 9 relative ones), hosted CI or not.
 - Paper venue: after the release (D80).

@@ -87,7 +87,7 @@ Notes:
   second term includes every intermediate layer kept for backward, not just the `U * C_in * prod(R)`
   gathered input. Both terms are independent of T. The full input may stay on host (CPU / pinned /
   memory-mapped). When R >> S (deep 2D bodies), winner windows overlap heavily, so recomputing each
-  one separately repeats work. Merging overlapping windows is a possible later optimization;
+  one separately repeats work. Merging overlapping windows could avoid that;
   tile checkpointing avoids the repeat at the cost of a second forward of every tile.
 - Host input: tiles and winner windows are cut from `x` on the host, staged in pinned memory
   (torch's caching host allocator) when they are not already pinned and contiguous, and copied
@@ -129,7 +129,7 @@ depends on, not even its gradients when the junk is NaN or inf: the body reads i
 - **Dense reductions**, output `(B, C_out)`: mean, sum, logsumexp, attention pooling with a learned
   query. See section 5.
 
-Top-k combined with adaptive grids is out of scope for now (passing both raises).
+Top-k combined with adaptive grids is not supported (passing both raises).
 
 ## 5. Dense reductions (chunked recompute)
 

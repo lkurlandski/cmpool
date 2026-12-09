@@ -31,8 +31,8 @@ just the winners' receptive fields. Memory no longer grows with sequence length;
 less memory and up to 25.8x faster training than MalConv [2], on inputs over 200 million bytes.
 cmpool's `MaxPool` is this algorithm. The generalization is ours: N-d tiles with halos for
 strided multi-layer bodies, top-k winners, adaptive grids, ragged batches, padded bodies, and the
-checks that the body is local. Raff et al.'s Global Channel Gating is out of scope here
-(`CLAUDE.md`).
+checks that the body is local. Raff et al.'s Global Channel Gating, a model component, is out of
+scope here.
 
 **Two-pass patch selection.** Several pathology and high-resolution vision methods also score
 everything cheaply first and train on a selection:

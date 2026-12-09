@@ -47,8 +47,9 @@ __all__ = [
     "valid_output_counts",
 ]
 
-# Default tile side in input elements, by number of spatial dims (D27, D72): the
-# smallest tile within 1.2x of the fastest in the D68 sweep, for max and mean.
+# Default tile side in input elements, by number of spatial dims: the smallest
+# tile within 1.2x of the fastest in a tile-size sweep on the benchmark bodies,
+# for max and mean.
 _DEFAULT_TILE_SIDE = {1: 2**20, 2: 2048, 3: 384}
 
 
@@ -227,9 +228,9 @@ def run_tile(
         tile, `tile.out_stop - tile.out_start` for a cut one.
     """
     # NOTE: a compiled body always sees the full tile shape, even for an input
-    # smaller than one tile, so the input size never changes a compiled shape
-    # (D43). An eager body has no such constraint, and padding wastes up to a
-    # tile per dim (D53).
+    # smaller than one tile, so the input size never changes a compiled shape.
+    # An eager body has no such constraint, and padding wastes up to a
+    # tile per dim.
     per_tile = plan.outputs_per_tile
     if run is call_body:
         per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
@@ -410,7 +411,7 @@ def body_runner(
     Each body gets its own copy of `call_body` (a fresh code object) per set of
     options, compiled with the body as an argument. dynamo caps compiled
     versions per code object (`recompile_limit`), so a shared function would
-    make all pools in a process share one budget (D43). Nothing is stored on the
+    make all pools in a process share one budget. Nothing is stored on the
     body, so state_dict and deepcopy stay clean. The body sees one tile shape
     and one recompute shape per batch size, so it compiles a bounded number of
     times whatever the input sizes.

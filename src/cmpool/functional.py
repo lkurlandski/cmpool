@@ -1,7 +1,7 @@
 """
 Constant-memory pooling over a local body: the functional core.
 
-Two algorithms (D77). Tile checkpointing, for every op: each tile is reduced to
+Two algorithms. Tile checkpointing, for every op: each tile is reduced to
 small partials (max: its top-k or grid-bin candidates) under non-reentrant
 checkpointing, and the partials are combined with plain autograd; backward
 recomputes one tile at a time. The window recompute, for max only (design.md
@@ -654,7 +654,7 @@ def _tile_topk(
     # NOTE: torch.topk does not promise which tied elements it returns or
     # their order, hence the full stable sort for k > 1. It costs more than
     # topk on large tiles; if profiling shows it matters, add an opt-in flag
-    # for native topk with ties broken arbitrarily (D46).
+    # for native topk with ties broken arbitrarily.
     y = y.flatten(2)  # (B, C_out, P)
     invalid = invalid.flatten(1).unsqueeze(1)  # (B, 1, P)
     if k == 1:
@@ -833,7 +833,7 @@ def _recompute(
         (B, C_out, k) values on `device`.
 
     Every winner gets its own window, so the body always sees B * C_out * k
-    windows of one size (one fixed shape for compile, D31). A window is the
+    windows of one size (one fixed shape for compile). A window is the
     slice for its one output (`_geometry.input_slice`): unpadded, exactly the
     receptive field; padded, it starts on the stride grid and also covers
     outputs next to the winner.

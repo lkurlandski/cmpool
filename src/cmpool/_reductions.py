@@ -103,7 +103,7 @@ def tile_partial(op: ReduceOp, y: Tensor, invalid: Tensor) -> tuple[Tensor, ...]
             )
         y = y.masked_fill(invalid, 0)
         # NOTE: multiply and sum rather than einsum: einsum's bmm costs far more
-        # host time on these shapes, which left the device idle (M8a profile).
+        # host time on these shapes, which left the device idle (profiled).
         scores = (y * op.query.to(dtype).view(1, -1, 1)).sum(dim=1)  # (B, P)
         scores = scores.masked_fill(invalid.squeeze(1), -torch.inf)
         # NOTE: the max only keeps exp() in range; the result does not depend on

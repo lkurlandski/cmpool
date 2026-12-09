@@ -36,7 +36,8 @@ from cmpool._geometry import outputs_per_tile
 #
 # `end` is the sample's valid length at a layer's input, in global positions. A
 # padded layer replaces positions at or past it with padding first: the masks of
-# D60. The run on the whole sample needs no mask, but applies it as a no-op.
+# the traced graph. The run on the whole sample needs no mask, but applies it as
+# a no-op.
 
 Deps = list[frozenset]
 
@@ -268,7 +269,7 @@ def test_input_extent_inverts_num_outputs_without_padding(layers: list[Layer], n
 
 
 def test_residual_crop_matches_conv() -> None:
-    """D24: a skip cropped by 1 per side has the geometry of a k=3 conv."""
+    """A skip cropped by 1 per side has the geometry of a k=3 conv."""
     assert crop(1, 1) == Geometry.conv(3)
 
 
@@ -449,7 +450,7 @@ def test_empty_plan() -> None:
 
 
 def test_geometry_does_not_import_torch() -> None:
-    """D2: _geometry.py must stay torch-free."""
+    """_geometry.py must stay torch-free."""
     src = Path(__file__).parents[1] / "src" / "cmpool" / "_geometry.py"
     tree = ast.parse(src.read_text())
     for node in ast.walk(tree):

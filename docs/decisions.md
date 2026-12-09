@@ -430,3 +430,8 @@ review.
   attention and max pooling, max with `algorithm="tiles"` (D77), like the other demos (two pools
   each, max and attention). Mean was only a stand-in while max ran out of memory; the demos no
   longer offer mean. `Spec.algorithm` sets a demo's max algorithm, recorded in its results.
+- **D80** (Accepted, the maintainer, 2026-12-08): release first, choose the paper venue later.
+  The venue no longer gates the release. *Why:* releasing rules out neither option: JOSS wants a
+  public repository with real history, and MLSys (arXiv allowed per its 2026 call) would review
+  against an anonymized copy, with the public repo a known risk to double-blind review. Git
+  history is still kept (no squash), so either venue stays open.

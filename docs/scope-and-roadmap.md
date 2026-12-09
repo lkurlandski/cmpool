@@ -70,8 +70,8 @@ Agreed at the reassessment (2026-12-07). Done before the first public release; t
 progress are in `status.md`.
 
 - ~~**Name**~~: `cmpool` (D66).
-- **Paper**: the maintainer is considering a paper (e.g. MLSys or JOSS). Decide the venue
-  before the public release, since it constrains the release: MLSys reviews double-blind
+- **Paper**: the maintainer is considering a paper (e.g. MLSys or JOSS). The venue is chosen
+  after the release (D80). What each would need: MLSys reviews double-blind
   (arXiv allowed per the 2026 call; the repo would need an anonymized copy for review); JOSS
   needs a public repo with an OSI licence and, per its 2026 scope update, real public
   development history and use, and it asks whether the work goes beyond AI-generated code.

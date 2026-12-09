@@ -36,6 +36,14 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   GiB, 0.67 s); windows OOM. Benchmarks keep the window default, so their results stay valid.
 - Done: 2D demo trains attention and max (tiles) in place of mean (D79), like the other demos;
   light-tested (8 samples, batch 4: 1.47 GiB, 2.1 s/step).
+- Preliminary demo results on the main server deleted (`/scratch/$USER/cmpool-demos/results`,
+  `test-results`, `run_all.log`); datasets and `test-*` subsets kept.
+- Paper venue decided after the release (D80).
+- Done: public docs, code comments and tests no longer cite decision IDs, milestones or
+  `docs/experiments/` (stale passages rewritten: winner dedup, open questions). Left:
+  `demos/run_all.sh` and `run_all.sbatch` cite `docs/experiments/demos.md` (step 9 plan).
+- Next while the demos run: refresh the step 9 plan, packaging check, user-docs pass,
+  results write-up prep.
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

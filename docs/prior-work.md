@@ -112,7 +112,7 @@ recomputing the halo overlap.
 
 Checked 2026-12-07: `cmpool` is not on PyPI. GitHub has a few empty or personal repositories
 named `cmpool`, one a C memory-chunk allocator ("C memory pool"), none in machine learning.
-No clash; the name stays (D66). Alternatives considered (all free on PyPI): tilepool,
+No clash. Alternatives considered (all free on PyPI): tilepool,
 flatpool, recompool, winnerpool, vastpool, longpool, farpool, maxtile, constpool, anysize.
 
 ## References

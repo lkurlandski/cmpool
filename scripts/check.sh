@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local check script (D32): lint, format, types, tests.
+# Local check script: lint, format, types, tests.
 #   scripts/check.sh            CPU tests
 #   scripts/check.sh --gpu      + GPU tests
 #   scripts/check.sh --all      + GPU and slow tests, thorough hypothesis profile

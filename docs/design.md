@@ -1,6 +1,7 @@
 # Design spec
 
-Status: draft. Everything here is open to revision; record changes in `decisions.md`.
+How cmpool works inside, for readers who want the details and for contributors. For how to use
+it, see `guide.md`; for what it does not support, `limits.md`.
 
 ## 1. Problem
 
@@ -12,35 +13,35 @@ k * R), independent of T.
 
 ## 2. Terminology
 
-- **Body**: an `nn.Module` (D20) mapping `(B, C_in, *S_in) -> (B, C_out, *S_out)` that satisfies the
-  body contract (see `body-validation.md`). Input is always channels-first `(B, C, *spatial)` (D18).
+- **Body**: an `nn.Module` mapping `(B, C_in, *S_in) -> (B, C_out, *S_out)` that satisfies the
+  body contract (see `body-validation.md`). Input is always channels-first `(B, C, *spatial)`.
   Token inputs use `(B, 1, N)` integer tensors, and the body itself squeezes, embeds and transposes.
   The embedding must stay inside the body, or its O(T*E) output would need grad.
 - **Geometry**: per spatial dim, receptive field `R`, total stride `S`, padding `(PL, PR)` and
-  `min_size` (D59). Output position `p` reads input window `[S*p - PL, S*p - PL + R)`, clipped to
+  `min_size`. Output position `p` reads input window `[S*p - PL, S*p - PL + R)`, clipped to
   the sample, and `num_outputs = floor((N + PL + PR - R + S) / S)` for `N >= min_size`. Unpadded
   bodies have `PL = PR = 0` and `min_size = R`: window `[S*p, S*p + R)`, `floor((N - R) / S) + 1`
   outputs. Every input slice for `n` consecutive outputs has length `S*(n - 1) + R` plus, when
   padded, the slack that puts its start on the stride grid (`_geometry.input_extent`; valid even
   when `R < S`).
 - **Tile**: a block of *output* positions processed together, plus the input slice (with halo)
-  needed to compute them. `tile_size` (D27) is given in input elements per spatial dim and rounded
-  down to whole output positions. The default (D72) is a tile of 2^20 input elements per sample
+  needed to compute them. `tile_size` is given in input elements per spatial dim and rounded
+  down to whole output positions. The default is a tile of 2^20 input elements per sample
   in 1D, 2048^2 in 2D and 384^3 in 3D, with each side at least 4 halos (`4 * (R - S)`) and one
   output's slice. For a padded body, a tile's slice starts on the stride grid (clipped at 0) and
-  the body's outputs next to the slice's artificial edges are cropped off (the exactness rule,
-  `docs/experiments/m9-padded-bodies.md`).
+  the body's outputs next to the slice's artificial edges are cropped off, so every kept output
+  equals the one the body gives on the whole sample.
 - **Winner**: `(b, c, position)` selected by the pooling op.
 - **Reference semantics**: the result of running the body + pooling naively, **per sample,
   unbatched**, on each sample's true (unpadded) extent. All equivalence tests compare against this.
 
 ## 3. Algorithm: constant-memory max pooling
 
-Max pooling has two algorithms (D77), chosen by `algorithm=`: the **window recompute** below,
+Max pooling has two algorithms, chosen by `algorithm=`: the **window recompute** below,
 and **tile checkpointing**, the dense reductions' algorithm (section 5) with a tile's top-k or
 grid-bin winners as its partial. The default is the window recompute; users pick tile
-checkpointing for wide bodies with large receptive fields, where the windows don't fit. No
-automatic choice (D78): a rule on memory alone (windows vs one tile's input) picked the slower
+checkpointing for wide bodies with large receptive fields, where the windows don't fit. There is
+no automatic choice: a rule on memory alone (windows vs one tile's input) picked the slower
 algorithm where the windows fit easily. Without grad, tile checkpointing is the search alone.
 
 **Tile checkpointing for max.** Each tile runs under non-reentrant checkpointing and returns its
@@ -67,12 +68,11 @@ holding winners (exact positions, but a third algorithm and one more forward).
    wins** (strict `>` when merging, in raster order). A compiled body gets the last tile per dim
    padded to the full tile shape and masked, so it only ever sees one tile shape (no recompiles);
    an eager body gets the last tile cut to the outputs it holds, which saves up to a tile of work
-   per dim (D53).
-3. **Gather**: collect the input windows for all winners. Shape: `(U, C_in, *R)`. By default `U =
+   per dim.
+3. **Gather**: collect the input windows for all winners. Shape: `(U, C_in, *R)` with `U =
    B*C_out*k` (`k = prod(G)` for a grid), a fixed size, so compile sees static shapes.
-   Deduplicating by `(b, position)` (channels often share winners) gives a smaller,
-   data-dependent `U`. It is an optimization to
-   benchmark, not part of the contract (D31, Proposed).
+   Winners are not deduplicated by `(b, position)`, though channels often share them: that
+   would give a smaller but data-dependent `U`.
 4. **Recompute** (grad enabled): run `f` on the gathered windows, where each produces exactly one
    output position (padded bodies: a few, of which the winner's is picked), and select channel `c`
    for each winner. Scatter into the output tensor. These
@@ -87,7 +87,8 @@ Notes:
   second term includes every intermediate layer kept for backward, not just the `U * C_in * prod(R)`
   gathered input. Both terms are independent of T. The full input may stay on host (CPU / pinned /
   memory-mapped). When R >> S (deep 2D bodies), winner windows overlap heavily, so recomputing each
-  one separately repeats work. Merging overlapping windows is a post-benchmark optimization (M8b).
+  one separately repeats work. Merging overlapping windows is a possible later optimization;
+  tile checkpointing avoids the repeat at the cost of a second forward of every tile.
 - Host input: tiles and winner windows are cut from `x` on the host, staged in pinned memory
   (torch's caching host allocator) when they are not already pinned and contiguous, and copied
   asynchronously. Where no autograd history is recorded (the search pass, and dense reductions
@@ -101,22 +102,22 @@ Notes:
 `lengths`: `(B,)` for 1D or `(B, ndim)` for N-d. Output position `p` is valid iff the body run on
 the sample alone has it: for an unpadded body, iff its window lies fully inside the sample's valid
 extent; for a padded body, `p < floor((L + A) / S)`, where the traced graph's masks make each
-padded op pad at the sample's own end (D60). A sample with no valid output position (shorter than
+padded op pad at the sample's own end. A sample with no valid output position (shorter than
 `min_size`) raises an error, unless the user passes `pad_value=`, which pads it to `min_size` with
-that value (D21). Top-k raises when a sample has fewer than
+that value. Top-k raises when a sample has fewer than
 `k` valid positions, matching `torch.topk`. Input past a sample's end is junk the result never
 depends on, not even its gradients when the junk is NaN or inf: the body reads it as `pad_value`
 (0 without one), since `0 * inf` in the backward of a layer that reads it would give NaN.
 
 ## 4. Pooling variants
 
-- **Global max (`k=None`)**, output `(B, C_out)`: The paper's case. M1.
+- **Global max (`k=None`)**, output `(B, C_out)`: the case of Raff et al.
 - **Top-k max** (`k=int`), output `(B, C_out, k)` even for `k=1`, sorted descending: Merge running
   top-k with tile top-k. `torch.topk` does not guarantee earliest-wins on ties, so each tile is
   sorted stably (local raster order agrees with global raster order within a tile) and the merge
-  breaks ties by position explicitly (D46).
+  breaks ties by position explicitly.
 - **Adaptive max grid** (`output_size=G`, an int or one per dim), output `(B, C_out, *G)`,
-  indices `(B, C_out, *G, ndim)` (D51): Bins follow PyTorch's adaptive pooling, per dim
+  indices `(B, C_out, *G, ndim)`: Bins follow PyTorch's adaptive pooling, per dim
   `start=floor(i*n/G)`, `end=ceil((i+1)*n/G)` over the sample's `n` valid output positions, so
   each sample gets its own bins. Neighboring bins overlap when `G` does not divide `n`, and a grid
   finer than the outputs repeats positions, both as in torch. Tiles straddle bins: the search
@@ -133,7 +134,7 @@ Top-k combined with adaptive grids is out of scope for now (passing both raises)
 ## 5. Dense reductions (chunked recompute)
 
 Gradients aren't sparse, so the winner trick doesn't apply. These reductions are associative,
-though, so each tile can be reduced to a small partial and the partials combined (D19):
+though, so each tile can be reduced to a small partial and the partials combined:
 
 - **Per tile**: a function that slices the *host* input, moves the slice to the device, runs the
   body, masks, and returns the tile's partial statistics `(B, C_out, ...)`. This runs under
@@ -149,19 +150,19 @@ though, so each tile can be reduced to a small partial and the partials combined
   is float32 (float64 for a float64 body). Summing millions of positions in bf16 loses too much.
 - **Attention pooling** (`cmpool.AttentionPool(C)`): one learned query `q` of size C; position
   `p` scores `q . h_p`, and the output is the softmax-weighted sum of `h_p` over the sample's valid
-  positions. `q` starts at zero, so the pool starts as mean pooling (D47).
+  positions. `q` starts at zero, so the pool starts as mean pooling.
 
 There's no custom `autograd.Function`, so AMP, DDP and compile work as for any checkpointed model.
-The checkpoints don't replay the RNG state (D48), since bodies hold no randomness; dropout could be
+The checkpoints don't replay the RNG state, since bodies hold no randomness; dropout could be
 supported here later by turning that back on. Cost: about 2x forward
 compute. Memory: one tile's activations plus `O(num_tiles * B * C_out)` partials. That's
 near-constant, not strictly constant, but the partials are negligible next to one tile's
-activations. This supersedes the custom-Function design (D17).
+activations.
 
 ## 6. Public API
 
 The public names are those in `cmpool.__all__` plus `cmpool.functional`; every other module is
-private (D64).
+private.
 
 ```python
 import cmpool
@@ -173,14 +174,14 @@ values = cmpool.functional.max_pool(
     *,
     geometry=None,               # cmpool.Geometry; inferred by static analysis if None
     strict=True,                 # False: allow ops static analysis can't follow; probes check
-    traced=False,                # run the traced graph; required for padded bodies (D62)
+    traced=False,                # run the traced graph; required for padded bodies
     k=None,                      # None: global max; int: top-k (adds a k axis)
     output_size=None,            # adaptive grid; None -> global
     lengths=None,                # (B,) or (B, ndim)
     pad_value=None,              # pad too-short samples to min_size; None -> error
     tile_size=None,              # input elements per dim (rounded down); None -> heuristic
     compile_options=None,        # None: follow caller's compile; dict: always; False: never
-    algorithm="windows",         # or "tiles" (section 3, D77, D78)
+    algorithm="windows",         # or "tiles" (section 3)
     return_indices=False,
 )  # -> Tensor, or (Tensor, Tensor) if return_indices
 
@@ -224,23 +225,23 @@ for chunk in source:               # chunk: (B, C_in, t), arbitrary t, any devic
 values, idx = stream.result(return_indices=True)   # as pool(x); idx are global positions
 ```
 
-The compute device is that of the body's first parameter or buffer, else that of `x` (D65).
+The compute device is that of the body's first parameter or buffer, else that of `x`.
 
 **Indices** are int64 positions in output space, shape `(B, C_out[, k | *G], ndim)`. The `ndim`
-axis is never squeezed, so 1D has a trailing axis of size 1 (D22). Use `geometry.input_window` to
+axis is never squeezed, so 1D has a trailing axis of size 1. Use `geometry.input_window` to
 map them to input ranges.
 
 ## 7. Streaming inference
 
 A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces),
-created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.Stream`, D49). It runs under
+created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.Stream`). It runs under
 `no_grad` only and supports 1D only (streams are inherently 1D). A `MaxPool` with `output_size`
-cannot stream: its bins depend on the total length (D51).
+cannot stream: its bins depend on the total length.
 
 - `update(chunk)` copies the chunk into a device buffer of one full tile (blocking copies, so the
   caller may reuse a pinned chunk buffer). Each time the buffer is full the body runs on it, the
   outputs fold into a running state (top-k winners via the same merge as the search pass, or a
-  reduction partial via `reductions.merge`), and the input the next tile shares with it (`R - S`
+  reduction partial via `_reductions.merge`), and the input the next tile shares with it (`R - S`
   elements of halo, unpadded) moves to the front. Tile starts follow `_geometry.input_slice`, as in
   the pool. With `S > R` the next tile starts past the received input and the gap is skipped.
   The body sees one input shape, so a compiled body compiles once.
@@ -263,11 +264,11 @@ cannot stream: its bins depend on the total length (D51).
 
 - **Data parallel (DDP)**: must just work with the pool inside a DDP-wrapped model. The search pass
   produces no grads, and only the recompute (or the checkpointed dense-reduction tiles) touches
-  parameter grads. Test early.
-- **Tile parallel** (one huge sample across devices): split the search pass's tiles across devices
-  or ranks, each with a parameter replica. All-gather the small `(values, indices)` per rank, merge,
-  then recompute on one device. The API is still open: maybe `devices=[...]` within a process, plus
-  a `process_group=` variant.
+  parameter grads. A 2-process test checks it.
+- **Tile parallel** (one huge sample across devices; not built, an idea for later): split the
+  search pass's tiles across devices or ranks, each with a parameter replica. All-gather the small
+  `(values, indices)` per rank, merge, then recompute on one device. The API is still open:
+  maybe `devices=[...]` within a process, plus a `process_group=` variant.
 
 ## 9. Testing strategy
 
@@ -282,28 +283,28 @@ cannot stream: its bins depend on the total length (D51).
   stays below ~1.1 with input kept on the host.
 - **Streaming**: matches the non-streaming result for random chunkings.
 - **DDP**: 2-process CPU (gloo) test that gradients match single-process.
-- **compile** (from M1, D25): a model containing the pool runs under `torch.compile` and matches
+- **compile**: a model containing the pool runs under `torch.compile` and matches
   eager; inputs of different lengths don't trigger a recompile each time (bounded recompile count).
 
 ## 10. torch.compile and autocast integration
 
-Critical requirements (D25, D41). Settled by the M0 experiment (`docs/experiments/m0-compile.md`,
-D42):
+Both are first-class: a model containing a pool compiles and runs under autocast like any other.
+How:
 
 - Search and recompute run as ordinary eager code behind `torch.compiler.disable`. The caller's
   compiled graph breaks at the pool. Tracing the loop makes dynamo unroll it and recompile per
   input length; `while_loop` needs the whole input on device.
 - A compiled body always sees one tile shape (every tile padded to full size, even for inputs
-  smaller than one tile; eager bodies get a cut last tile instead, D53) and one recompute shape
+  smaller than one tile; eager bodies get a cut last tile instead) and one recompute shape
   (`U = B*C_out*k`): two graphs per batch size, no recompiles across input sizes. Users keep
   batch sizes fixed and run a ragged last batch uncompiled (e.g.
-  `torch.compiler.set_stance("force_eager")`) (D43).
+  `torch.compiler.set_stance("force_eager")`).
 - The body runs through a small function `_call(body, x)`. Each body gets its own copy of it (a
   fresh code object) per options set, so each body has its own dynamo `recompile_limit` budget
   instead of all pools sharing one. Copies live in a weak map keyed by the body; nothing is
-  stored on the module (clean state_dict, deepcopy-safe) (D43).
-- `compile_options` (on `max_pool`, `reduce` and the modules): `None` (default) compiles the body with
-  default options when the caller is being compiled. The traced part of `forward` evaluates
+  stored on the module (clean state_dict, deepcopy-safe).
+- `compile_options` (on `max_pool`, `reduce` and the modules): `None` (default) compiles the body
+  with default options when the caller is being compiled. The traced part of `forward` evaluates
   `torch.compiler.is_compiling()` (constant `True` under dynamo, `False` in eager) and passes it
   into the disabled region. A dict always compiles with those options (use it for non-default
   `mode` / `backend`, or when the pool is nested somewhere dynamo does not trace, such as a
@@ -317,11 +318,10 @@ D42):
   `reduce` checkpoints each tile itself.
 - Dense reductions: the body has one graph (the tile shape). Its backward recompute must run the
   same compiled graph as the forward; a body whose dynamo guards change in between (e.g. it
-  mutates Python state) makes the checkpoint raise a metadata mismatch (D48).
+  mutates Python state) makes the checkpoint raise a metadata mismatch.
 
 ## 11. Open questions
 
-1. Tile-parallel API shape (if that idea is picked, D63).
-2. ~~Exact support for internally padded bodies (D28).~~ Built in M9 (D59-D62, `traced=True`).
-3. Dropout in max-pool bodies: rejected for now (D16); revisit if a sound approach turns up.
-4. ~~Whether to keep winner deduplication.~~ No, for now (D58).
+1. Tile-parallel multi-GPU (section 8): the API shape, if it is built.
+2. Dropout in max-pool bodies: rejected for now. The search and the recompute would need the
+   same mask, e.g. one seeded per position.

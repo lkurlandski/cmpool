@@ -1,5 +1,5 @@
 """
-Naive reference semantics (D14): per-sample, unbatched, fully materialized.
+Naive reference semantics: per-sample, unbatched, fully materialized.
 
 This is the oracle for every equivalence test and for `cmpool.verify`.
 It is deliberately simple. Do not optimize it.
@@ -110,7 +110,7 @@ def reference_max_pool(
     """
     Global, top-k or adaptive-grid max pooling over `body`, computed naively one sample at a time.
 
-    Ties go to the earliest position in raster order (D15).
+    Ties go to the earliest position in raster order.
 
     Args:
         body: Maps (1, C_in, *n) to (1, C_out, *m).
@@ -121,7 +121,7 @@ def reference_max_pool(
             pooling (bins as in `torch.nn.AdaptiveMaxPool*d`). Excludes `k`.
         lengths: (B,) or (B, ndim) valid extents. None means full extent.
         pad_value: Pad samples shorter than `geometry.min_size` to it with this
-            value (requires `geometry`). If None, short samples raise (D21).
+            value (requires `geometry`). If None, short samples raise.
         geometry: If given, short samples are detected before running the body.
 
     Returns:

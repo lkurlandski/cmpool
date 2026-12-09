@@ -153,7 +153,7 @@ There are three kinds:
    (measured on dense reductions). Max pooling with `"tiles"` is thus slower than the window
    recompute wherever the windows fit (3D example in guide section 1).
 6. **No automatic choice of max pooling's algorithm.** Pick `"tiles"` yourself when the
-   windows run out of memory (D78).
+   windows run out of memory.
 7. **The default tile trades a little speed for memory.** It is the smallest tile within 1.2x
    of the fastest on the benchmark bodies, so a larger `tile_size` can be up to about 20% faster
    on those bodies, and more on bodies that differ from them. Try a few sizes for your body.

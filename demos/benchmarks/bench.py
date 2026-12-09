@@ -16,7 +16,7 @@ Time is the median wall time of the measured steps after warmup; memory is the
 step's peak device memory above what was allocated before it. After an OOM a
 method skips the larger sizes.
 
-Benchmarks run on one free GPU (D55): no other process on it and no load. By
+Benchmarks run on one free GPU: no other process on it and no load. By
 default the script picks the first free GPU and refuses to run if there is none;
 other GPUs may be busy.
 
@@ -118,7 +118,7 @@ DEFAULT_SIZES = {
 }
 
 ################################################################################
-# Free GPU (D55)
+# Free GPU
 ################################################################################
 
 

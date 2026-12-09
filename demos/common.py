@@ -1,5 +1,5 @@
 """
-Shared parts of the real-data demos (D70): data, the methods compared, training and results.
+Shared parts of the real-data demos: data, the methods compared, training and results.
 
 Data layout, written by each demo's prepare.sh: DATA_DIR/index.csv with columns `id`, `split`
 (train or test), `file` (an .npy array of shape (*spatial), relative to DATA_DIR) and one column

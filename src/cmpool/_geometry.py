@@ -1,11 +1,11 @@
 """
 Framework-free geometry: receptive fields, strides, padding, windows and tiling.
 
-Must not import torch (D2). All values are tuples with one entry per spatial dim.
+Must not import torch. All values are tuples with one entry per spatial dim.
 
 Output position p reads the input window
 [stride * p - pad_left, stride * p - pad_left + receptive_field), clipped to the
-input (D59). Positions outside the input are padding: a padded layer adds them at
+input. Positions outside the input are padding: a padded layer adds them at
 the edges of whatever it is given, so a tile's input slice starts on the stride
 grid and its outputs next to artificial edges are dropped (`input_slice`).
 """
@@ -212,7 +212,7 @@ def crop(
 ) -> Geometry:
     """
     Geometry of a constant crop x[..., left : N - right], which acts like a
-    stride-1 kernel of size left + right + 1 (D24).
+    stride-1 kernel of size left + right + 1.
     """
     a = _as_tuple(left, ndim, "left")
     b = _as_tuple(right, len(a), "right")
@@ -397,7 +397,7 @@ class TilePlan:
     Args:
         geometry: Body geometry.
         input_size: Input size per spatial dim.
-        tile_size: Tile size in input elements per dim (D27).
+        tile_size: Tile size in input elements per dim.
     """
 
     geometry: Geometry

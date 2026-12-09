@@ -787,7 +787,7 @@ def test_compile_with_inductor_on_gpu_matches_eager(monkeypatch) -> None:
 
 @pytest.mark.gpu
 def test_reduce_overhead_captures_cuda_graphs_around_the_pool() -> None:
-    # The caller's graphs on either side of the pool still run as CUDA graphs (D42).
+    # The caller's graphs on either side of the pool still run as CUDA graphs.
     torch.compiler.reset()
     layers = [(5, 2, 1), (3, 1, 1)]
     net = _Net(_body(layers, 2, 0).float(), _geometry(layers), 4, tile_size=64).cuda()

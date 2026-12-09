@@ -9,7 +9,7 @@ accepted; anything else raises a `ValueError` naming the module path, the reason
 and a fix. Values not derived from the input (parameters, constants) are
 evaluated for real, so their shapes can be checked when they meet the input.
 
-Padded layers (D59-D62) are accepted only with `traced=True`. The pool then runs
+Padded layers are accepted only with `traced=True`. The pool then runs
 a copy of the traced graph (`Analysis.graph`) instead of the body's `forward`:
 in front of each padded op it sets the op's input past each sample's end to the
 op's pad value (`_mask_end`), so a tile that runs past a sample's end behaves as

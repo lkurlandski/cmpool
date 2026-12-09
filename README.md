@@ -124,10 +124,6 @@ made; `cmpool.verify` catches what static analysis cannot.
 
 ## Development
 
-```
-uv sync                   # install
-scripts/check.sh          # lint, types, CPU tests
-scripts/check.sh --gpu    # ... plus GPU tests
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md): setup, checks, principles and code style.
 
 License: BSD-3-Clause.

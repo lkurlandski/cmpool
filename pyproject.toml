@@ -64,6 +64,7 @@ include = [
     "/README.md",
     "/LICENSE",
     "/CHANGELOG.md",
+    "/CONTRIBUTING.md",
     "/CITATION.cff",
 ]
 

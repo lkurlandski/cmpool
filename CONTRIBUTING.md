@@ -32,10 +32,22 @@ Cases, options and the current results: [demos/benchmarks/README.md](demos/bench
 
 Real-data demos in 1D, 2D and 3D: [demos/README.md](demos/README.md).
 
-## Releases
+## Branches and releases
 
-Work happens on `main`. To release, update the version in `pyproject.toml`, `CITATION.cff` and
-`CHANGELOG.md`, commit, then tag and push:
+`main` always works. Build each feature on its own branch and merge it into `main` once
+`scripts/check.sh` passes:
+
+```
+git switch -c my-feature main
+# ... commits ...
+git switch main
+git merge my-feature
+git push origin main
+git branch -d my-feature
+```
+
+To release, update the version in `pyproject.toml`, `CITATION.cff` and `CHANGELOG.md` on `main`,
+commit, then tag and push:
 
 ```
 git tag vX.Y.Z

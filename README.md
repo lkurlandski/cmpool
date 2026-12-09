@@ -118,7 +118,7 @@ made; `cmpool.verify` catches what static analysis cannot.
 ## Documentation
 
 - [User guide](docs/guide.md) and [limits](docs/limits.md).
-- Design: [algorithm and API](docs/design.md), [what makes a valid body](docs/body-validation.md).
+- Design: [how it works](docs/design.md), [what makes a valid body](docs/body-validation.md).
 - [Prior work](docs/prior-work.md): what cmpool takes from where.
 - [Benchmarks](demos/benchmarks/README.md) and demos in `demos/`.
 

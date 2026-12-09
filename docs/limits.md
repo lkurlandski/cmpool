@@ -78,7 +78,7 @@ There are three kinds:
    reductions, max pooling with `algorithm="tiles"`; e.g. an optimizer step in between): the
    backward recomputes each tile with the new weights, as with any activation checkpointing, so
    the gradients are wrong. Max pooling's window recompute keeps its activations and raises as
-   plain autograd does. `algorithm="auto"` can pick either (guide section 1).
+   plain autograd does.
 
 ## 3. Numerics
 

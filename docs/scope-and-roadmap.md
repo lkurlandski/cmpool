@@ -106,6 +106,9 @@ progress are in `status.md`.
 
 ## Ideas (not commitments)
 
+Drafted as GitHub issues in `docs/experiments/issues-draft.md` (with design notes moved out of
+`design.md`), to open once the repository is public.
+
 Possible directions after the first release (D63). None is in scope until the maintainer picks
 it; the real-world demos in the release work should show which ones matter. Roughly by expected
 value:

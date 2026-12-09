@@ -28,6 +28,16 @@ uv run --group demos python -m demos.summarize /scratch/$USER/cmpool-demos/resul
 sizes (`benchmarks/plot.py` draws the curves): cmpool's memory stays flat while naive's and
 checkpointing's grow with the input.
 
+## Results
+
+<!-- Pending: the runs on one NVIDIA GH200 (96 GB). Per demo, from `demos/run_all.sh`:
+     the table from `python -m demos.summarize RESULTS_DIR`, the scaling figure
+     (`RESULTS_DIR/scaling/<demo>.png`), and two or three findings: cmpool's memory vs naive
+     and checkpoint at full size (OOM or not), max vs attention, and the accuracy cost of the
+     naive run on a cropped or downscaled input. -->
+
+Pending.
+
 To adapt a demo to another task, copy its `train.py`: a body (an `nn.Sequential` of stages)
 and a `common.Spec`; any data in the `index.csv` layout of `common.py` works.
 

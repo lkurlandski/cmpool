@@ -49,7 +49,11 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
   3.13, torch 2.15.0): the sdist's tests pass (542 CPU); `twine check` passes. At hosting:
   project URLs, `CITATION.cff` date and URL, README links made absolute (PyPI breaks the
   9 relative ones).
-- Next while the demos run: user-docs pass, results write-up prep.
+- Done: user-docs pass. README and guide mention `algorithm="tiles"`, the 2048^2 default
+  tile, the benchmark memory figures, `Reduce` streams; every code example in both runs.
+- Done: results prep. `demos/summarize.py` adds accuracy, AUC by epoch (reset on a rerun) and
+  eval memory (tested on synthetic records); `demos/README.md` has a pending Results section.
+  When the tigris runs finish: copy `results/` here, summarize, plot, write up.
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

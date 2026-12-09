@@ -1,7 +1,7 @@
-# Body validation spec
+# Body validation
 
-Goal: users can know what a valid body is, and the library
-refuses bodies it can't trust instead of returning wrong answers.
+What makes a body valid, and how cmpool checks it: it refuses a body it can't trust rather than
+return wrong answers. For the cases it cannot detect, see `limits.md`.
 
 ## 1. The contract
 
@@ -84,7 +84,7 @@ padded ResNet block (`3x3 p1 -> 3x3 p1` plus identity, or with a strided `1x1` s
   indexing the batch axis
 - **Position-dependent** (Reject): code that uses the input's spatial size (e.g. `arange` over
   it, size-dependent slicing), constants that vary along a spatial axis (positional embeddings)
-- **Stochastic** (Reject (v1)): random ops; functional `F.dropout`/`F.batch_norm` (their mode
+- **Stochastic** (Reject): random ops; functional `F.dropout`/`F.batch_norm` (their mode
   can't be checked; use the modules). `Dropout*`/`BatchNorm*` modules are recorded and must be in
   eval mode at every forward (section 5)
 - **Padded without `traced=True`** (Reject): any of the padded ops above; the error names the flag

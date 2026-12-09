@@ -41,10 +41,16 @@ section exists. Re-grep before the move: `\bD[0-9]{1,2}\b`, `\bM[0-9]{1,2}[ab]?\
 1. Done (2026-12-09): the local `main` was renamed `dev` (upstream unset; `origin/main` still
    holds the old history until it is replaced).
 2. Clean up the public files on `dev`, in small commits (list below and "Cleanup" further on).
-3. Create `main` with `git switch --orphan main`, add only the public files from `dev`, one
-   commit. Rebuild the sdist and check it holds no development material.
-4. Each later release: copy the public files from `dev` onto `main` (`git checkout dev --
-   PATHS`), one commit per release. The branches never merge.
+3. Create `main` with `git switch --orphan main`, `git rm -rf .`, then fill it with
+   `scripts/release-tree.sh` (an allowlist of public paths; export to a scratch directory and
+   copy in), one commit. Rebuild the sdist and check it holds no development material.
+4. Each later release: the same export from `dev` onto `main`, one commit per release (files
+   deleted on `dev` must be deleted on `main` too: replace the tree, don't overlay). The
+   branches never merge.
+
+Dry run (2026-12-09, `dev` at c777a72): 92 files exported; no broken links or references to
+development files in them; `scripts/check.sh` passes in the exported tree (542); the sdist
+holds the package, tests and public docs only.
 5. GitHub: push `dev`; replace `origin/main` with the new `main` (force push, maintainer's
    call); make `main` the default branch. The tigris clone then tracks `dev`.
 

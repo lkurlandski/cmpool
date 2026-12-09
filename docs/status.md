@@ -2,60 +2,48 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-08)
+## Now (2026-12-08): waiting for the demo runs on tigris
 
-The overnight run (steps 6-9, commits f6d6a10..88ff9f0) is done; its plan and morning report
-are in git history. The maintainer answered its questions the same day: D67-D72.
+Release steps 1-6 and 8 are done; step 7 (demos) is running; step 9 is planned. Details of
+finished work are in git history (commits up to ca8fdd0) and the sections below.
 
-- Done: D68 tile sweep (`docs/experiments/d68-tile-sweep.md`); new default tiles 2^20 (1D),
-  2048^2 (2D), 384^3 (3D) (D72); version 0.1.0, author in pyproject and CITATION.cff (D71).
-- Defaults changed again to powers of two (2048^2 in 2D, 384^3 in 3D); 2D and 3D benchmarks
-  rerun on GPU 2 (commit c9a287a), docs updated. `bench.py` now sets the CUDA device (it used
-  to open a context on GPU 0 too when run with `--gpu N`).
-- Demos implemented (D70, D73, D74): `demos/genome1d` (BV-BRC E. coli AMR, Basset),
-  `demos/mammogram2d` (CBIS-DDSM, ResNet-18), `demos/ct3d` (LIDC-IDRI, r3d_18), shared code in
-  `demos/common.py`, data scripts `demos/*/prepare.sh` and `demos/tcia.sh`, runner
-  `demos/run_all.sh`, table `demos/summarize.py`. Synthetic demos removed. Light-tested on
-  subsets; setup, findings and the ~19 h plan in `docs/experiments/demos.md`. Library fix:
-  traced bodies on ragged uint16 input (`fill_beyond`). After review (D75): 2D mean pooling in
-  place of max, LIDC median-rating labels, `demos/scaling.py` (memory vs input size), one
-  generic `common.main(spec)` for all demos.
-- Data in `/scratch/$USER/cmpool-demos/` (D73), all three prepared on 2026-12-08: genome1d
-  8,664 genomes, mammogram2d 3,032 images, ct3d 769 labelled scans. Test subsets in
-  `/scratch/$USER/cmpool-demos/test-*` (delete when done).
-- Demo run moved to tigris (SLURM, GH200; setup in `docs/workflow.md`): venv built, checks
-  pass there; the three prepared datasets copied from the main server's scratch. The partial
-  results from the main server are not used: every run is redone on tigris, for consistent
-  statistics. Job script `demos/run_all.sbatch` (one GH200, wraps `run_all.sh`; one job per
-  demo, 5 CPUs, 64 GB, time 1.5x the L40S estimate); each demo smoke-tested there (4 samples,
-  1 epoch). `run_all.sh` no longer leaves `.done` markers: a rerun redoes every run. The
-  maintainer submits the jobs.
-- Done: max pooling by tile checkpointing, `algorithm="windows"` (default) or `"tiles"` (D77,
-  D78: no automatic choice); guide section 1 on how each algorithm saves memory, limits and
-  design updated. ResNet-18 to `layer4`, 2 x 12 Mpx, bf16: tiles 0.70 GiB, 0.64 s (mean 0.70
-  GiB, 0.67 s); windows OOM. Benchmarks keep the window default, so their results stay valid.
-- Done: 2D demo trains attention and max (tiles) in place of mean (D79), like the other demos;
-  light-tested (8 samples, batch 4: 1.47 GiB, 2.1 s/step).
-- Preliminary demo results on the main server deleted (`/scratch/$USER/cmpool-demos/results`,
-  `test-results`, `run_all.log`); datasets and `test-*` subsets kept.
-- Paper venue decided after the release (D80).
-- Done: public docs, code comments and tests no longer cite decision IDs, milestones or
-  `docs/experiments/` (stale passages rewritten: winner dedup, open questions). Left:
-  `demos/run_all.sh` and `run_all.sbatch` cite `docs/experiments/demos.md` (step 9 plan).
-- Done: step 9 plan refreshed (`docs/experiments/step9-dev-material-plan.md`): new demos,
-  GitHub remote, and the notes in `main`'s history become public with the repository.
-- Done: packaging check. sdist include patterns anchored at the root (`README.md` also
-  matched the demo READMEs); CHANGELOG lists `algorithm=`. Wheel in a clean venv (Python
-  3.13, torch 2.15.0): the sdist's tests pass (542 CPU); `twine check` passes. At hosting:
-  project URLs, `CITATION.cff` date and URL, README links made absolute (PyPI breaks the
-  9 relative ones).
-- Done: user-docs pass. README and guide mention `algorithm="tiles"`, the 2048^2 default
-  tile, the benchmark memory figures, `Reduce` streams; every code example in both runs.
-- Done: results prep. `demos/summarize.py` adds accuracy, AUC by epoch (reset on a rerun) and
-  eval memory (tested on synthetic records); `demos/README.md` has a pending Results section.
-  When the tigris runs finish: copy `results/` here, summarize, plot, write up.
-- Before the first push: the dev-material move (D71,
-  `docs/experiments/step9-dev-material-plan.md`), notes branch private.
+**Waiting on**: the three demo jobs on tigris (`demos/run_all.sbatch`, one GH200 each; the
+maintainer submitted them). Results land in tigris's `/scratch/$USER/cmpool-demos/results/`
+(`<demo>.jsonl`, `<demo>-<run>.log`, `scaling/<demo>.json`, `slurm-<job>.out`). Setup and
+plan: `docs/workflow.md` (tigris), `docs/experiments/demos.md` (runs, estimates: genome1d
+~6.6 h, mammogram2d ~4.2 h, ct3d ~8.2 h on an L40S). The main server holds no results (the
+preliminary ones were deleted); datasets and `test-*` subsets in `/scratch/$USER/cmpool-demos/`
+are kept.
+
+**Next, when the jobs finish** (ask the maintainer to confirm they did, or check the logs):
+
+1. Check each job ended cleanly (`slurm-*.out`, any `FAILED` in `run_all.sh` output, OOM
+   records that were not expected: naive/checkpoint at full size may OOM by design).
+2. Copy the results to the main server, e.g. `/scratch/$USER/cmpool-demos/results-tigris/`.
+   Summarize with the current `demos/summarize.py` (the tigris checkout may predate ca8fdd0,
+   which added accuracy, AUC by epoch, eval memory): `uv run --group demos python -m
+   demos.summarize DIR`; plot with `uv run --with matplotlib python demos/benchmarks/plot.py
+   DIR/scaling` (if the job's own plotting failed, e.g. no network on the node).
+3. Write up: the pending Results section in `demos/README.md` (its HTML comment lists what
+   goes in: table, scaling figure, findings on memory, max vs attention, the cost of
+   cropping/downscaling for naive). Setup notes and estimates vs actual in
+   `docs/experiments/demos.md`. Then point `demos/run_all.sh`'s comment to `demos/README.md`
+   instead of `docs/experiments/demos.md`.
+4. Review with the maintainer; then step 9 (dev-material move, plan in
+   `docs/experiments/step9-dev-material-plan.md`), then hosting items.
+
+**Open decisions for the maintainer**:
+
+- Visibility of the dev notes: `main`'s history (already on GitHub, `origin`) holds them, so a
+  public repo with kept history publishes them; the alternative is a rewritten public copy
+  (step 9 plan, "Visibility of the notes").
+- `docs/style.md` -> `CONTRIBUTING.md`, roadmap "Ideas" -> issues (step 9 plan).
+- Hosting: project URLs in `pyproject.toml`, `CITATION.cff` date and URL, README links made
+  absolute (PyPI breaks the 9 relative ones), hosted CI or not.
+- Paper venue: after the release (D80).
+
+Unpushed: the commits on `main` from 5589723 on (`git log origin/main..main`). Never push without
+asking.
 
 ## Current milestone: release work (D63)
 

@@ -31,3 +31,13 @@ Cases, options and the current results: [demos/benchmarks/README.md](demos/bench
 ## Demos
 
 Real-data demos in 1D, 2D and 3D: [demos/README.md](demos/README.md).
+
+## Releases
+
+Work happens on `main`. To release, update the version in `pyproject.toml`, `CITATION.cff` and
+`CHANGELOG.md`, commit, then tag and push:
+
+```
+git tag vX.Y.Z
+git push origin main vX.Y.Z
+```

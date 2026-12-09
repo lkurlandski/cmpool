@@ -47,6 +47,12 @@ algorithms, limitations) plus docstrings; `docs/guide.md` and `docs/limits.md` r
 `design.md`, `body-validation.md`, `prior-work.md` dev-only; `CONTRIBUTING.md` only how to run
 checks, benchmarks, demos; `CITATION.cff` without Raff et al. (credited in docstrings).
 
+**`main` created locally** (2026-12-09): orphan, one commit "cmpool 0.1.0" (0372aa5), the 87
+files `scripts/release-tree.sh` exports from `dev` at 39aff0d; no AI indicators (no
+Co-Authored-By lines on `main`, maintainer's rule). The maintainer is reviewing it. Until it
+is pushed, rebuild it rather than stacking commits: export from `dev`, `git switch main`,
+`git rm -rq .`, copy the export in, `git commit --amend`. Not pushed.
+
 **Open decisions for the maintainer**:
 
 - Review the issue drafts; when to open them.

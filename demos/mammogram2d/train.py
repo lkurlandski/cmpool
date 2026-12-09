@@ -7,7 +7,7 @@ The body is an ImageNet-pretrained ResNet-18 through `layer4` (receptive field 4
 with its first conv summed to one input channel and BatchNorm frozen; its padded convs need
 `traced=True`. Its outputs are attention- or max-pooled over the whole image. Max pooling uses
 cmpool's tile checkpointing (`algorithm="tiles"`): the window recompute, one 435^2 window per
-channel per image, would run out of memory (docs/guide.md section 1).
+channel per image, would run out of memory (README, "How it works").
 
 Data: demos/mammogram2d/prepare.sh. Run (from the repository root):
     uv run --group demos python -m demos.mammogram2d.train --gpu 0 [--method naive]

@@ -1,5 +1,5 @@
 """
-Static analysis of bodies (body-validation.md section 2).
+Static analysis of bodies (torch.fx): prove a body local and infer its geometry.
 
 The body is traced with torch.fx and its graph is interpreted abstractly. Each
 value derived from the input records which of its axes are the batch axis,

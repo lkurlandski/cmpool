@@ -1,5 +1,5 @@
 """
-Body validation (body-validation.md) beyond static analysis: empirical probes
+Body validation beyond static analysis: empirical probes
 and the end-to-end `verify` check.
 """
 
@@ -55,7 +55,7 @@ def probe(
     graph: nn.Module | None = None,
 ) -> bool:
     """
-    Run the empirical probes (body-validation.md section 3) on crops of `x`.
+    Run the empirical probes on crops of `x`.
 
     Checks, on the first two samples cropped to a few output positions per
     dim: output shapes match `geometry`; repeated calls agree (determinism);
@@ -231,7 +231,7 @@ def verify(
     winner indices (for a `MaxPool`) and gradients of a random linear loss
     with respect to the pool's parameters, and to `x` if it requires grad.
     Use it in your test suite; it reports rather than raises. It is the check
-    for what the pool cannot detect (docs/limits.md section 2), but only on
+    for what the pool cannot detect, but only on
     the inputs it is given, and in the body's current mode. Tolerances are
     elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
     precision, loosen them and expect a few index mismatches between

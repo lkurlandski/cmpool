@@ -56,11 +56,6 @@ packages = ["src/cmpool"]
 include = [
     "/src/cmpool",
     "/tests",
-    "/docs/guide.md",
-    "/docs/limits.md",
-    "/docs/design.md",
-    "/docs/body-validation.md",
-    "/docs/prior-work.md",
     "/README.md",
     "/LICENSE",
     "/CHANGELOG.md",

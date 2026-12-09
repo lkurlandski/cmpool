@@ -42,12 +42,14 @@ snippets run from a clean venv with the wheel; `CONTRIBUTING.md` drafted (needs 
 maintainer's review); `scripts/release-tree.sh` (allowlist export, dev only) with a passing
 dry run; roadmap ideas drafted as issues (`docs/experiments/issues-draft.md`).
 
-Left for after the results: `limits.md` 5.1 quotes memory from the preliminary demo runs
-(L40S); recheck against the tigris numbers in the write-up.
+Then (D82, maintainer's review): docs cut down to a skimmable README (features, API, usage,
+algorithms, limitations) plus docstrings; `docs/guide.md` and `docs/limits.md` removed;
+`design.md`, `body-validation.md`, `prior-work.md` dev-only; `CONTRIBUTING.md` only how to run
+checks, benchmarks, demos; `CITATION.cff` without Raff et al. (credited in docstrings).
 
 **Open decisions for the maintainer**:
 
-- Review the `CONTRIBUTING.md` draft and the issue drafts; when to open the issues.
+- Review the issue drafts; when to open them.
 - Hosting: project URLs in `pyproject.toml`, `CITATION.cff` date and URL, README links made
   absolute (PyPI breaks the 9 relative ones), hosted CI or not.
 - Paper venue: after the release (D80).

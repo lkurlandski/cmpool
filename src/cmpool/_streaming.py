@@ -1,5 +1,5 @@
 """
-Streaming inference (design.md section 7): pool a 1D input that arrives in chunks.
+Streaming inference: pool a 1D input that arrives in chunks.
 
 The stream assembles full tiles from the chunks, runs the body on each tile as
 soon as it is complete and folds the outputs into a running state (the top-k
@@ -48,7 +48,7 @@ class Stream:
     it with `update` and read the pooled result with `result`. Every sample in
     the batch receives the same chunks' lengths, so all samples have the same
     length; pool ragged inputs with one stream per sample. Runs under no_grad.
-    1D only; no adaptive grid (docs/limits.md section 1). Max-pool values come
+    1D only; no adaptive grid. Max-pool values come
     from the search pass, since there is no recompute.
     The result agrees with the pool's forward on the concatenated input,
     whatever the chunk boundaries, up to floating point rounding.

@@ -4,11 +4,13 @@ Constant-memory pooling over a local body: the functional core.
 Two algorithms. Tile checkpointing, for every op: each tile is reduced to
 small partials (max: its top-k or grid-bin candidates) under non-reentrant
 checkpointing, and the partials are combined with plain autograd; backward
-recomputes one tile at a time. The window recompute, for max only (design.md
-section 3): a search pass runs the body tile by tile under no_grad and keeps
-the running winners per (b, c), then the body runs with grad on just the
-winners' input windows. Peak device memory is one tile's activations, or one
-tile plus the winner windows, independent of the input size.
+recomputes one tile at a time. The window recompute, for max only, generalizes
+Raff et al., "Classifying Sequences of Extreme Length with Constant Memory
+Applied to Malware Detection", AAAI 2021: a search pass runs the body tile by
+tile under no_grad and keeps the running winners per (b, c), then the body
+runs with grad on just the winners' input windows. Peak device memory is one
+tile's activations, or one tile plus the winner windows, independent of the
+input size.
 """
 
 from __future__ import annotations
@@ -134,19 +136,23 @@ def max_pool(
     """
     Global, top-k or adaptive-grid max pooling over `body(x)` in constant memory.
 
-    Matches the reference semantics (design.md section 2): each sample is pooled
+    Matches running the body on each sample alone: each sample is pooled
     over its own valid extent (input past its end, even NaN or inf, changes
     neither values nor gradients), a NaN beats every number as in `torch.max`,
     and ties (NaNs included) go to the earliest position in raster order.
 
-    Every limit and rough edge is listed in docs/limits.md; the ones cmpool
-    cannot detect are repeated under the argument they concern. Check a pool
+    The window recompute (the default) is the method of Raff et al., AAAI 2021,
+    generalized to N-d tiles, top-k and grids, ragged batches and padded bodies.
+
+    Every limit and rough edge is listed in the README ("Limitations"); the ones
+    cmpool cannot detect are repeated under the argument they concern. Check a pool
     with `cmpool.verify` in your tests: it catches wrong results on its inputs.
 
     Args:
-        body: Valid body (body-validation.md) mapping (B, C_in, *n) to
-            (B, C_out, *m). Must be in a state where BatchNorm and Dropout are
-            in eval mode. NOT DETECTED (docs/limits.md section 2):
+        body: Valid body mapping (B, C_in, *n) to (B, C_out, *m): local (each
+            output position depends only on a bounded input window, the same
+            way everywhere), batch-independent and deterministic. BatchNorm and
+            Dropout must be in eval mode. NOT DETECTED:
             1. Static analysis runs once per body and is cached: a layer
                replaced or a Python attribute `forward` branches on changed
                afterwards is not re-checked (`traced=True` notices replaced
@@ -162,7 +168,7 @@ def max_pool(
             moved to the compute device, that of the body's first parameter
             or buffer (else that of `x`); `x` itself is never copied whole.
         geometry: Receptive field and stride of `body`. None infers them by
-            static analysis (body-validation.md); if given, they must match the
+            static analysis; if given, they must match the
             inferred ones. The analysis runs once per body and is cached.
         strict: If True, the body must be proven valid by static analysis. If
             False, operations the analysis cannot follow are allowed with a
@@ -180,8 +186,7 @@ def max_pool(
             `strict=False`. The graph is a snapshot, as with `torch.jit.trace`.
             cmpool raises on train/eval branches, attribute writes during
             tracing and hooks on the body module, and traces again when a
-            submodule, parameter or `forward` is replaced. NOT DETECTED
-            (docs/limits.md section 2):
+            submodule, parameter or `forward` is replaced. NOT DETECTED:
             1. A Python setting `forward` branches on, changed after the pool
                was made, is ignored: the traced branch keeps running. Make a
                new pool (`cmpool.verify` catches it on its inputs).
@@ -220,7 +225,7 @@ def max_pool(
             supported. Do not wrap the pool in activation checkpointing: it
             would re-run the search in backward.
         algorithm: How the pool saves memory when gradients are needed
-            (docs/guide.md, "How the pools save memory"). Both first find the
+            (README, "How it works"). Both first find the
             winners tile by tile. "windows": find them under no_grad, then run
             the body again with grad on each winner's receptive field:
             B * C_out * K windows (K = 1, k or prod(output_size)); fast when
@@ -394,10 +399,10 @@ def reduce(
     gradients, since backward recomputes the tiles with the new values. A
     compiled body whose guards change in between (it mutates Python state)
     raises in backward. The limits of `cmpool.functional.max_pool`'s `body`,
-    `strict` and `traced` apply too (docs/limits.md).
+    `strict` and `traced` apply too (README, "Limitations").
 
     Args:
-        body: Valid body (body-validation.md) mapping (B, C_in, *n) to
+        body: Valid body (see `max_pool`) mapping (B, C_in, *n) to
             (B, C_out, *m), with BatchNorm and Dropout in eval mode.
         x: Input of shape (B, C_in, *N) on any device; see
             `cmpool.functional.max_pool`.

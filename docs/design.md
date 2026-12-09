@@ -1,7 +1,7 @@
 # Design spec
 
 How cmpool works inside, for readers who want the details and for contributors. For how to use
-it, see `guide.md`; for what it does not support, `limits.md`.
+it, see the README, which also lists what it does not support.
 
 ## 1. Problem
 
@@ -54,7 +54,7 @@ merge graph per tile. The values are those of the tile kernels, so they equal th
 exactly; versus the window recompute they differ by float noise. Backward runs each tile again
 and picks its candidates again; a non-deterministic kernel can move a near-tie there, sending
 the gradient to a position whose value differs from the returned one by float noise (accepted,
-`limits.md`). Rejected alternative: a no-grad search, then checkpointed reruns of just the tiles
+README). Rejected alternative: a no-grad search, then checkpointed reruns of just the tiles
 holding winners (exact positions, but a third algorithm and one more forward).
 
 **Window recompute.** Given body `f`, input `x: (B, C_in, *N)` (any device), optional `lengths`:
@@ -162,7 +162,7 @@ activations.
 ## 6. Public API
 
 The public names are those in `cmpool.__all__` plus `cmpool.functional`; every other module is
-private. How to use them: `guide.md` and the docstrings. `max_pool` / `MaxPool` and `reduce` /
+private. How to use them: the README and the docstrings. `max_pool` / `MaxPool` and `reduce` /
 `Reduce` take the same options (geometry, `strict`, `traced`, `lengths`, `pad_value`,
 `tile_size`, `compile_options`); the modules add `check(x)` (the probes) and `stream()`.
 

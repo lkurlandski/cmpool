@@ -10,9 +10,10 @@ Public (stays on `main`; the sdist ships only what `pyproject.toml` lists, which
 excludes `demos/` and the development docs):
 
 - `src/`, `tests/`, `scripts/check.sh`, `pyproject.toml`, `uv.lock`, `LICENSE`, `README.md`,
-  `CHANGELOG.md`, `CITATION.cff`.
-- `docs/guide.md`, `docs/limits.md`, `docs/design.md`, `docs/body-validation.md`,
-  `docs/prior-work.md`.
+  `CHANGELOG.md`, `CITATION.cff`, `CONTRIBUTING.md`.
+- No `docs/` (D82): the README is the user documentation (features, API, usage, algorithms,
+  limitations) and the docstrings the reference. `docs/design.md`, `docs/body-validation.md`
+  and `docs/prior-work.md` stay on `dev` as development notes.
 - `demos/`: `README.md`, `common.py`, `scaling.py`, `summarize.py`, `tcia.sh`, `run_all.sh`,
   `genome1d/`, `mammogram2d/`, `ct3d/`, `benchmarks/` (code, README, results of the current
   run).

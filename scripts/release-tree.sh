@@ -11,7 +11,6 @@ cd "$(dirname "$0")/.."
 public=(
   .gitignore CHANGELOG.md CITATION.cff CONTRIBUTING.md LICENSE README.md pyproject.toml uv.lock
   scripts/check.sh src tests
-  docs/guide.md docs/limits.md docs/design.md docs/body-validation.md docs/prior-work.md
   demos/README.md demos/common.py demos/scaling.py demos/summarize.py demos/tcia.sh
   demos/run_all.sh demos/genome1d demos/mammogram2d demos/ct3d demos/benchmarks
 )

@@ -266,7 +266,7 @@ class Spec:
         tile_size: cmpool's tile for this body (input elements per spatial dim).
         pool, batch_size, lr, epochs: training defaults.
         algorithm: cmpool's max pooling algorithm for this body ("tiles" where the winner
-            windows would not fit; docs/guide.md section 1).
+            windows would not fit; README, "How it works").
     """
 
     name: str

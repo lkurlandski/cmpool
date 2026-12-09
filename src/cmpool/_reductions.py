@@ -1,5 +1,5 @@
 """
-Dense reductions over output positions (design.md section 5): sum, mean,
+Dense reductions over output positions (tile checkpointing): sum, mean,
 logsumexp and attention pooling.
 
 Each reduction splits into a per-tile partial, a merge of partials and a

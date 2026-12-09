@@ -1,7 +1,7 @@
 # Body validation
 
 What makes a body valid, and how cmpool checks it: it refuses a body it can't trust rather than
-return wrong answers. For the cases it cannot detect, see `limits.md`.
+return wrong answers. For the cases it cannot detect, see the README ("Limitations").
 
 ## 1. The contract
 
@@ -194,4 +194,4 @@ one guards and recompiles). cmpool checks what it can:
   reassigned `forward`, makes cmpool trace again; if the geometry changed, the pool raises.
 
 **Rough edges**: what cmpool cannot detect (settings and side effects in `forward`, and others
-that apply with or without `traced=True`) is listed in `limits.md`, section 2.
+that apply with or without `traced=True`) is listed in the README ("Limitations").

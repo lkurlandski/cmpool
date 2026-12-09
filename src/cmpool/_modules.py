@@ -31,10 +31,10 @@ class MaxPool(nn.Module):
     """
     Constant-memory global, top-k or adaptive-grid max pooling over `body`.
 
-    See `cmpool.functional.max_pool`. Limits and rough edges: docs/limits.md.
+    See `cmpool.functional.max_pool`. Limits and rough edges: README, "Limitations".
 
     Args:
-        body: Valid body (body-validation.md); registered as a submodule.
+        body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.
             Analyzed once, here: NOT DETECTED are changes made to it later
             (a replaced layer, a Python attribute `forward` branches on,
             including `self.training` with traced=False). Make a new pool
@@ -163,10 +163,11 @@ class MaxPool(nn.Module):
 
     def check(self, x: Tensor) -> None:
         """
-        Run the empirical probes (body-validation.md section 3) on `x` now.
+        Run the empirical probes on `x` now: output shape, receptive field,
+        tiling equivalence, batch independence and determinism.
 
         Useful in tests, and the only check of `@cmpool.local` declarations
-        and of random tensors made from constants (docs/limits.md section 2).
+        and of random tensors made from constants.
         With `strict=False` the probes also run by themselves on the first
         forward. Probes are evidence, not proof: behavior that depends on the
         data can pass them; `cmpool.verify` compares against the reference.
@@ -193,11 +194,11 @@ class Reduce(nn.Module):
     """
     Dense reduction (sum, mean, logsumexp or attention pooling) over `body` in
     near-constant memory. See `cmpool.functional.reduce`, including what it
-    cannot detect (parameters changed between forward and backward), and
-    docs/limits.md.
+    cannot detect (parameters changed between forward and backward), and the
+    README ("Limitations").
 
     Args:
-        body: Valid body (body-validation.md); registered as a submodule.
+        body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.
         op: "sum", "mean", "logsumexp", or a `cmpool.AttentionPool(C_out)`,
             which is registered as a submodule.
         geometry, strict, traced, pad_value, tile_size, compile_options: As

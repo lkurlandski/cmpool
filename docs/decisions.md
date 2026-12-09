@@ -440,3 +440,11 @@ review.
   release branch created without history (orphan), holding only cleaned-up public files, one
   commit per release. *Why:* the released branch must not carry development notes in its tree
   or its history; `dev` on GitHub keeps the real development history public.
+- **D82** (Accepted, the maintainer, 2026-12-09): the released documentation is the README plus
+  the docstrings. The README is skimmable: features, public API, short usage examples, a brief
+  section on the two algorithms, and the limitations enumerated (each also in its docstring).
+  `docs/guide.md` and `docs/limits.md` are removed (merged into the README); `design.md`,
+  `body-validation.md` and `prior-work.md` stay on `dev` only. `CONTRIBUTING.md` covers only
+  how to run the checks, benchmarks and demos. `CITATION.cff` cites cmpool alone; Raff et al.
+  are credited in the docstrings and the README's algorithm section. *Why:* users don't read
+  long docs, and the code is documented.

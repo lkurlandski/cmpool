@@ -11,7 +11,7 @@ import pytest
 import torch
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS = ["README.md", "docs/guide.md"]
+DOCS = ["README.md"]
 
 
 def snippets(path: Path) -> list[str]:

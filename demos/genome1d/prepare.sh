@@ -2,7 +2,7 @@
 # Data for the 1D demo: E. coli genome assemblies with laboratory antimicrobial resistance
 # phenotypes from BV-BRC (formerly PATRIC).
 #
-# Usage: demos/genome1d/prepare.sh [DATA_DIR]   (default /scratch/$USER/cmpool-demos/genome1d)
+# Usage: demos/genome1d/prepare.sh [DATA_DIR]   (default $CMPOOL_DEMOS_DIR/genome1d)
 #
 # Steps (each skipped if its output exists, so the script can be rerun after a failure):
 #   1. resistant/susceptible labels for five drugs, one API query per drug (the API pages at
@@ -18,7 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-out=${1:-/scratch/$USER/cmpool-demos/genome1d}
+out=${1:-${CMPOOL_DEMOS_DIR:?set CMPOOL_DEMOS_DIR or pass DATA_DIR}/genome1d}
 api=https://www.bv-brc.org/api
 drugs=(ampicillin ciprofloxacin cefotaxime gentamicin trimethoprim/sulfamethoxazole)
 mkdir -p "$out/labels" "$out/metadata" "$out/fasta"

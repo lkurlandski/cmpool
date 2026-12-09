@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# The demos' experiments (docs/experiments/demos.md), one run after another on one GPU.
+# The demos' experiments (demos/README.md), one run after another on one GPU.
 #
 # Usage: [RESULTS_DIR=...] demos/run_all.sh GPU [DEMO...]
 #   GPU          the one GPU to use (check nvidia-smi that it is free)
 #   DEMO         genome1d, mammogram2d and/or ct3d (default: all three, in that order)
-#   RESULTS_DIR  default /scratch/$USER/cmpool-demos/results
+#   RESULTS_DIR  default $CMPOOL_DEMOS_DIR/results
 #   EXTRA_ARGS   appended to every training run, for a test of the whole pipeline (e.g.
 #                "--limit 40 --epochs 2"; use a separate RESULTS_DIR)
 #
-# Needs each demo's data (demos/<demo>/prepare.sh). Each run appends JSON lines to
-# RESULTS_DIR/<demo>.jsonl and its output to RESULTS_DIR/<demo>-<run>.log; a rerun does every
-# run again and appends, so clear RESULTS_DIR (or the demo's files in it) first. Summary table:
+# Needs each demo's data in $CMPOOL_DEMOS_DIR/<demo> (demos/<demo>/prepare.sh). Each run
+# appends JSON lines to RESULTS_DIR/<demo>.jsonl and its output to RESULTS_DIR/<demo>-<run>.log;
+# a rerun does every run again and appends, so clear RESULTS_DIR (or the demo's files in it)
+# first. Summary table:
 #   uv run --group demos python -m demos.summarize RESULTS_DIR
 #
 # Per demo: (0) memory and time vs input size, every method (demos/scaling.py; plotted at the
@@ -24,7 +25,7 @@ cd "$(dirname "$0")/.."
 
 gpu=$1
 shift
-results=${RESULTS_DIR:-/scratch/$USER/cmpool-demos/results}
+results=${RESULTS_DIR:-${CMPOOL_DEMOS_DIR:?set CMPOOL_DEMOS_DIR or RESULTS_DIR}/results}
 read -r -a extra <<< "${EXTRA_ARGS:-}"
 if (( $# )); then demos=("$@"); else demos=(genome1d mammogram2d ct3d); fi
 mkdir -p "$results"

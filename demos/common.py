@@ -282,7 +282,13 @@ class Spec:
     algorithm: Literal["windows", "tiles"] = "windows"
 
     def data(self) -> Path:
-        return Path(os.path.expandvars(f"/scratch/$USER/cmpool-demos/{self.name}"))
+        """
+        The demo's DATA_DIR: $CMPOOL_DEMOS_DIR/<name>; exits if the variable is not set.
+        """
+        root = os.environ.get("CMPOOL_DEMOS_DIR")
+        if not root:
+            raise SystemExit("Set CMPOOL_DEMOS_DIR (the demos' data root) or pass --data")
+        return Path(root) / self.name
 
     def classifier(self, *, method: str, pool: str, targets: int, tile_size: int) -> Classifier:
         return Classifier(
@@ -302,7 +308,7 @@ def make_parser(spec: Spec) -> argparse.ArgumentParser:
     The options of a demo's train.py, with the demo's defaults.
     """
     parser = argparse.ArgumentParser(description=spec.description)
-    parser.add_argument("--data", type=Path, default=spec.data(), help="prepare.sh's DATA_DIR")
+    parser.add_argument("--data", type=Path, help="prepare.sh's DATA_DIR (default $CMPOOL_DEMOS_DIR/<demo>)")
     parser.add_argument("--gpu", type=int, required=True, help="the one GPU to use")
     parser.add_argument("--method", choices=METHODS, default="cmpool")
     parser.add_argument("--pool", choices=POOLS, default=spec.pool)
@@ -332,8 +338,9 @@ def main(spec: Spec) -> None:
     args = make_parser(spec).parse_args()
     device = setup(args)
     transform = functools.partial(resize, crop=args.crop, downscale=args.downscale)
-    train_set = ArrayDataset(args.data, "train", limit=args.limit, transform=transform)
-    test_set = ArrayDataset(args.data, "test", limit=args.limit, transform=transform)
+    data = args.data or spec.data()
+    train_set = ArrayDataset(data, "train", limit=args.limit, transform=transform)
+    test_set = ArrayDataset(data, "test", limit=args.limit, transform=transform)
     model = spec.classifier(
         method=args.method,
         pool=args.pool,

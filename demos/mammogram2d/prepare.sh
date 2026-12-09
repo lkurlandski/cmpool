@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Data for the 2D demo: CBIS-DDSM full-field mammograms with biopsy-proven pathology.
 #
-# Usage: demos/mammogram2d/prepare.sh [DATA_DIR]   (default /scratch/$USER/cmpool-demos/mammogram2d)
+# Usage: demos/mammogram2d/prepare.sh [DATA_DIR]   (default $CMPOOL_DEMOS_DIR/mammogram2d)
 #
 # Steps (each skipped if its output exists, so the script can be rerun after a failure):
 #   1. the four case-description CSVs (labels, official train/test split) from TCIA's site
@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-out=${1:-/scratch/$USER/cmpool-demos/mammogram2d}
+out=${1:-${CMPOOL_DEMOS_DIR:?set CMPOOL_DEMOS_DIR or pass DATA_DIR}/mammogram2d}
 api=https://services.cancerimagingarchive.net/nbia-api/services/v1
 site=https://www.cancerimagingarchive.net/wp-content/uploads
 mkdir -p "$out"

@@ -18,6 +18,7 @@
 #SBATCH --output=/scratch/%u/cmpool-demos/results/slurm-%j.out
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
+export CMPOOL_DEMOS_DIR=${CMPOOL_DEMOS_DIR:-/scratch/$USER/cmpool-demos}
 
 # Triton needs a C compiler; the system one is hidden on tigris.
 source /tools/spack/share/spack/setup-env.sh
@@ -31,7 +32,7 @@ echo "run_all.sbatch: job $SLURM_JOB_ID on $(hostname), demos: ${*:-all}," \
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-5}
 # GPU load every 60 s, to see afterwards whether data loading kept up.
-results=${RESULTS_DIR:-/scratch/$USER/cmpool-demos/results}
+results=${RESULTS_DIR:-$CMPOOL_DEMOS_DIR/results}
 mkdir -p "$results"
 nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 60 \
   > "$results/gpu-$SLURM_JOB_ID.csv" &

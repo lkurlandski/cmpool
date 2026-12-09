@@ -44,7 +44,8 @@ Ask before exceeding any of these.
 The demos run on tigris (RIT's ARM cluster: GH200, 96 GB HBM, 72 CPUs per node) since
 2026-12-08, because the main server was contended. An interactive session is for tests; the
 demo runs go through SLURM. The repo and venv live in the home directory (`uv sync --group
-demos`; the lock has aarch64 wheels), the demo data in `/scratch/$USER/cmpool-demos/`, copied
+demos`; the lock has aarch64 wheels), the demo data in `/scratch/$USER/cmpool-demos/`
+(`CMPOOL_DEMOS_DIR`, set by `run_all.sbatch`; export it on the main server too), copied
 from the main server (`gcis-mkwics-rl.gccis.rit.edu`, reachable over SSH from tigris).
 
 The system `gcc` is hidden behind a "blindfold" wrapper, and Triton needs a C compiler, so

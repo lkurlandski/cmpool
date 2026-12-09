@@ -11,17 +11,18 @@ activation checkpointing), and reports test AUC, peak device memory and time.
 | `mammogram2d` | malignant vs benign from the full mammogram, about 16 Mpx | CBIS-DDSM (3,032 images) | ImageNet ResNet-18 |
 | `ct3d` | malignant-looking nodule from the whole chest CT, about 45 M voxels | LIDC-IDRI (769 of 1,018 scans labelled) | Kinetics 3D ResNet-18 |
 
-Install the demos' extra dependencies with `uv sync --group demos`. From the repository root:
+Install the demos' extra dependencies with `uv sync --group demos`, and choose where the data
+goes (about 42, 94 and 120 GB after conversion). From the repository root:
 
 ```
-demos/genome1d/prepare.sh          # data, to /scratch/$USER/cmpool-demos/<demo> by default
-demos/mammogram2d/prepare.sh       # (about 42, 94 and 120 GB after conversion)
+export CMPOOL_DEMOS_DIR=/path/to/space  # data in $CMPOOL_DEMOS_DIR/<demo>, results in .../results
+demos/genome1d/prepare.sh               # downloads and converts; rerun after a failure
+demos/mammogram2d/prepare.sh
 demos/ct3d/prepare.sh
 uv run --group demos python -m demos.genome1d.train --gpu 0     # one run; --help for options
 uv run --group demos python -m demos.scaling --demo ct3d --gpu 0 --out DIR/ct3d.json
-demos/run_all.sh 0                 # every run of the experiments, on GPU 0 (about 19 h)
-sbatch demos/run_all.sbatch ct3d   # the same as a SLURM job (tigris: docs/workflow.md)
-uv run --group demos python -m demos.summarize /scratch/$USER/cmpool-demos/results
+demos/run_all.sh 0                      # every run below, on GPU 0 (about 19 h on an L40S)
+uv run --group demos python -m demos.summarize $CMPOOL_DEMOS_DIR/results
 ```
 
 `scaling.py` measures peak memory and step time of every method on one sample cut to growing

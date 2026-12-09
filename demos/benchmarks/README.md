@@ -22,10 +22,8 @@ uv run --with matplotlib python demos/benchmarks/plot.py demos/benchmarks/result
 
 ## Results (December 2026)
 
-NVIDIA L40S (45 GiB), torch 2.15.0, batch 4, bf16 autocast, one free GPU per run (no other
-process on it at the start or end): 1D on GPU 0 at commit 74fb6dc, 2D and 3D on GPU 2 at
-commit c9a287a (only the 2D and 3D default tiles changed in between). Other users' jobs ran on
-the server's other GPUs and CPUs. cmpool uses its default tiles: 2^20 input elements per sample
+NVIDIA L40S (45 GiB), torch 2.15.0, cmpool 0.1.0, batch 4, bf16 autocast, one free GPU per
+run (no other process on it at the start or end). cmpool uses its default tiles: 2^20 input elements per sample
 in 1D, 2048^2 in 2D, 384^3 in 3D. Cases:
 
 - `gated1d`: one input channel, a gated conv to 128 channels (conv to 256, `a * sigmoid(b)`),
@@ -65,14 +63,11 @@ Raw data: `results/*.json` (`*-big`, `*-huge`: the largest sizes, run separately
   512^3 in 3D).
 - **Per-layer checkpointing saves almost no memory** for these bodies: each layer still holds
   its full input and output, and the first layers' outputs dominate.
-- **The byte embedding drove the old 1D numbers.** With the earlier demo body (byte
-  `nn.Embedding` before the same gated conv, uint8 input; git history before commit df7488c),
-  cmpool max took 0.13x naive's time at 64M bytes, and naive ran out of memory at 256M. Without
-  the embedding, naive is 7x faster at 64M (101 vs 694 ms) and fits up to 1G: the embedding's
-  backward over every position, whose speed depends on how often ids repeat, was most of
-  naive's cost.
-- Naive 1D at 64M is off the trend (more memory and time than 4x its 16M point would give, less
-  than 256M would suggest); likely a different cuDNN algorithm there, not investigated.
+- **The body decides the speed.** A body with an expensive backward (e.g. a byte
+  `nn.Embedding` in front, as in MalConv) makes naive much slower and cmpool's max relatively
+  faster; these bodies are kept cheap and data-independent so the numbers measure cmpool.
+- Naive 1D at 64M is off the trend (more memory and time than 4x its 16M point would give);
+  cuDNN may pick a different algorithm at that size.
 
 ### Tile size
 
@@ -126,14 +121,11 @@ per tile).
 ### Caveats
 
 - Steps under ~20 ms vary by up to 3x between runs; medians of 5 steps.
-- The server is shared: other users' jobs load its CPUs and host memory, and cmpool, which
+- The machine was shared: other jobs loaded its CPUs and host memory, and cmpool, which
   copies tiles from host memory, feels that more than naive. Large-input times vary by about
   10-20% between runs (2D max at 16384^2 with the same tile: 272-332 ms).
-- The input is float16, 2 bytes per element, as continuous features for these architectures
-  would be. The earlier runs with uint8 input (1 byte) and otherwise the same 2D and 3D convs
-  had cmpool max at 0.38x naive in 2D (16384^2) and 0.70x in 3D (1024^3), so with uint8 images
-  cmpool is likely faster than shown here: it copies its tiles from host memory. Not isolated
-  by a separate run.
+- The input is float16, 2 bytes per element. With a smaller input type (e.g. uint8 images)
+  cmpool copies fewer bytes per tile from host memory, so it is likely faster than shown here.
 
 ### All numbers
 

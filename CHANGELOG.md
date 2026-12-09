@@ -10,7 +10,8 @@ and 3D:
 
 - `cmpool.MaxPool` and `cmpool.functional.max_pool`: global, top-k and adaptive-grid max pooling
   by tiled search and winner recompute, with values, winner positions and gradients equal to a
-  naive run of the body.
+  naive run of the body. Two algorithms: `algorithm="windows"` (default) recomputes only the
+  winners' input windows; `"tiles"` checkpoints each tile, for bodies whose windows don't fit.
 - `cmpool.Reduce` and `cmpool.functional.reduce`: sum, mean, logsumexp and attention pooling
   (`cmpool.AttentionPool`) by per-tile checkpointing.
 - Static analysis of the body's code (torch.fx): receptive field and stride inferred, invalid

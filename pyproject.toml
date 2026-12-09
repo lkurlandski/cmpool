@@ -54,17 +54,17 @@ packages = ["src/cmpool"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "src/cmpool",
-    "tests",
-    "docs/guide.md",
-    "docs/limits.md",
-    "docs/design.md",
-    "docs/body-validation.md",
-    "docs/prior-work.md",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md",
-    "CITATION.cff",
+    "/src/cmpool",
+    "/tests",
+    "/docs/guide.md",
+    "/docs/limits.md",
+    "/docs/design.md",
+    "/docs/body-validation.md",
+    "/docs/prior-work.md",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+    "/CITATION.cff",
 ]
 
 [tool.pytest.ini_options]

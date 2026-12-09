@@ -42,8 +42,14 @@ are in git history. The maintainer answered its questions the same day: D67-D72.
 - Done: public docs, code comments and tests no longer cite decision IDs, milestones or
   `docs/experiments/` (stale passages rewritten: winner dedup, open questions). Left:
   `demos/run_all.sh` and `run_all.sbatch` cite `docs/experiments/demos.md` (step 9 plan).
-- Next while the demos run: refresh the step 9 plan, packaging check, user-docs pass,
-  results write-up prep.
+- Done: step 9 plan refreshed (`docs/experiments/step9-dev-material-plan.md`): new demos,
+  GitHub remote, and the notes in `main`'s history become public with the repository.
+- Done: packaging check. sdist include patterns anchored at the root (`README.md` also
+  matched the demo READMEs); CHANGELOG lists `algorithm=`. Wheel in a clean venv (Python
+  3.13, torch 2.15.0): the sdist's tests pass (542 CPU); `twine check` passes. At hosting:
+  project URLs, `CITATION.cff` date and URL, README links made absolute (PyPI breaks the
+  9 relative ones).
+- Next while the demos run: user-docs pass, results write-up prep.
 - Before the first push: the dev-material move (D71,
   `docs/experiments/step9-dev-material-plan.md`), notes branch private.
 

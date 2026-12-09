@@ -34,16 +34,15 @@ are kept.
 
 **Open decisions for the maintainer**:
 
-- Visibility of the dev notes: `main`'s history (already on GitHub, `origin`) holds them, so a
-  public repo with kept history publishes them; the alternative is a rewritten public copy
-  (step 9 plan, "Visibility of the notes").
 - `docs/style.md` -> `CONTRIBUTING.md`, roadmap "Ideas" -> issues (step 9 plan).
 - Hosting: project URLs in `pyproject.toml`, `CITATION.cff` date and URL, README links made
   absolute (PyPI breaks the 9 relative ones), hosted CI or not.
 - Paper venue: after the release (D80).
 
-Unpushed: the commits on `main` from 5589723 on (`git log origin/main..main`). Never push without
-asking.
+Branches (D81, 2026-12-09): we work on `dev` (the old `main`, renamed locally, upstream unset;
+`origin/main` still has the old history). `main` will be a history-less release branch; plan in
+`docs/experiments/step9-dev-material-plan.md`. Unpushed: `dev` from 5589723 on. Never push
+without asking.
 
 ## Current milestone: release work (D63)
 

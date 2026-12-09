@@ -435,3 +435,8 @@ review.
   public repository with real history, and MLSys (arXiv allowed per its 2026 call) would review
   against an anonymized copy, with the public repo a known risk to double-blind review. Git
   history is still kept (no squash), so either venue stays open.
+- **D81** (Accepted, the maintainer, 2026-12-09; replaces the step 9 notes-branch plan): the
+  development branch is `dev` (all history and notes; may be pushed to GitHub). `main` is a
+  release branch created without history (orphan), holding only cleaned-up public files, one
+  commit per release. *Why:* the released branch must not carry development notes in its tree
+  or its history; `dev` on GitHub keeps the real development history public.

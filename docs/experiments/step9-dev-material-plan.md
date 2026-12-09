@@ -1,8 +1,8 @@
-# Step 9: moving development material out of the public tree (plan only)
+# Step 9: the release branch (plan)
 
-Written 2026-12-07, refreshed 2026-12-08 (demos replaced, GitHub remote, references done). Not
-executed: it changes how the repository is organized, which is the maintainer's call. History
-is kept and nothing is squashed.
+Written 2026-12-07, revised 2026-12-09 (D81): development continues on `dev`, which keeps all
+history and notes and may be pushed to GitHub. `main` becomes a release branch with no shared
+history, holding only cleaned-up public files.
 
 ## What leaves, what stays
 
@@ -20,7 +20,7 @@ excludes `demos/` and the development docs):
   figures) becomes a "Results" section of `demos/README.md` once the tigris runs are in. The
   setup notes, light-test findings and time estimates stay in the experiments.
 
-Development material (leaves `main`):
+Development material (stays on `dev` only):
 
 - `CLAUDE.md`, `docs/status.md`, `docs/decisions.md`, `docs/workflow.md`.
 - `docs/experiments/` (profiles, proposals, test analysis, the demo plan, these plans).
@@ -36,46 +36,27 @@ IDs, milestones or `docs/experiments/`. Left: `demos/run_all.sh` cites
 section exists. Re-grep before the move: `\bD[0-9]{1,2}\b`, `\bM[0-9]{1,2}[ab]?\b`,
 `experiments/`, `status.md`, `decisions.md`, `workflow.md`, `CLAUDE.md`.
 
-## Visibility of the notes
+## How
 
-`main` is already pushed to GitHub (`origin`, used to reach tigris). Keeping history means every
-development file stays reachable in `main`'s history: making the repository public publishes the
-notes as they were at the move, whether or not `dev-notes` is pushed. Pushing `dev-notes` only
-decides whether *later* notes are public. Alternatives, if the notes should stay private:
+1. Done (2026-12-09): the local `main` was renamed `dev` (upstream unset; `origin/main` still
+   holds the old history until it is replaced).
+2. Clean up the public files on `dev`, in small commits (list below and "Cleanup" further on).
+3. Create `main` with `git switch --orphan main`, add only the public files from `dev`, one
+   commit. Rebuild the sdist and check it holds no development material.
+4. Each later release: copy the public files from `dev` onto `main` (`git checkout dev --
+   PATHS`), one commit per release. The branches never merge.
+5. GitHub: push `dev`; replace `origin/main` with the new `main` (force push, maintainer's
+   call); make `main` the default branch. The tigris clone then tracks `dev`.
 
-- A fresh public repository with history rewritten to drop the development files (`git
-  filter-repo --path ... --invert-paths`). The private repository keeps the full history. This
-  contradicts "keep the git history" for JOSS, which wants real public development history.
-- Accept that the history is public. It is the project's design record, which also answers
-  JOSS's question about the development process.
+## Cleanup before the first `main` commit
 
-Maintainer's call; the steps below work either way.
+Public files must read as user documentation, not development notes:
 
-## How (recommended: a notes branch checked out as a worktree)
-
-1. On `main`, tag the last commit before the move (`pre-split`), so the full tree stays one
-   checkout away.
-2. Create `dev-notes` from `main` at that point: it has all history. On it, delete everything
-   except the development material (one commit), so it is small to check out.
-3. On `main`, one commit removes the development material (`git rm`), with a message pointing
-   to `dev-notes`. History before it still has the files.
-4. Check `dev-notes` out next to the code: `git worktree add ../cmpool-dev dev-notes`. Notes are
-   committed there; code on `main` (or feature branches). The two never merge, so no
-   modify/delete conflicts.
-5. Claude Code still needs its instructions in the code checkout: a git-ignored
-   `CLAUDE.local.md` with `@../cmpool-dev/CLAUDE.md` (Claude Code reads `CLAUDE.local.md` and
-   follows `@` imports). The docs it references move with it; paths in it change to
-   `../cmpool-dev/docs/...`.
-6. tigris: the clone there needs `dev-notes` too if the job script lives only there (step 5's
-   layout, or keep `run_all.sbatch` untracked on tigris).
-
-Rejected alternative: a long-lived `dev` branch holding code and notes, merged into `main` for
-releases. Every merge would raise modify/delete conflicts on the notes (deleted on `main`,
-edited on `dev`), and code reviews would mix the two.
-
-## Order
-
-After the demo results are written up and the user docs pass (step 8): re-grep the references,
-run `scripts/check.sh --all`, then steps 1-6 in one sitting, then rebuild the sdist and check it
-holds no development material (`tar tzf dist/*.tar.gz`). Do not move while tigris jobs run from
-the current checkout.
+- `demos/README.md`: no tigris, `docs/workflow.md` or `run_all.sbatch` references.
+- Data paths: no `/scratch/$USER` defaults (`demos/common.py`, `run_all.sh`, `prepare.sh`).
+- `demos/benchmarks/README.md`: setup, tables, figures, findings; no development history.
+- `bench.py`: the any-GPU-busy check is our shared-server policy; simplify for users.
+- `docs/design.md`: drop open questions and unbuilt plans (they become issues).
+- `docs/body-validation.md`: fold into `design.md` / `guide.md` / `limits.md`, or rewrite for users.
+- `docs/prior-work.md`: no `CLAUDE.md` reference.
+- `src/`, `tests/`: comments that only make sense with the notes.

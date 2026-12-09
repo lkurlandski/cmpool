@@ -1,6 +1,7 @@
 # cmpool
 
-Constant-memory pooling for PyTorch: train a CNN on inputs too large to fit on the GPU.
+Constant-memory pooling for PyTorch: train a CNN, or any network that slides over its input,
+on inputs too large to fit on the GPU.
 
 Whole genomes, gigapixel images and full-resolution CT volumes are too big to run through a conv
 net in one piece. cmpool pools a conv network over the input tile by tile, so **device memory

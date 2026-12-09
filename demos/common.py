@@ -308,7 +308,9 @@ def make_parser(spec: Spec) -> argparse.ArgumentParser:
     The options of a demo's train.py, with the demo's defaults.
     """
     parser = argparse.ArgumentParser(description=spec.description)
-    parser.add_argument("--data", type=Path, help="prepare.sh's DATA_DIR (default $CMPOOL_DEMOS_DIR/<demo>)")
+    parser.add_argument(
+        "--data", type=Path, help="prepare.sh's DATA_DIR (default $CMPOOL_DEMOS_DIR/<demo>)"
+    )
     parser.add_argument("--gpu", type=int, required=True, help="the one GPU to use")
     parser.add_argument("--method", choices=METHODS, default="cmpool")
     parser.add_argument("--pool", choices=POOLS, default=spec.pool)

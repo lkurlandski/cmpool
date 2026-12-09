@@ -162,68 +162,9 @@ activations.
 ## 6. Public API
 
 The public names are those in `cmpool.__all__` plus `cmpool.functional`; every other module is
-private.
-
-```python
-import cmpool
-
-# Functional core
-values = cmpool.functional.max_pool(
-    body,                        # nn.Module
-    x,                           # (B, C_in, *N), any device
-    *,
-    geometry=None,               # cmpool.Geometry; inferred by static analysis if None
-    strict=True,                 # False: allow ops static analysis can't follow; probes check
-    traced=False,                # run the traced graph; required for padded bodies
-    k=None,                      # None: global max; int: top-k (adds a k axis)
-    output_size=None,            # adaptive grid; None -> global
-    lengths=None,                # (B,) or (B, ndim)
-    pad_value=None,              # pad too-short samples to min_size; None -> error
-    tile_size=None,              # input elements per dim (rounded down); None -> heuristic
-    compile_options=None,        # None: follow caller's compile; dict: always; False: never
-    algorithm="windows",         # or "tiles" (section 3)
-    return_indices=False,
-)  # -> Tensor, or (Tensor, Tensor) if return_indices
-
-values = cmpool.functional.reduce(  # dense reductions, (B, C_out) float32 (float64 body: float64)
-    body, x, *,
-    op="mean",                   # "sum" | "mean" | "logsumexp" | cmpool.AttentionPool(C_out)
-    geometry=None, strict=True, traced=False, lengths=None, pad_value=None, tile_size=None,
-    compile_options=None,        # all as for max_pool
-)
-
-# Modules
-pool = cmpool.MaxPool(body, k=None, output_size=None, tile_size=..., strict=True, traced=False,
-                      geometry=None, compile_options=None, algorithm="windows")
-values, idx = pool(x, lengths=lengths, return_indices=True)
-pool.geometry          # cmpool.Geometry
-pool.check(x)          # run empirical probes on input x now (body-validation.md)
-
-@cmpool.local(receptive_field=(7,), stride=(2,))   # declare an opaque block
-class Block(nn.Module): ...
-
-red = cmpool.Reduce(body, op="logsumexp" | "mean" | "sum" | cmpool.AttentionPool(C_out),
-                    tile_size=..., strict=True, traced=False, geometry=None, pad_value=None,
-                    compile_options=None)
-values = red(x, lengths=lengths)   # (B, C_out); red.check(x) as for MaxPool
-
-# Geometry (framework-free)
-g = cmpool.Geometry(receptive_field=(512,), stride=(512,))
-g.num_outputs(input_size)          # tuple[int, ...]
-g.input_window(output_index)       # tuple[slice, ...]
-g = cmpool.Geometry.conv(7, stride=2)            # one conv or pooling layer
-g = cmpool.Geometry.chain([g1, g2])               # layers in order
-
-# Verification
-report = cmpool.verify(pool, x, lengths=None, atol=..., rtol=...)   # pool: MaxPool or Reduce
-report.ok, report.max_value_err, report.index_mismatches, report.max_grad_err
-
-# Streaming inference (1D, inference only)
-stream = pool.stream()             # a cmpool.Stream; pool: MaxPool or Reduce
-for chunk in source:               # chunk: (B, C_in, t), arbitrary t, any device
-    stream.update(chunk)
-values, idx = stream.result(return_indices=True)   # as pool(x); idx are global positions
-```
+private. How to use them: `guide.md` and the docstrings. `max_pool` / `MaxPool` and `reduce` /
+`Reduce` take the same options (geometry, `strict`, `traced`, `lengths`, `pad_value`,
+`tile_size`, `compile_options`); the modules add `check(x)` (the probes) and `stream()`.
 
 The compute device is that of the body's first parameter or buffer, else that of `x`.
 
@@ -260,15 +201,11 @@ cannot stream: its bins depend on the total length.
 - Agrees with the pool's forward on the concatenated input for any chunking: indices exactly,
   values up to rounding (property test over bodies, ops, tile sizes and chunkings).
 
-## 8. Multi-GPU
+## 8. Data parallel
 
-- **Data parallel (DDP)**: must just work with the pool inside a DDP-wrapped model. The search pass
+- **DDP**: works with the pool inside a DDP-wrapped model. The search pass
   produces no grads, and only the recompute (or the checkpointed dense-reduction tiles) touches
   parameter grads. A 2-process test checks it.
-- **Tile parallel** (one huge sample across devices; not built, an idea for later): split the
-  search pass's tiles across devices or ranks, each with a parameter replica. All-gather the small
-  `(values, indices)` per rank, merge, then recompute on one device. The API is still open:
-  maybe `devices=[...]` within a process, plus a `process_group=` variant.
 
 ## 9. Testing strategy
 
@@ -319,9 +256,3 @@ How:
 - Dense reductions: the body has one graph (the tile shape). Its backward recompute must run the
   same compiled graph as the forward; a body whose dynamo guards change in between (e.g. it
   mutates Python state) makes the checkpoint raise a metadata mismatch.
-
-## 11. Open questions
-
-1. Tile-parallel multi-GPU (section 8): the API shape, if it is built.
-2. Dropout in max-pool bodies: rejected for now. The search and the recompute would need the
-   same mask, e.g. one seeded per position.

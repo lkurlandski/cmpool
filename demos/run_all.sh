@@ -5,6 +5,8 @@
 #   GPU          the one GPU to use (check nvidia-smi that it is free)
 #   DEMO         genome1d, mammogram2d and/or ct3d (default: all three, in that order)
 #   RESULTS_DIR  default $CMPOOL_DEMOS_DIR/results
+#   RUNS         the runs to do, e.g. "scaling cmpool-max" (default: all); to split a demo over
+#                GPUs, start one run_all.sh per GPU, each with its own RUNS
 #   EXTRA_ARGS   appended to every training run, for a test of the whole pipeline (e.g.
 #                "--limit 40 --epochs 2"; use a separate RESULTS_DIR)
 #
@@ -27,9 +29,14 @@ gpu=$1
 shift
 results=${RESULTS_DIR:-${CMPOOL_DEMOS_DIR:?set CMPOOL_DEMOS_DIR or RESULTS_DIR}/results}
 read -r -a extra <<< "${EXTRA_ARGS:-}"
+runs=${RUNS:-}
 if (( $# )); then demos=("$@"); else demos=(genome1d mammogram2d ct3d); fi
 mkdir -p "$results"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-16}
+
+selected() {  # selected RUN: whether RUNS includes it
+  [[ -z $runs || " $runs " == *" $1 "* ]]
+}
 
 fail() {  # fail WHAT LOG: report a failed step and stop
   echo "run_all.sh: $(date '+%F %T') $1 FAILED; the end of $2:" >&2
@@ -38,6 +45,7 @@ fail() {  # fail WHAT LOG: report a failed step and stop
 }
 
 scaling() {  # scaling DEMO
+  selected scaling || return 0
   echo "run_all.sh: $(date '+%F %T') $1 scaling"
   mkdir -p "$results/scaling"
   uv run --group demos python -m demos.scaling --demo "$1" --gpu "$gpu" \
@@ -48,6 +56,7 @@ scaling() {  # scaling DEMO
 run() {  # run DEMO RUN ARGS...
   local demo=$1 name=$2
   shift 2
+  selected "$name" || return 0
   echo "run_all.sh: $(date '+%F %T') $demo $name"
   uv run --group demos python -m "demos.$demo.train" --gpu "$gpu" --name "$name" \
     --out "$results/$demo.jsonl" "$@" ${extra[@]+"${extra[@]}"} \

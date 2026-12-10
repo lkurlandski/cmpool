@@ -116,7 +116,9 @@ def collate(samples: list[tuple[Tensor, Tensor]]) -> tuple[Tensor, Tensor, Tenso
     for b, (sample, _) in enumerate(samples):
         x[(b, slice(None), *(slice(0, n) for n in sample.shape[1:]))] = sample
     lengths = shapes[:, 0] if shapes.shape[1] == 1 else shapes
-    return x, lengths, torch.stack([t for _, t in samples])
+    # NOTE: shared here, in the thread that allocated it. Otherwise the DataLoader worker's queue
+    # thread frees the batch, and torch's CPU allocator (mimalloc on aarch64) never reuses it.
+    return x.share_memory_(), lengths, torch.stack([t for _, t in samples])
 
 
 def resize(x: Tensor, *, crop: int | None, downscale: int) -> Tensor:

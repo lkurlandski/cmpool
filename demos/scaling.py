@@ -3,17 +3,17 @@ Peak device memory and step time vs input size, on a demo's real data and body.
 
 Takes the demo's largest training sample and cuts it to 1/32, 1/16, ..., 1 of its size (every
 spatial dim by the same factor, from the start), batched as the demo trains (the demo's batch
-size, copies of the cut sample). Each method (cmpool, naive, checkpoint) with the demo's pool
-runs training steps (forward, a sum loss, backward; no optimizer): one warmup, then the median
+size, copies of the cut sample). Each method (cmpool, naive, checkpoint) with `--pool` (default:
+max) runs training steps (forward, a sum loss, backward; no optimizer): one warmup, then the median
 time and the peak memory of `--repeats` steps, the peak counted above what was allocated
 before the step (the model). A method that runs out of memory skips the larger sizes.
 
 Writes the benchmarks' JSON format (`size` is input elements per sample), so
-demos/benchmarks/plot.py draws the curves.
+demos/plot.py draws the curves.
 
 Run (from the repository root):
     uv run --group demos python -m demos.scaling --demo ct3d --gpu 0 --out DIR/ct3d.json
-    uv run --with matplotlib python demos/benchmarks/plot.py DIR
+    uv run --with matplotlib python demos/plot.py DIR
 """
 
 from __future__ import annotations
@@ -82,6 +82,7 @@ def main() -> None:
     parser.add_argument("--demo", choices=["genome1d", "mammogram2d", "ct3d"], required=True)
     parser.add_argument("--gpu", type=int, required=True, help="the one GPU to use")
     parser.add_argument("--data", type=Path, default=None, help="default: the demo's")
+    parser.add_argument("--pool", choices=common.POOLS, default="max")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--out", type=Path, required=True, help="JSON results file")
     args = parser.parse_args()
@@ -97,7 +98,7 @@ def main() -> None:
     for method in common.METHODS:
         torch.manual_seed(0)
         model = spec.classifier(
-            method=method, pool=spec.pool, targets=targets, tile_size=spec.tile_size
+            method=method, pool=args.pool, targets=targets, tile_size=spec.tile_size
         )
         model.to(device).train()
         failed = False
@@ -129,7 +130,7 @@ def main() -> None:
         torch.cuda.empty_cache()
 
     meta = {
-        "args": {"case": args.demo, "op": spec.pool, "batch_size": spec.batch_size,
+        "args": {"case": args.demo, "op": args.pool, "batch_size": spec.batch_size,
                  "fp32": False, "tile_size": spec.tile_size, "sample_shape": list(sample.shape)},
         "gpu": torch.cuda.get_device_name(device),
         "device": str(device),

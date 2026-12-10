@@ -1,0 +1,257 @@
+{
+  "meta": {
+    "args": {
+      "case": "ct3d",
+      "op": "max",
+      "batch_size": 2,
+      "fp32": false,
+      "tile_size": 128,
+      "sample_shape": [
+        764,
+        512,
+        512
+      ]
+    },
+    "gpu": "NVIDIA L40S",
+    "device": "cuda:0",
+    "torch": "2.15.0+cu132",
+    "cmpool": "0.1.0",
+    "python": "3.13.9"
+  },
+  "results": [
+    {
+      "size": 6246961,
+      "shape": [
+        241,
+        161,
+        161
+      ],
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 0.6377472481690347,
+      "peak_mib": 11043.11669921875,
+      "oom": false
+    },
+    {
+      "size": 12486327,
+      "shape": [
+        303,
+        203,
+        203
+      ],
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 0.8550467556342483,
+      "peak_mib": 11043.11669921875,
+      "oom": false
+    },
+    {
+      "size": 25034752,
+      "shape": [
+        382,
+        256,
+        256
+      ],
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 1.4119640616700053,
+      "peak_mib": 11043.11669921875,
+      "oom": false
+    },
+    {
+      "size": 50182249,
+      "shape": [
+        481,
+        323,
+        323
+      ],
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 2.4646578882820904,
+      "peak_mib": 11043.11669921875,
+      "oom": false
+    },
+    {
+      "size": 99890616,
+      "shape": [
+        606,
+        406,
+        406
+      ],
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 4.358852674253285,
+      "peak_mib": 11043.11669921875,
+      "oom": false
+    },
+    {
+      "size": 200278016,
+      "shape": [
+        764,
+        512,
+        512
+      ],
+      "method": "cmpool",
+      "tile_size": 128,
+      "time_s": 8.092730297707021,
+      "peak_mib": 11043.11669921875,
+      "oom": false
+    },
+    {
+      "size": 6246961,
+      "shape": [
+        241,
+        161,
+        161
+      ],
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.1939039984717965,
+      "peak_mib": 5029.796875,
+      "oom": false
+    },
+    {
+      "size": 12486327,
+      "shape": [
+        303,
+        203,
+        203
+      ],
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.39535889169201255,
+      "peak_mib": 9984.13818359375,
+      "oom": false
+    },
+    {
+      "size": 25034752,
+      "shape": [
+        382,
+        256,
+        256
+      ],
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 0.797077473718673,
+      "peak_mib": 19803.7001953125,
+      "oom": false
+    },
+    {
+      "size": 50182249,
+      "shape": [
+        481,
+        323,
+        323
+      ],
+      "method": "naive",
+      "tile_size": null,
+      "time_s": 1.6659050127491355,
+      "peak_mib": 39935.39208984375,
+      "oom": false
+    },
+    {
+      "size": 99890616,
+      "shape": [
+        606,
+        406,
+        406
+      ],
+      "method": "naive",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": true
+    },
+    {
+      "size": 200278016,
+      "shape": [
+        764,
+        512,
+        512
+      ],
+      "method": "naive",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": null
+    },
+    {
+      "size": 6246961,
+      "shape": [
+        241,
+        161,
+        161
+      ],
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.24983677500858903,
+      "peak_mib": 3205.65087890625,
+      "oom": false
+    },
+    {
+      "size": 12486327,
+      "shape": [
+        303,
+        203,
+        203
+      ],
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.4912536651827395,
+      "peak_mib": 6361.24658203125,
+      "oom": false
+    },
+    {
+      "size": 25034752,
+      "shape": [
+        382,
+        256,
+        256
+      ],
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 0.9850804028101265,
+      "peak_mib": 12614.15771484375,
+      "oom": false
+    },
+    {
+      "size": 50182249,
+      "shape": [
+        481,
+        323,
+        323
+      ],
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": 2.0455563557334244,
+      "peak_mib": 25438.54052734375,
+      "oom": false
+    },
+    {
+      "size": 99890616,
+      "shape": [
+        606,
+        406,
+        406
+      ],
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": true
+    },
+    {
+      "size": 200278016,
+      "shape": [
+        764,
+        512,
+        512
+      ],
+      "method": "checkpoint",
+      "tile_size": null,
+      "time_s": null,
+      "peak_mib": null,
+      "oom": null
+    }
+  ]
+}

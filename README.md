@@ -16,7 +16,7 @@ will be banished.
 
 *Inputs Shapes:* 1D, 2D, and 3D variable-length inputs.
 
-*Larger-than-Device Learning:* Train and evaluate seemlessly on inputs that don't fit in device memory.
+*Larger-than-Device Learning:* Train and evaluate seamlessly on inputs that don't fit in device memory.
 
 *Larger-than-Host Inference:*  Run inference over even larger inputs that don't fit in host memory.
 

@@ -38,10 +38,10 @@ fit. See the [benchmarks](demos/benchmarks/README.md) for more details, includin
 | Training: naive pooling runs out of memory at | 32768^2 | 1536^3 |
 | Training: `cmpool.MaxPool` time | 0.6x | 0.9x |
 | Training: `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
-| Inference: `cmpool` peak memory, any size | ? | ? |
-| Inference: naive pooling runs out of memory at | ? | ? |
-| Inference: `cmpool.MaxPool` time | ? | ? |
-| Inference: `cmpool.Reduce` time (mean) | ? | ? |
+| Inference: `cmpool` peak memory, any size | 0.5-0.6 GiB | 2.4-2.7 GiB |
+| Inference: naive pooling runs out of memory at | 32768^2 | 1536^3 |
+| Inference: `cmpool.MaxPool` time | 0.8x | 1.0x |
+| Inference: `cmpool.Reduce` time (mean) | 0.7x | 1.1x |
 
 If your inputs comfortably fit in device memory, naive pooling is usually faster. Use `cmpool` when
 they don't fit or barely fit.

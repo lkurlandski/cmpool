@@ -11,7 +11,8 @@ same continuous float16 input (normal samples) in pinned host memory:
 - checkpoint: as naive, but the body runs under `checkpoint_sequential` with
   one segment per layer.
 
-A training step is forward, a linear head, a sum loss and backward (no optimizer).
+A training step is forward, a linear head, a sum loss and backward (no optimizer);
+with `--inference`, a step is the forward and the head under no_grad.
 Time is the median wall time of the measured steps after warmup; memory is the
 step's peak device memory above what was allocated before it. After an OOM a
 method skips the larger sizes.
@@ -213,6 +214,7 @@ def measure(
     x: Tensor,
     *,
     autocast: bool,
+    inference: bool,
     warmup: int,
     repeats: int,
 ) -> tuple[float, float]:
@@ -231,9 +233,11 @@ def measure(
         baseline = torch.cuda.memory_allocated(device)
         torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
-        with torch.autocast("cuda", torch.bfloat16, enabled=autocast):
+        grad = torch.set_grad_enabled(not inference)
+        with grad, torch.autocast("cuda", torch.bfloat16, enabled=autocast):
             loss = head(forward(x).flatten(1)).float().sum()
-        loss.backward()
+        if not inference:
+            loss.backward()
         torch.cuda.synchronize(device)
         if i >= warmup:
             times.append(time.perf_counter() - start)
@@ -256,6 +260,9 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument(
         "--tile-sizes", type=int, nargs="+", help="cmpool tile sizes per dim; default: cmpool's"
+    )
+    parser.add_argument(
+        "--inference", action="store_true", help="time the forward under no_grad, no backward"
     )
     parser.add_argument("--fp32", action="store_true", help="no bf16 autocast")
     parser.add_argument(
@@ -308,7 +315,8 @@ def main() -> None:
                 try:
                     row["time_s"], row["peak_mib"] = measure(
                         forward, model, x,
-                        autocast=not args.fp32, warmup=args.warmup, repeats=args.repeats,
+                        autocast=not args.fp32, inference=args.inference,
+                        warmup=args.warmup, repeats=args.repeats,
                     )  # fmt: skip
                 except torch.OutOfMemoryError:
                     row["oom"] = True

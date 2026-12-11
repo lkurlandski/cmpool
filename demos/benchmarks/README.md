@@ -69,6 +69,24 @@ Raw data: `results/*.json` (`*-big`, `*-huge`: the largest sizes, run separately
 - Naive 1D at 64M is off the trend (more memory and time than 4x its 16M point would give);
   cuDNN may pick a different algorithm at that size.
 
+### Inference
+
+`--inference` times the forward pass and the head under `no_grad`, without the backward pass
+(`results/inference/`, cmpool and naive only). Same GPU, settings and cases as above, 2D and 3D.
+
+| | max | mean |
+|---|---|---|
+| 2D, 16384^2 | 294 ms vs 355 ms (0.83x) | 265 ms vs 355 ms (0.75x) |
+| 3D, 1024^3 | 460 ms vs 449 ms (1.02x) | 489 ms vs 449 ms (1.09x) |
+
+Without gradients, every op runs the body over the input once, so max and mean cost about the
+same, and both are close to naive on large inputs. Naive still runs out of memory at 32768^2 and
+1536^3: its peak is the input and the first layers' outputs, which inference keeps too. cmpool's
+peak is 512-608 MiB in 2D and 2.4-2.7 GiB in 3D once an input spans a full tile, more than in
+training for mean, since the next tile's input is copied to the device while the current one runs.
+The first 3D mean run was up to 2.3x slower at some sizes, and one 2D mean run stalled at
+32768^2, both while the machine was loaded; the reruns kept here match max.
+
 ### Tile size
 
 The default tile is the smallest power-of-two side (or 384 in 3D) within 1.2x of the fastest

@@ -380,8 +380,8 @@ scripts/check.sh --all    # ... plus slow tests
 If you use `cmpool` in your research, please cite it with GitHub's "Cite this repository" button,
 which reads from [CITATION.cff][citation].
 
-Many of `cmpool`'s algorithms implement or build on existing methods. When you use one, please
-also cite the original authors as appropriate.
+If your work relies on a published method that `cmpool` implements, please also cite the original
+paper.
 
 [benchmarks]: https://github.com/lkurlandski/cmpool/blob/main/demos/benchmarks/README.md
 [demos]: https://github.com/lkurlandski/cmpool/blob/main/demos/README.md

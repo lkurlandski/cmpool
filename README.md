@@ -1,27 +1,29 @@
 # cmpool
 
-Constant-memory pooling for PyTorch: train a CNN, or any network that slides over its input,
-on inputs too large to fit on the GPU.
+Constant-memory pooling for PyTorch.
 
-Whole genomes, gigapixel images and full-resolution CT volumes are too big to run through a conv
-net in one piece. cmpool pools a conv network over the input tile by tile, so **device memory
-stays flat as the input grows**, and the result is **exact**: the same values, winner positions
-and gradients as running the network on the whole input.
+Standard convolutional networks are limited to processing inputs that fit in device memory.
+`cmpool` applies pooling along fixed-sized tiles, keeping memory constant on the order of the
+size of the tile, while producing the exact same values and gradients as standard pooling.
 
-cmpool 0.1.0 is alpha; the API may change before 1.0. BSD-3-Clause.
+The correct pronounciation for `cmpool` is "come-pool". Anyone who pronounces `cmpool` incorrectly
+will be banished.
 
 ## Install
 
-Python 3.10 or later and PyTorch 2.14 or later. From a clone:
+`cmpool` requires Python 3.10 or later and PyTorch 2.14 or later. Install it from a clone of this
+repository:
 
 ```
 pip install .
 ```
 
-## Quickstart
+## Quick Start
 
-Split your model in two: a convolutional **body** that cmpool runs over the input, and a **head**
-that sees only the pooled features.
+`cmpool` distinguishes between everything in the network that runs before pooling and everything
+that runs after it. Define your model in terms of a convolutional `body` that `cmpool` runs over
+the input and a `head` that sees only the pooled features. Pass the `body` to the pooling layer
+of your choice, and use the model like you would any other network.
 
 ```python
 import torch
@@ -29,30 +31,24 @@ from torch import nn
 
 import cmpool
 
-body = nn.Sequential(
-    nn.Conv1d(4, 64, kernel_size=32, stride=16),
-    nn.ReLU(),
-    nn.Conv1d(64, 64, kernel_size=3),
-)
-model = nn.Sequential(cmpool.MaxPool(body), nn.Linear(64, 1))
+body = nn.Conv1d(4, 64)
+head = nn.Linear(64, 1)
+model = nn.Sequential(cmpool.MaxPool(body), head)
 
-x = torch.randn(4, 4, 100_000)  # (batch, channels, length); may stay on the CPU
+x = torch.randn(4, 4, 100_000)
 model(x).sum().backward()
 ```
 
-Inputs are channels-first, `(batch, channels, *spatial)`, with one, two or three spatial dims.
-Large inputs can stay on the host (CPU, pinned or memory-mapped): cmpool copies one tile at a time
-to the body's device.
-
 ## Bodies
 
-cmpool needs a **local** body: each output position must depend only on a bounded window of the
-input (the receptive field). Convs, local pools, pointwise layers, and residual or gated blocks
-built from them are local. Normalization over space, attention, RNNs and global pools are not;
-put them in the head.
+`cmpool`'s tiling algorithm requires a local body: each output position must depend only on a bounded
+window of the input, which we call the receptive field. Convolutions, local pools, pointwise layers, and
+residual or gated blocks built from them are local. Normalization over space, attention, recurrent layers and global pools are not.
 
-cmpool reads the body's code (with `torch.fx`), infers its receptive field and stride, and
-rejects anything it cannot prove local, naming the layer and a fix:
+`cmpool` reads the body's code with `torch.fx`, infers its receptive field and stride, and rejects
+anything it cannot prove local. This means you can pass pretty much anything as the `body`, including
+`nn.Sequential`, `nn.ModuleList`, or custom classes subclassing `nn.Module`. If we can't process it,
+you'll get an error, naming the problematic layer and a fix.
 
 ```
 >>> cmpool.MaxPool(nn.Sequential(nn.Conv1d(1, 8, 3), nn.GroupNorm(1, 8)))
@@ -61,99 +57,100 @@ whole input. Use LayerNorm over channels, or declare the block with @cmpool.loca
 it's local.
 ```
 
-Bodies that pad (`padding=`, constant `F.pad`, `ceil_mode=True`) need `traced=True`, so each
-sample is padded at its own edges rather than at every tile's. The full list of what is rejected
-is under [Limitations](#limitations).
+## Pools and Reductions
 
-## Choosing a pool
+`cmpool` provides two core pooling layers. `cmpool.MaxPool` keeps the largest values in each channel,
+so gradients only flow through the parts of the input that produced them. `cmpool.Reduce` combines the
+values at every position, e.g., by taking their mean, so gradients flow through the entire input.
+This makes `cmpool.Reduce` slower to train, because the body has to run over every tile a second
+time during the backward pass.
 
-| Pool | Output | Gradients reach | Cost |
-|---|---|---|---|
-| `MaxPool(body)` | `(B, C)` | each channel's winning window | ~1 forward |
-| `MaxPool(body, k=4)` | `(B, C, 4)` | the top 4 windows | ~1 forward |
-| `MaxPool(body, output_size=2)` | `(B, C, 2, 2)` | one window per bin | ~1 forward |
-| `Reduce(body, op="mean")` | `(B, C)` | every position | ~2 forwards |
-| `Reduce(body, op=cmpool.AttentionPool(C))` | `(B, C)` | every position | ~2 forwards |
+Both layers take inputs of shape `(B, channels, *spatial)`, with one, two, or three spatial
+dimensions. The output shapes below are for 2D inputs, where `B` is the batch size and `C` is the
+number of channels the body produces.
 
-`Reduce` also takes `op="sum"` and `op="logsumexp"`, and returns float32 under autocast. Shapes
-above are for 2D input; `output_size` makes a grid in every spatial dim.
+| Layer | Output Shape | Purpose |
+|---|---|---|
+| `MaxPool(body)` | `(B, C)` | Largest value in each channel |
+| `MaxPool(body, k=K)` | `(B, C, K)` | Four largest values in each channel |
+| `MaxPool(body, output_size=O)` | `(B, C, O, O)` | Largest value in each cell of a 2x2 grid |
+| `Reduce(body, op="mean")` | `(B, C)` | Mean over every position |
+| `Reduce(body, op="sum")` | `(B, C)` | Sum over every position |
+| `Reduce(body, op="logsumexp")` | `(B, C)` | Logsumexp over every position, a smooth maximum |
+| `Reduce(body, op=cmpool.AttentionPool(C))` | `(B, C)` | Average weighted by learned attention |
+
+On some inputs, the `cmpool.MaxPool` algorithm can actually use more memory than max-pooling 
+implemented using `cmpool.Reduce` algorithm. If that appears to be the case, you can use
+`cmpool.MaxPool(algorithm="tiles")` to compute max-pooling using the reduction backend.
+
+## Geometry
+
+Every pooling layer has a `geometry` attribute, which describes how positions in the body's output
+map to positions in its input. `cmpool` infers it from the body, so you can use it to look up your
+body's receptive field or to find out how large your inputs need to be.
 
 ```python
-body2d = nn.Sequential(
-    nn.Conv2d(3, 16, kernel_size=4, stride=4),
-    nn.GELU(),
-    nn.Conv2d(16, 64, kernel_size=3, stride=2),
-)
-images = torch.randn(2, 3, 256, 256)
+body = nn.Sequential(nn.Conv1d(4, 64, 8, stride=4), nn.Conv1d(64, 64, 3))
+geometry = cmpool.MaxPool(body).geometry
 
-pools = [
-    cmpool.MaxPool(body2d, k=4),
-    cmpool.MaxPool(body2d, output_size=2),
-    cmpool.Reduce(body2d, op="mean"),
-    cmpool.Reduce(body2d, op=cmpool.AttentionPool(64)),
-]
-for p in pools:
-    print(p(images).shape)  # (2, 64, 4), (2, 64, 2, 2), (2, 64), (2, 64)
+geometry.receptive_field  # (16,)
+geometry.num_outputs(100_000)  # (24997,)
+geometry.input_window(10)  # (slice(40, 56),)
 ```
 
-## Recipes
+The `Geometry` class provides several useful features,
+all of which have one entry per spatial dimension.
 
-### Variable lengths
+| Name | Purpose |
+|---|---|
+| `receptive_field` | Number of input positions that each output position depends on |
+| `stride` | Number of input positions between neighboring output positions |
+| `padding` | Amount of padding on each side of the input |
+| `min_size` | Size of the smallest input that produces an output |
+| `num_outputs(size)` | Number of output positions for an input of a given size |
+| `input_window(position)` | Region of the input that an output position depends on |
 
-Pad samples to a common size and pass their true sizes. Padding never wins a max or enters a
-mean. Use shape `(B,)` in 1D and `(B, ndim)` in 2D and 3D.
+## Common Recipes
+
+### Padding
+
+`body`'s that pad internally, e.g., PyTorch convolutions with a nonzero `padding` argument, are a little
+tricky to handle properly because `cmpool` looks at individual tiles in isolation, which makes it
+impossible to tell where individual inputs in a batch "really" end. Most use-cases can be handled
+correctly by determining which positions in an input need padding up-front, which is enabled by passing
+`traced=True` to the pooling operator.
+
+```
+body = nn.Conv1d(4, 64, padding=2)
+head = nn.Linear(64, 1)
+model = nn.Sequential(cmpool.MaxPool(body, traced=True), head)
+```
+
+Zero and constant padding are supported, but circular, reflect, and replicate padding are not. Using
+an unsupported type of padding, or any padding without `traced=True`, will raise an exception when
+you create the pooling layer.
+
+### Variable Length Inputs
+
+The samples in a batch often have different sizes, but have to be padded to a common size to fit in
+one tensor. Pass the true size of each sample as `lengths`, and `cmpool` will ignore everything past
+the end of it. `lengths` has shape `(B,)` for 1D inputs and `(B, *ndim)` for 2D and 3D inputs.
 
 ```python
-pool = cmpool.MaxPool(body)
+pool = cmpool.MaxPool(body, pad_value=None)
 x = torch.randn(3, 4, 50_000)
 lengths = torch.tensor([50_000, 20_000, 64])
-features = pool(x, lengths=lengths)  # (3, 64)
+features = pool(x, lengths=lengths)
 ```
 
-Samples shorter than the receptive field (`pool.geometry`) are rejected; pass `pad_value=` to
-pad them instead.
+Samples shorter than the body's receptive field, which you can find in `pool.geometry`, will raise
+an exception. To pad them up to the receptive field instead, pass `pad_value=` to the pooling layer.
 
-### Padded bodies
+### Opaque Layers
 
-```python
-padded_body = nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))
-padded_pool = cmpool.MaxPool(padded_body, traced=True)
-features = padded_pool(images)  # (2, 16)
-```
-
-### Token inputs
-
-For bytes or nucleotides, pass integers of shape `(B, 1, N)` and embed them inside the body.
-
-```python
-class TokenBody(nn.Module):
-    def __init__(self) -> None:
-        super().__init__()
-        self.embed = nn.Embedding(256, 8)
-        self.conv = nn.Conv1d(8, 64, kernel_size=16, stride=8)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.relu(self.conv(self.embed(x.squeeze(1)).mT))
-
-
-tokens = torch.randint(0, 256, (2, 1, 10_000))
-features = cmpool.MaxPool(TokenBody())(tokens)  # (2, 64)
-```
-
-### Where the winners are
-
-`return_indices=True` also returns each winner's position in the body's output;
-`geometry.input_window` maps a position back to the input region that produced it.
-
-```python
-features, indices = pool(x, lengths=lengths, return_indices=True)  # indices: (3, 64, 1)
-window = pool.geometry.input_window(indices[0, 0].tolist())  # (slice(start, stop),)
-```
-
-### Layers the analysis can't read
-
-Declare the receptive field and stride of an opaque block with `@cmpool.local`, then check the
-declaration on real input.
+Some layers are local, but `cmpool` has no way of knowing it, e.g., custom operations or layers with
+control flow that `torch.fx` can't follow. You can use them anyway by declaring their receptive
+field and stride yourself with `@cmpool.local`.
 
 ```python
 @cmpool.local(receptive_field=5, stride=1)
@@ -163,12 +160,42 @@ class Smooth(nn.Module):
 
 
 smooth_pool = cmpool.MaxPool(nn.Sequential(nn.Conv1d(1, 8, 3), Smooth()))
-smooth_pool.check(torch.randn(2, 1, 100))  # raises if the declaration is wrong
 ```
 
-### Streaming inference
+`cmpool` trusts your declaration, so a wrong one may silently produce incorrect results. To test it,
+call `check` with some real input. It runs the body on small pieces of that input and raises an exception
+if an output depends on anything outside its declared receptive field.
 
-For 1D input that arrives in chunks, such as a file read from disk.
+For example, this layer isn't local, because it subtracts the mean of the whole input.
+
+```
+>>> @cmpool.local(receptive_field=1, stride=1)
+... class Center(nn.Module):
+...     def forward(self, x):
+...         return x - x.mean(dim=-1, keepdim=True)
+...
+>>> cmpool.MaxPool(Center()).check(torch.randn(2, 1, 100))
+ValueError: Probe failed (receptive field): output position [0] changed when input position [2]
+changed, which lies outside its window [(0, 1)] under Geometry(receptive_field=(1,), stride=(1,)).
+The body is not local, or the receptive field or stride is wrong.
+```
+
+### Winning Positions
+
+Max pooling can tell you which part of the input each feature came from. Pass `return_indices=True`
+to get the position of each winner in the body's output, then use `geometry.input_window` to map a
+position back to the region of the input that produced it.
+
+```python
+features, indices = pool(x, lengths=lengths, return_indices=True)  # indices: (3, 64, 1)
+window = pool.geometry.input_window(indices[0, 0].tolist())  # (slice(start, stop),)
+```
+
+### Streaming Inference
+
+Some inputs are too large to load all at once or arrive a piece at a time, e.g., a file read from
+disk. For 1D inputs, `pool.stream()` takes chunks of any size and produces the same result as
+pooling the whole input. Streaming is for inference only, so it does not compute gradients.
 
 ```python
 stream = pool.stream()
@@ -177,167 +204,193 @@ for chunk in torch.randn(2, 4, 20_000).split(3000, dim=-1):
 features = stream.result()  # (2, 64)
 ```
 
-### Testing your model
+### Testing Your Model
 
-`cmpool.verify` compares a pool against a naive run of the body on the whole input. Use float64
-so that float noise can't flip a winner.
+There are a few kinds of invalid bodies that `cmpool` can't detect, which are listed under the
+[Limitations](#limitations). To make sure that yours isn't one of them, use `cmpool.verify` to
+compare your pooling layer with a naive one that runs the body on the whole input at once. We
+recommend using double precision, because rounding errors can change which position wins.
 
 ```python
 report = cmpool.verify(cmpool.MaxPool(body.double()), torch.randn(2, 4, 3000).double())
 assert report.ok, report
 ```
 
-### Training
+### Training Tip
 
-The pool is an ordinary `nn.Module`; optimizers, autocast, `torch.compile` and DDP work as usual.
+`cmpool`'s pooling layers are ordinary `nn.Module`s, so optimizers, autocast, `torch.compile`, and
+DDP work as usual. There are a few things to keep in mind:
 
-- Put BatchNorm and Dropout in the body in eval mode; in train mode they are rejected.
-- Keep large inputs on the host, ideally pinned.
-- Under `torch.compile`, the body compiles once per batch size, not once per input size.
+- Batch normalization and dropout layers in the body must be in eval mode. Using them in train mode
+  will raise an exception.
+- Large inputs should stay in host memory, ideally pinned. `cmpool` copies one tile at a time to the
+  body's device, so the whole input never needs to fit on it.
+- Under `torch.compile`, the body is recompiled when the batch size changes, but not when the input
+  size changes.
 
-## API
+## Core API
 
 | Name | Purpose |
 |---|---|
 | `cmpool.MaxPool` | Max, top-k and grid max pooling |
 | `cmpool.Reduce` | Mean, sum, logsumexp and attention pooling |
-| `cmpool.AttentionPool` | Learned-query attention, passed as `Reduce(body, op=...)` |
-| `cmpool.functional` | `max_pool` and `reduce`, the same without a module |
-| `cmpool.Stream` | Streaming inference, from `pool.stream()` |
+| `cmpool.AttentionPool` | Learned-query attention pooling implementation |
+| `cmpool.functional` | functional interface to pooling operators |
+| `cmpool.Stream` | Streaming inference for massive inputs |
 | `cmpool.local` | Declare the geometry of a block the analysis can't read |
-| `cmpool.Geometry` | Receptive field and stride; maps outputs to input windows |
-| `cmpool.verify` | Compare a pool with a naive run; returns a `cmpool.VerifyReport` |
+| `cmpool.Geometry` | Receptive field and stride; mapping outputs to input windows |
+| `cmpool.verify` | Compare a `cmpool` operator with a naive one |
 
-| Option | Default | Purpose |
+| Options | Default | Purpose |
 |---|---|---|
-| `lengths=` | full | True size of each sample (per call) |
+| `lengths=` | full | True size of each sample in a batch |
 | `traced=` | `False` | Required for bodies that pad |
-| `tile_size=` | per ndim | Larger is faster, smaller uses less memory |
+| `tile_size=` | [Varies] | Larger is faster, smaller uses less memory |
 | `pad_value=` | `None` | Pad samples shorter than the receptive field instead of rejecting |
 | `strict=` | `True` | `False` allows ops the analysis can't follow, checked by probes |
 | `algorithm=` | `"windows"` | `"tiles"` for bodies whose winner windows don't fit (max only) |
 | `compile_options=` | `None` | Options for compiling the body, or `False` |
 
-Everything else is in the docstrings.
+## How It Works
 
-## How it works
+Standard pooling runs the body over the whole input before reducing its output, so every
+intermediate activation has to fit in device memory. `cmpool` runs the body on one tile at a time
+and reduces each tile's output before starting the next. The body is local, so this produces the
+same result. Computing gradients without storing every tile's activations is a little trickier, and
+`cmpool` has two algorithms for it.
 
-A local body's output at one position depends only on a bounded input window. cmpool runs the
-body over the input in tiles and reduces each tile before starting the next, so it never holds
-the whole input's activations. Gradients come one of two ways:
+### Window Recompute
 
-- **Window recompute** (max pooling, `algorithm="windows"`, the default), from Raff et al., AAAI
-  2021. Find each channel's winners tile by tile without gradients, then rerun the body with
-  gradients on just the winners' input windows.
-- **Tile checkpointing** (dense pooling, and max pooling with `algorithm="tiles"`). Run each
-  tile under activation checkpointing and keep only a small partial result. Backward reruns one
-  tile at a time.
+Only the winning positions of a max pool receive gradients. `cmpool` first finds the winners tile by
+tile without gradients, then reruns the body with gradients on just the input windows that produced
+them. This is the default for `cmpool.MaxPool` and generalizes the algorithm from Raff et al.
+([Citing](#citing)).
 
-Window recompute holds `B * C * k` winner windows at once, one receptive field each. For wide,
-deep bodies (e.g. ResNet-18 up to `layer4`) that is too many; use `algorithm="tiles"`.
+The winning windows all have to fit in device memory at once. There are `B * C * k` of them, each
+the size of the receptive field, which is too many for some wide, deep bodies, e.g., ResNet-18 up to
+`layer4`. In that case, use tile checkpointing instead.
+
+### Tile Checkpointing
+
+Every position in a mean, sum, logsumexp, or attention pool receives gradients, so there are no
+winners to rerun. Instead, `cmpool` runs each tile under activation checkpointing, which keeps only
+a small partial result, and reruns the tiles one at a time during the backward pass. This is the
+only algorithm for `cmpool.Reduce`, and `cmpool.MaxPool` will use it if you pass
+`algorithm="tiles"`.
 
 ## Performance
 
-One training step on an NVIDIA L40S (45 GiB), batch 4, bf16, synthetic conv bodies. Details,
-figures and the 1D case: [demos/benchmarks](demos/benchmarks/README.md).
+We compared `cmpool` with naive pooling, which runs the body on the whole input at once. We measured
+one training step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a batch size of 4,
+and bf16 precision. Times are relative to naive pooling on the largest input it can fit. See the
+[benchmarks](demos/benchmarks/README.md) for more details, including 1D results.
 
 | | 2D | 3D |
 |---|---|---|
-| cmpool peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
-| Naive run out of memory at | 32768^2 | 1536^3 |
-| Max pooling time vs naive | 0.6x | 0.9x |
-| Mean pooling time vs naive | 1.8x | 2.6x |
+| `cmpool` peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
+| Naive pooling runs out of memory at | 32768^2 | 1536^3 |
+| `cmpool.MaxPool` time | 0.6x | 0.9x |
+| `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
 
-On inputs that fit comfortably, cmpool is slower than a naive run. Use it when inputs don't fit,
-or barely fit.
+If your inputs comfortably fit in device memory, naive pooling is usually faster. Use `cmpool` when
+they don't fit or barely fit.
 
 ## Limitations
 
-Each item is also documented in the docstring it concerns.
+`cmpool` rejects anything it knows it can't handle correctly, but there are some problems it can't
+detect. Each limitation is also documented in the relevant docstring.
 
 <details>
-<summary><b>Rejected</b> with an error naming the layer and a fix</summary>
+<summary>Rejected with an error</summary>
 
-1. Non-local layers: `GroupNorm`, `InstanceNorm`, attention, RNNs, `Adaptive*Pool`, reductions
-   along a spatial axis, positional embeddings. Put them after the pool.
-2. Resampling: `ConvTranspose*`, `Upsample`, `F.interpolate`.
-3. Reflect, replicate, circular and "same" padding; negative `F.pad`.
-4. Padding without `traced=True`, or inside `@cmpool.local` blocks or `strict=False` bodies.
-5. Train-mode `BatchNorm` and `Dropout`; functional `F.dropout` and `F.batch_norm`; random ops.
-6. `view` and `reshape`, untraceable control flow, unknown ops (allowed with `strict=False`).
-7. Plain functions as bodies: wrap them in an `nn.Module`.
-8. `k` and `output_size` together.
-9. Streams in 2D or 3D, with gradients, with `lengths` or with `output_size`.
-10. `traced=True` with `strict=False`, or with hooks on the body module itself.
-11. Samples shorter than the receptive field (unless `pad_value=` is set); top-k with fewer than
-    `k` positions.
-12. One input split across several GPUs (DDP works).
+1. Non-local layers: `GroupNorm`, `InstanceNorm`, attention, recurrent layers, `Adaptive*Pool`,
+   reductions along a spatial axis, and positional embeddings. Put them after the pooling layer.
+2. Resampling layers: `ConvTranspose*`, `Upsample`, and `F.interpolate`.
+3. Reflect, replicate, and circular padding, as well as negative `F.pad`.
+4. Padding without `traced=True`, inside `@cmpool.local` blocks, or with `strict=False`.
+5. `BatchNorm` and `Dropout` in train mode, functional `F.dropout` and `F.batch_norm`, and random
+   operations.
+6. `view` and `reshape`, control flow that can't be traced, and unknown operations. Pass
+   `strict=False` to allow them.
+7. Plain functions as bodies. Wrap them in an `nn.Module`.
+8. Using `k` and `output_size` together.
+9. Streaming in 2D or 3D, with gradients, with `lengths`, or with `output_size`.
+10. Using `traced=True` with `strict=False`, or with hooks on the body itself.
+11. Samples shorter than the receptive field, unless `pad_value=` is set, and top-k pooling with
+    fewer than `k` positions.
+12. Splitting one input across several GPUs. DDP works.
 
 </details>
 
 <details>
-<summary><b>Not detected</b>: may give wrong results</summary>
+<summary>Not detected and may give wrong results</summary>
 
-`cmpool.verify` catches them on the inputs it is given.
+`cmpool.verify` catches these, but only on the inputs you give it.
 
-1. Changing the body after making the pool (a replaced layer, a Python flag `forward` branches
-   on). Make a new pool.
-2. A branch on `self.training` with `traced=False`: only the mode at construction is checked.
-3. Wrong `@cmpool.local` declarations. Run `pool.check(x)`.
-4. `strict=False` bodies are probed on the first input, not proven.
-5. Random tensors built from constants only (`torch.randn(4, 1)` in `forward`). Run
-   `pool.check(x)`.
-6. With `traced=True`, Python side effects in `forward` run only once, while tracing.
-7. Hooks and side effects run per tile and per winner window, several times per call.
-8. Parameters changed between forward and backward under tile checkpointing give wrong
-   gradients.
-
-</details>
-
-<details>
-<summary><b>Numerics</b></summary>
-
-1. Ties go to the earliest position, but float noise between tile and whole-input kernels can
-   pick a different winner of equal or near-equal value, especially in bf16 or fp16.
-2. With `algorithm="tiles"`, a non-deterministic kernel can move a near-tie in backward.
-3. Dense pooling returns float32 (float64 for a float64 body), whatever the autocast dtype.
+1. Changing the body after making the pooling layer, e.g., replacing a layer or changing a Python
+   flag that `forward` branches on. Make a new pooling layer instead.
+2. Branching on `self.training` with `traced=False`. Only the mode at construction is checked.
+3. Wrong `@cmpool.local` declarations. Run `pool.check(x)` to check them.
+4. Invalid bodies with `strict=False`. They are tested on the first input, but not proven valid.
+5. Random tensors built only from constants, e.g., `torch.randn(4, 1)` in `forward`. Run
+   `pool.check(x)` to check for them.
+6. Python side effects in `forward` with `traced=True`. They run only once, during tracing.
+7. Hooks and side effects in general. They run on every tile and every batch of winning windows, so
+   several times per call.
+8. Changing parameters between the forward and backward passes under tile checkpointing. The
+   gradients will be wrong.
 
 </details>
 
 <details>
-<summary><b>torch.compile</b></summary>
+<summary>Numerics</summary>
 
-1. The pool is a graph break: no `fullgraph=True`, and CUDA graphs are split at it.
-2. Each batch size compiles separately.
-3. Don't wrap the pool in activation checkpointing: it is correct, but costs twice as much.
+1. Ties go to the earliest position, but rounding differences between running the body on a tile and
+   on the whole input can change which of two nearly equal values wins, especially in bf16 or fp16.
+2. With `algorithm="tiles"`, a non-deterministic kernel can change the winner of a near-tie during
+   the backward pass.
+3. `cmpool.Reduce` returns float32, or float64 for a float64 body, regardless of the autocast dtype.
 
 </details>
 
 <details>
-<summary><b>Costs</b></summary>
+<summary><code>torch.compile</code></summary>
 
-1. Memory is flat, not small: one tile, plus the winner windows by default.
-2. An input already on the GPU costs its own size.
-3. Overlapping winner windows are recomputed separately.
-4. The default tile favors memory; a larger `tile_size` can be ~20% faster.
+1. The pooling layer is a graph break, so `fullgraph=True` does not work and CUDA graphs are split
+   at it.
+2. Each batch size is compiled separately.
+3. Wrapping the pooling layer in activation checkpointing is correct, but costs twice as much.
+
+</details>
+
+<details>
+<summary>Costs</summary>
+
+1. Memory is constant, but not necessarily small: one tile, plus the winning windows by default.
+2. An input that is already on the GPU still takes up its own size in memory.
+3. Winning windows that overlap are recomputed separately.
+4. The default tile size favors memory over speed. A larger `tile_size` can be about 20% faster.
 
 </details>
 
 ## Development
 
+We use `uv` to manage the development environment. The check script runs the linter, formatter, type
+checker, and tests.
+
 ```
 uv sync
-scripts/check.sh          # lint, format, types, CPU tests
+scripts/check.sh          # CPU tests
 scripts/check.sh --gpu    # ... plus GPU tests
 scripts/check.sh --all    # ... plus slow tests
 ```
 
-Benchmarks: [demos/benchmarks](demos/benchmarks/README.md). Real-data demos in 1D, 2D and 3D:
-[demos](demos/README.md).
+The [benchmarks](demos/benchmarks/README.md) measure `cmpool` on synthetic data, and the
+[demos](demos/README.md) use it on real data in 1D, 2D, and 3D.
 
 ## Citing
 
-If you use cmpool in research, please cite it with GitHub's "Cite this repository" button (from
-[CITATION.cff](CITATION.cff)) and cite Raff et al., "Classifying Sequences of Extreme Length with
-Constant Memory Applied to Malware Detection" (AAAI 2021), whose algorithm cmpool's max pooling
-generalizes.
+If you use `cmpool` in your research, please cite it with GitHub's "Cite this repository" button,
+which reads from [CITATION.cff](CITATION.cff). Please also cite Raff et al., "Classifying Sequences
+of Extreme Length with Constant Memory Applied to Malware Detection" (AAAI 2021), which introduced
+the algorithm that `cmpool`'s max pooling generalizes.

@@ -75,18 +75,3 @@ uv run --with matplotlib python demos/plot.py results
 demos/run_all.sh 0
 uv run --group demos python -m demos.summarize $CMPOOL_DEMOS_DIR/results
 ```
-
-## Adapting a Demo
-
-To use a demo on your own task, copy its `train.py`. It defines the body as an `nn.Sequential`
-of stages and the rest of the demo as a `common.Spec`. Any data in the `index.csv` layout described
-in `common.py` will work.
-
-## Licences
-
-BV-BRC data is public. CBIS-DDSM and LIDC-IDRI are licensed under CC BY 3.0. If you use them,
-please cite them:
-
-- CBIS-DDSM: Lee et al., Sci. Data 4, 170177 (2017); TCIA, doi:10.7937/K9/TCIA.2016.7O02S9CY.
-- LIDC-IDRI: Armato et al., Med. Phys. 38(2), 915-931 (2011); TCIA,
-  doi:10.7937/K9/TCIA.2015.LO9QL9SX.

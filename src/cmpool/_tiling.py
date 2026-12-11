@@ -33,6 +33,7 @@ from cmpool._validation import probe
 
 __all__ = [
     "Fill",
+    "Staging",
     "beyond",
     "body_runner",
     "call_body",
@@ -43,7 +44,6 @@ __all__ = [
     "run_body",
     "run_tile",
     "tile_plan",
-    "to_device",
     "valid_output_counts",
 ]
 
@@ -208,20 +208,22 @@ def run_tile(
     tile: Tile,
     fill: Fill | None,
     ends: Tensor | None,
-    device: torch.device,
+    staging: Staging,
     moved: Tensor | None = None,
 ) -> Tensor:
     """
-    Move a tile's input to `device` and run the body on it.
+    Move a tile's input to the compute device and run the body on it.
 
     A compiled body gets every tile padded to the full tile shape. An eager body
     gets a last tile (per dim) cut to the outputs it holds. A padded body also
     computes outputs next to the slice's edges; they are cropped off.
 
     Args:
-        ends: (B, ndim) end of each sample on `device` for the traced graph, or
-            None to call the body as usual.
-        moved: The tile's input already on `device` (from `prefetch`), or None.
+        staging: Moves the tile's input to the compute device.
+        ends: (B, ndim) end of each sample on the compute device for the traced
+            graph, or None to call the body as usual.
+        moved: The tile's input already on the compute device (from
+            `prefetch`), or None.
 
     Returns:
         (B, C_out, *outputs) body output: `plan.outputs_per_tile` for a full
@@ -236,7 +238,7 @@ def run_tile(
         per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
     tile_extent = input_extent(plan.geometry, per_tile)
     stop = _tile_stop(x, tile)
-    xt = to_device(_tile_input(x, tile), device) if moved is None else moved
+    xt = staging.move(_tile_input(x, tile)) if moved is None else moved
     pad = []
     for a, b, e in zip(reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True):
         pad += [0, e - (b - a)]
@@ -339,16 +341,15 @@ def run_body(
 ################################################################################
 
 
-def prefetch(
-    x: Tensor, plan: TilePlan, device: torch.device
-) -> Iterator[tuple[Tile, Tensor | None]]:
+def prefetch(x: Tensor, plan: TilePlan, staging: Staging) -> Iterator[tuple[Tile, Tensor | None]]:
     """
-    Yield each tile of `plan` with its input already on `device`, or with None
-    when `x` is not on the host or `device` is not a CUDA device.
+    Yield each tile of `plan` with its input already on the staging device, or
+    with None when `x` is not on the host or the device is not a CUDA device.
 
     The next tile's input is copied on a side stream while the caller runs the
     current tile. Only for code that does not record autograd history.
     """
+    device = staging.device
     if device.type != "cuda" or x.device.type != "cpu":
         for tile in plan:
             yield tile, None
@@ -358,7 +359,7 @@ def prefetch(
 
     def start(tile: Tile) -> Tensor:
         with torch.cuda.stream(side):
-            return to_device(_tile_input(x, tile), device)
+            return staging.move(_tile_input(x, tile))
 
     tiles = list(plan)
     pending = start(tiles[0])
@@ -371,20 +372,48 @@ def prefetch(
         yield tile, moved
 
 
-def to_device(x: Tensor, device: torch.device) -> Tensor:
+class Staging:
     """
-    Copy `x` to `device` without blocking the host where possible.
+    Copies host tensors to `device` through two pinned buffers, used in turn.
 
     A copy from host memory to a CUDA device is asynchronous only from pinned,
     contiguous memory, so other host tensors (slices of pinned input, pageable
-    or memory-mapped input) are first staged in a pinned buffer. The buffer
-    comes from torch's caching host allocator, which reuses it only after the
-    copy has finished.
+    or memory-mapped input) are first staged in a pinned buffer. A buffer is
+    refilled only once its last copy has finished, so pinned memory stays at
+    two tiles' worth and the host runs at most two copies ahead.
+
+    NOTE: not a fresh pinned buffer per copy from torch's caching host
+    allocator: its pool grew by about a block per call, so host memory grew
+    without bound over training steps.
     """
-    to_cuda = device.type == "cuda" and x.device.type == "cpu"
-    if to_cuda and not (x.is_contiguous() and x.is_pinned()):
-        x = torch.empty(x.shape, dtype=x.dtype, pin_memory=True).copy_(x)
-    return x.to(device, non_blocking=True)
+
+    def __init__(self, device: torch.device) -> None:
+        self.device = device
+        self._buffers: list[Tensor | None] = [None, None]
+        self._copied: list[torch.cuda.Event | None] = [None, None]
+        self._turn = 0
+
+    def move(self, x: Tensor) -> Tensor:
+        """
+        `x` on `device`, copied without blocking the host where possible.
+        """
+        to_cuda = self.device.type == "cuda" and x.device.type == "cpu"
+        if not to_cuda or (x.is_contiguous() and x.is_pinned()):
+            return x.to(self.device, non_blocking=True)
+        slot = self._turn
+        self._turn = 1 - slot
+        copied = self._copied[slot]
+        if copied is not None:
+            copied.synchronize()
+        buffer = self._buffers[slot]
+        if buffer is None or buffer.dtype != x.dtype or buffer.numel() < x.numel():
+            buffer = torch.empty(x.numel(), dtype=x.dtype, pin_memory=True)
+            self._buffers[slot] = buffer
+        staged = buffer[: x.numel()].view(x.shape).copy_(x)
+        moved = staged.to(self.device, non_blocking=True)
+        copied = self._copied[slot] = torch.cuda.Event()
+        copied.record(torch.cuda.current_stream(self.device))
+        return moved
 
 
 ################################################################################

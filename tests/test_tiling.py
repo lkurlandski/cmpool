@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 from torch import Tensor
 from torch import nn
 
+import cmpool
 from cmpool import Geometry
+from cmpool._tiling import Staging
 from cmpool._tiling import compute_device
 from cmpool._tiling import resolve_tile_size
 
@@ -36,3 +39,44 @@ def test_compute_device_is_the_body_tensors_else_the_input() -> None:
     assert compute_device(nn.Conv1d(1, 1, 1), x) == torch.device("cpu")  # a parameter
     assert compute_device(_WithBuffer("cpu"), x) == torch.device("cpu")  # a buffer
     assert compute_device(nn.ReLU(), x) == torch.device("meta")  # no tensors: the input's
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("grad", [True, False])
+@pytest.mark.parametrize("op", ["max", "mean"])
+def test_pinned_host_memory_stays_flat_over_steps(op: str, grad: bool) -> None:
+    # Strided 2D tile slices of host input are staged in pinned memory.
+    body = nn.Sequential(nn.Conv2d(3, 8, 4, stride=4), nn.GELU(), nn.Conv2d(8, 8, 3)).cuda()
+    if op == "max":
+        pool = cmpool.MaxPool(body, tile_size=128)
+    else:
+        pool = cmpool.Reduce(body, op="mean", tile_size=128)
+    x = torch.randn(2, 3, 1024, 1024).pin_memory()
+
+    def step() -> None:
+        with torch.set_grad_enabled(grad):
+            y = pool(x).sum()
+        if grad:
+            y.backward()
+        torch.cuda.synchronize()
+
+    step()
+    allocations = torch.cuda.host_memory_stats()["num_host_alloc"]
+    for _ in range(10):
+        step()
+    assert torch.cuda.host_memory_stats()["num_host_alloc"] == allocations
+
+
+@pytest.mark.gpu
+def test_staging_uses_two_pinned_buffers_in_turn() -> None:
+    # One buffer per copy from torch's caching host allocator grew its pool
+    # without bound when the host ran ahead of the device (large inputs only).
+    x = torch.randn(4, 3, 300, 300).pin_memory()
+    staging = Staging(torch.device("cuda"))
+    staging.move(x[..., :100, :100])  # the largest: later copies fit in the same buffers
+    staging.move(x[..., :100, :100])
+    allocations = torch.cuda.host_memory_stats()["num_host_alloc"]
+    for i in range(20):
+        part = x[..., i : i + 50 + i, 7:90]
+        assert torch.equal(staging.move(part).cpu(), part)
+    assert torch.cuda.host_memory_stats()["num_host_alloc"] == allocations

@@ -37,6 +37,7 @@ from cmpool._reductions import finish
 from cmpool._reductions import merge
 from cmpool._reductions import tile_partial
 from cmpool._tiling import Fill
+from cmpool._tiling import Staging
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
 from cmpool._tiling import fill_beyond
@@ -45,7 +46,6 @@ from cmpool._tiling import prepare
 from cmpool._tiling import run_body
 from cmpool._tiling import run_tile
 from cmpool._tiling import tile_plan
-from cmpool._tiling import to_device
 from cmpool._tiling import valid_output_counts
 
 __all__ = [
@@ -463,9 +463,10 @@ def _reduce(
     run = body_runner(target, compile_options, compiling)
     plan = tile_plan(geometry, x, tile_size)
     valid_outputs = valid_output_counts(geometry, extents, device)  # (B, ndim)
+    staging = Staging(device)
 
     def partial(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, ...]:
-        y = run_tile(run, target, x, plan, tile, fill, ends, device, moved)
+        y = run_tile(run, target, x, plan, tile, fill, ends, staging, moved)
         invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
         return tile_partial(op, y.flatten(2), invalid.flatten(1))
 
@@ -480,7 +481,7 @@ def _reduce(
             for tile in plan
         ]
     else:
-        partials = [partial(x, tile, moved) for tile, moved in prefetch(x, plan, device)]
+        partials = [partial(x, tile, moved) for tile, moved in prefetch(x, plan, staging)]
     return finish(op, merge(op, partials), valid_outputs.prod(dim=1))
 
 
@@ -520,9 +521,10 @@ def _search(
     # Raster-order strides over the output grid, for tie-breaking across tiles.
     raster = tuple(math.prod(num_outputs[d + 1 :]) for d in range(ndim))
     bins = None if grid is None else _adaptive_bins(valid_outputs, grid)
+    staging = Staging(device)
 
     def candidates(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, Tensor]:
-        y = run_tile(run, body, x, plan, tile, fill, ends, device, moved)
+        y = run_tile(run, body, x, plan, tile, fill, ends, staging, moved)
         if bins is not None:
             return _tile_bins(y, tile.out_start, bins, raster)
         invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
@@ -553,7 +555,7 @@ def _search(
         assert best is not None
         values = torch.cat(kept, dim=2).gather(2, best[2])
     else:
-        for tile, moved in prefetch(x, plan, device):
+        for tile, moved in prefetch(x, plan, staging):
             best = merge(best, candidates(x, tile, moved))
         assert best is not None
         values = best[0]
@@ -877,7 +879,7 @@ def _recompute(
         windows = windows[(batch, *first.reshape(U, ndim).to(x.device).unbind(-1))]
     else:
         windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
-    windows = to_device(windows.contiguous(), device)  # one layout for compile
+    windows = Staging(device).move(windows.contiguous())  # one layout for compile
     # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
     if fill is not None and fill.needed() and (geometry.padded or fill.padded):
         limits = fill.limits.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)

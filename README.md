@@ -3,11 +3,20 @@
 Constant-memory pooling for PyTorch.
 
 Standard convolutional networks are limited to processing inputs that fit in device memory.
-`cmpool` applies pooling along fixed-sized tiles, keeping memory constant on the order of the
-size of the tile, while producing the exact same values and gradients as standard pooling.
+`cmpool` runs the network over one small tile of the input at a time and pools as it goes, so memory
+doesn't grow with the size of the input. The values and gradients are the same as standard
+pooling's.
 
 The correct pronounciation for `cmpool` is "come-pool". Anyone who pronounces `cmpool` incorrectly
 will be banished.
+
+## Features
+
+- Max, top-k, grid max, mean, sum, logsumexp, and attention pooling
+- 1D, 2D, and 3D inputs, including batches of inputs with different sizes
+- Inputs that don't fit in device memory, and streaming inference for those that don't fit in host
+  memory
+- Autocast, `torch.compile`, and DDP
 
 ## Install
 
@@ -31,7 +40,7 @@ from torch import nn
 
 import cmpool
 
-body = nn.Conv1d(4, 64)
+body = nn.Conv1d(4, 64, 8)
 head = nn.Linear(64, 1)
 model = nn.Sequential(cmpool.MaxPool(body), head)
 
@@ -41,29 +50,43 @@ model(x).sum().backward()
 
 ## Bodies
 
-`cmpool`'s tiling algorithm requires a local body: each output position must depend only on a bounded
-window of the input, which we call the receptive field. Convolutions, local pools, pointwise layers, and
-residual or gated blocks built from them are local. Normalization over space, attention, recurrent layers and global pools are not.
+`cmpool` requires a local body: each output position must depend only on a bounded window of the
+input, which we call the receptive field. Convolutions, local pools, pointwise layers, and residual
+or gated blocks built from them are local. Normalization over space, attention, recurrent layers
+and global pools are not. Batch normalization and dropout layers are allowed, but only in eval mode.
 
 `cmpool` reads the body's code with `torch.fx`, infers its receptive field and stride, and rejects
-anything it cannot prove local. This means you can pass pretty much anything as the `body`, including
-`nn.Sequential`, `nn.ModuleList`, or custom classes subclassing `nn.Module`. If we can't process it,
-you'll get an error, naming the problematic layer and a fix.
+anything it cannot prove local. This means you can pass pretty much anything as the `body`,
+including `nn.Sequential`, `nn.ModuleList`, or custom classes subclassing `nn.Module`. If we can't
+process it, you'll get an error, naming the problematic layer and a fix.
 
-```
+```pycon
 >>> cmpool.MaxPool(nn.Sequential(nn.Conv1d(1, 8, 3), nn.GroupNorm(1, 8)))
 ValueError: body.1 (GroupNorm) normalizes across spatial positions, so outputs depend on the
 whole input. Use LayerNorm over channels, or declare the block with @cmpool.local if you know
 it's local.
 ```
 
+There are a few kinds of invalid bodies that `cmpool` can't detect, which are listed under the
+[Limitations](#limitations). To make sure that yours isn't one of them, use `cmpool.verify` to
+compare your pooling layer with a naive one that runs the body on the whole input at once. We
+recommend using double precision, because rounding errors can change which position wins.
+
+```python
+import copy
+
+pool = cmpool.MaxPool(copy.deepcopy(body).double())
+report = cmpool.verify(pool, torch.randn(2, 4, 3000).double())
+assert report.ok, report
+```
+
 ## Pools and Reductions
 
-`cmpool` provides two core pooling layers. `cmpool.MaxPool` keeps the largest values in each channel,
-so gradients only flow through the parts of the input that produced them. `cmpool.Reduce` combines the
-values at every position, e.g., by taking their mean, so gradients flow through the entire input.
-This makes `cmpool.Reduce` slower to train, because the body has to run over every tile a second
-time during the backward pass.
+`cmpool` provides two core pooling layers. `cmpool.MaxPool` keeps the largest values in each
+channel, so gradients only flow through the parts of the input that produced them. `cmpool.Reduce`
+combines the values at every position, e.g., by taking their mean, so gradients flow through the
+entire input. This makes `cmpool.Reduce` slower to train, because the body has to run over every
+tile a second time during the backward pass.
 
 Both layers take inputs of shape `(B, channels, *spatial)`, with one, two, or three spatial
 dimensions. The output shapes below are for 2D inputs, where `B` is the batch size and `C` is the
@@ -79,9 +102,8 @@ number of channels the body produces.
 | `Reduce(body, op="logsumexp")` | `(B, C)` | Logsumexp over every position, a smooth maximum |
 | `Reduce(body, op=cmpool.AttentionPool(C))` | `(B, C)` | Average weighted by learned attention |
 
-On some inputs, the `cmpool.MaxPool` algorithm can actually use more memory than max-pooling 
-implemented using `cmpool.Reduce` algorithm. If that appears to be the case, you can use
-`cmpool.MaxPool(algorithm="tiles")` to compute max-pooling using the reduction backend.
+By default, `cmpool.MaxPool` can use a lot of memory if the body has many channels and a large
+receptive field. If so, pass `algorithm="tiles"` to train it the way `cmpool.Reduce` does.
 
 ## Geometry
 
@@ -89,13 +111,15 @@ Every pooling layer has a `geometry` attribute, which describes how positions in
 map to positions in its input. `cmpool` infers it from the body, so you can use it to look up your
 body's receptive field or to find out how large your inputs need to be.
 
-```python
-body = nn.Sequential(nn.Conv1d(4, 64, 8, stride=4), nn.Conv1d(64, 64, 3))
-geometry = cmpool.MaxPool(body).geometry
-
-geometry.receptive_field  # (16,)
-geometry.num_outputs(100_000)  # (24997,)
-geometry.input_window(10)  # (slice(40, 56),)
+```pycon
+>>> body = nn.Sequential(nn.Conv1d(4, 64, 8, stride=4), nn.Conv1d(64, 64, 3))
+>>> geometry = cmpool.MaxPool(body).geometry
+>>> geometry.receptive_field
+(16,)
+>>> geometry.num_outputs(100_000)
+(24997,)
+>>> geometry.input_window(10)
+(slice(40, 56, None),)
 ```
 
 The `Geometry` class provides several useful features,
@@ -114,16 +138,16 @@ all of which have one entry per spatial dimension.
 
 ### Padding
 
-`body`'s that pad internally, e.g., PyTorch convolutions with a nonzero `padding` argument, are a little
-tricky to handle properly because `cmpool` looks at individual tiles in isolation, which makes it
-impossible to tell where individual inputs in a batch "really" end. Most use-cases can be handled
-correctly by determining which positions in an input need padding up-front, which is enabled by passing
-`traced=True` to the pooling operator.
+`body`'s that pad internally, e.g., PyTorch convolutions with a nonzero `padding` argument, are a
+little tricky to handle properly because `cmpool` looks at small pieces of the input in isolation,
+which makes it impossible to tell where individual inputs in a batch "really" end. Most use-cases
+can be handled correctly by determining which positions in an input need padding up-front, which is
+enabled by passing `traced=True` to the pooling operator.
 
-```
-body = nn.Conv1d(4, 64, padding=2)
+```python
+padded_body = nn.Conv1d(4, 64, 5, padding=2)
 head = nn.Linear(64, 1)
-model = nn.Sequential(cmpool.MaxPool(body, traced=True), head)
+model = nn.Sequential(cmpool.MaxPool(padded_body, traced=True), head)
 ```
 
 Zero and constant padding are supported, but circular, reflect, and replicate padding are not. Using
@@ -163,17 +187,16 @@ smooth_pool = cmpool.MaxPool(nn.Sequential(nn.Conv1d(1, 8, 3), Smooth()))
 ```
 
 `cmpool` trusts your declaration, so a wrong one may silently produce incorrect results. To test it,
-call `check` with some real input. It runs the body on small pieces of that input and raises an exception
-if an output depends on anything outside its declared receptive field.
+call `check` with some real input. It runs the body on small pieces of that input and raises an
+exception if an output depends on anything outside its declared receptive field.
 
 For example, this layer isn't local, because it subtracts the mean of the whole input.
 
-```
+```pycon
 >>> @cmpool.local(receptive_field=1, stride=1)
 ... class Center(nn.Module):
 ...     def forward(self, x):
 ...         return x - x.mean(dim=-1, keepdim=True)
-...
 >>> cmpool.MaxPool(Center()).check(torch.randn(2, 1, 100))
 ValueError: Probe failed (receptive field): output position [0] changed when input position [2]
 changed, which lies outside its window [(0, 1)] under Geometry(receptive_field=(1,), stride=(1,)).
@@ -187,13 +210,24 @@ to get the position of each winner in the body's output, then use `geometry.inpu
 position back to the region of the input that produced it.
 
 ```python
-features, indices = pool(x, lengths=lengths, return_indices=True)  # indices: (3, 64, 1)
-window = pool.geometry.input_window(indices[0, 0].tolist())  # (slice(start, stop),)
+features, indices = pool(x, lengths=lengths, return_indices=True)
+window = pool.geometry.input_window(indices[0, 0].tolist())
+```
+
+### Large Inputs
+
+Inputs that don't fit in device memory should stay in host memory. Move the model to the device, but
+not the input, and `cmpool` will copy only the pieces it needs to the body's device.
+
+```python
+device = "cuda" if torch.cuda.is_available() else "cpu"
+pool = cmpool.MaxPool(body).to(device)
+features = pool(torch.randn(2, 4, 1_000_000))
 ```
 
 ### Streaming Inference
 
-Some inputs are too large to load all at once or arrive a piece at a time, e.g., a file read from
+Some inputs are too large even for host memory or arrive a piece at a time, e.g., a file read from
 disk. For 1D inputs, `pool.stream()` takes chunks of any size and produces the same result as
 pooling the whole input. Streaming is for inference only, so it does not compute gradients.
 
@@ -201,32 +235,21 @@ pooling the whole input. Streaming is for inference only, so it does not compute
 stream = pool.stream()
 for chunk in torch.randn(2, 4, 20_000).split(3000, dim=-1):
     stream.update(chunk)
-features = stream.result()  # (2, 64)
+features = stream.result()
 ```
 
-### Testing Your Model
+### Compiling
 
-There are a few kinds of invalid bodies that `cmpool` can't detect, which are listed under the
-[Limitations](#limitations). To make sure that yours isn't one of them, use `cmpool.verify` to
-compare your pooling layer with a naive one that runs the body on the whole input at once. We
-recommend using double precision, because rounding errors can change which position wins.
+Use `torch.compile` on your model as usual, and `cmpool` will compile the body too. To compile the
+body with specific options, pass them to the pooling layer as `compile_options`.
 
 ```python
-report = cmpool.verify(cmpool.MaxPool(body.double()), torch.randn(2, 4, 3000).double())
-assert report.ok, report
+model = torch.compile(model)
 ```
 
-### Training Tip
-
-`cmpool`'s pooling layers are ordinary `nn.Module`s, so optimizers, autocast, `torch.compile`, and
-DDP work as usual. There are a few things to keep in mind:
-
-- Batch normalization and dropout layers in the body must be in eval mode. Using them in train mode
-  will raise an exception.
-- Large inputs should stay in host memory, ideally pinned. `cmpool` copies one tile at a time to the
-  body's device, so the whole input never needs to fit on it.
-- Under `torch.compile`, the body is recompiled when the batch size changes, but not when the input
-  size changes.
+The body is recompiled when the batch size changes, but not when the input size changes, so keep the
+batch size fixed, e.g., with `drop_last=True` in your data loader. `fullgraph=True` is not
+supported.
 
 ## Core API
 

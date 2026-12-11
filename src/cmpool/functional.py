@@ -144,15 +144,22 @@ def max_pool(
     The window recompute (the default) is the method of Raff et al., AAAI 2021,
     generalized to N-d tiles, top-k and grids, ragged batches and padded bodies.
 
-    Every limit and rough edge is listed in the README ("Limitations"); the ones
-    cmpool cannot detect are repeated under the argument they concern. Check a pool
-    with `cmpool.verify` in your tests: it catches wrong results on its inputs.
+    Limits and rough edges are listed under the argument they concern; the README
+    ("Limitations") has the main ones. Check a pool with `cmpool.verify` in your
+    tests: it catches wrong results on its inputs.
 
     Args:
         body: Valid body mapping (B, C_in, *n) to (B, C_out, *m): local (each
             output position depends only on a bounded input window, the same
             way everywhere), batch-independent and deterministic. BatchNorm and
-            Dropout must be in eval mode. NOT DETECTED:
+            Dropout must be in eval mode. Rejected: plain functions (wrap them
+            in an `nn.Module`), normalization or reductions over space,
+            attention, recurrent layers, adaptive pools, positional embeddings,
+            resampling (transposed convs, `nn.Upsample`, `F.interpolate`),
+            reflect, replicate and circular padding, negative `F.pad`,
+            functional `F.dropout` and `F.batch_norm`, and random operations;
+            also, unless `strict=False`, `view`, `reshape`, untraceable control
+            flow and unknown operations. NOT DETECTED:
             1. Static analysis runs once per body and is cached: a layer
                replaced or a Python attribute `forward` branches on changed
                afterwards is not re-checked (`traced=True` notices replaced
@@ -167,6 +174,7 @@ def max_pool(
             memory-mapped tensors included). Tiles and winner windows are
             moved to the compute device, that of the body's first parameter
             or buffer (else that of `x`); `x` itself is never copied whole.
+            An `x` already on the GPU still takes up its own size there.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis; if given, they must match the
             inferred ones. The analysis runs once per body and is cached.
@@ -209,8 +217,9 @@ def max_pool(
             than `geometry.min_size`, the receptive field for an unpadded body)
             up to that size with this value. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim (an int is
-            broadcast), rounded down to whole output positions. None picks a
-            default.
+            broadcast), rounded down to whole output positions. Larger tiles
+            can be faster but use more memory. None picks a default, which
+            favors memory.
         compile_options: How to compile the body. The pool itself always
             runs eagerly and a compiled caller graph-breaks at it. None:
             compile the body with default options when the caller is being
@@ -222,16 +231,16 @@ def max_pool(
             batch uncompiled (e.g. under `torch.compiler.set_stance("force_eager")`).
             Each body has its own budget of `torch._dynamo.config.recompile_limit`
             compiled versions. `fullgraph=True` across the pool is not
-            supported. Do not wrap the pool in activation checkpointing: it
-            would re-run the search in backward.
+            supported, and CUDA graphs are split at it. Do not wrap the pool
+            in activation checkpointing: it would re-run the search in backward.
         algorithm: How the pool saves memory when gradients are needed
             (README, "How it works"). Both first find the
             winners tile by tile. "windows": find them under no_grad, then run
             the body again with grad on each winner's receptive field:
             B * C_out * K windows (K = 1, k or prod(output_size)); fast when
             these are small, but their memory grows with C_out, K and the
-            receptive field. "tiles": run each tile under activation
-            checkpointing, keeping only its candidates; backward runs each
+            receptive field (overlapping windows are not shared). "tiles": run each
+            tile under activation checkpointing, keeping only its candidates; backward runs each
             tile again (two forwards and one backward of the whole input,
             like `cmpool.functional.reduce`), memory one tile's activations;
             without grad, the search alone. Pick "tiles" for wide bodies with
@@ -399,7 +408,7 @@ def reduce(
     gradients, since backward recomputes the tiles with the new values. A
     compiled body whose guards change in between (it mutates Python state)
     raises in backward. The limits of `cmpool.functional.max_pool`'s `body`,
-    `strict` and `traced` apply too (README, "Limitations").
+    `strict` and `traced` apply too.
 
     Args:
         body: Valid body (see `max_pool`) mapping (B, C_in, *n) to

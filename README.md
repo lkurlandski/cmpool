@@ -308,97 +308,46 @@ only algorithm for `cmpool.Reduce`, and `cmpool.MaxPool` will use it if you pass
 ## Performance
 
 We compared `cmpool` with naive pooling, which runs the body on the whole input at once. We measured
-one training step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a batch size of 4,
-and bf16 precision. Times are relative to naive pooling on the largest input it can fit. See the
-[benchmarks](demos/benchmarks/README.md) for more details, including 1D results.
+one training or inference step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a
+batch size of 4, and bf16 precision. Times are relative to naive pooling on the largest input it can
+fit. See the [benchmarks](demos/benchmarks/README.md) for more details, including 1D results.
 
 | | 2D | 3D |
 |---|---|---|
-| `cmpool` peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
-| Naive pooling runs out of memory at | 32768^2 | 1536^3 |
-| `cmpool.MaxPool` time | 0.6x | 0.9x |
-| `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
+| Training: `cmpool` peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
+| Training: naive pooling runs out of memory at | 32768^2 | 1536^3 |
+| Training: `cmpool.MaxPool` time | 0.6x | 0.9x |
+| Training: `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
+| Inference: `cmpool` peak memory, any size | ? | ? |
+| Inference: naive pooling runs out of memory at | ? | ? |
+| Inference: `cmpool.MaxPool` time | ? | ? |
+| Inference: `cmpool.Reduce` time (mean) | ? | ? |
 
 If your inputs comfortably fit in device memory, naive pooling is usually faster. Use `cmpool` when
 they don't fit or barely fit.
 
 ## Limitations
 
-`cmpool` rejects anything it knows it can't handle correctly, but there are some problems it can't
-detect. Each limitation is also documented in the relevant docstring.
+`cmpool` raises an error for most things it can't handle. Here is what it can't detect, or what
+might surprise you.
 
-<details>
-<summary>Rejected with an error</summary>
+**May silently give wrong results**
 
-1. Non-local layers: `GroupNorm`, `InstanceNorm`, attention, recurrent layers, `Adaptive*Pool`,
-   reductions along a spatial axis, and positional embeddings. Put them after the pooling layer.
-2. Resampling layers: `ConvTranspose*`, `Upsample`, and `F.interpolate`.
-3. Reflect, replicate, and circular padding, as well as negative `F.pad`.
-4. Padding without `traced=True`, inside `@cmpool.local` blocks, or with `strict=False`.
-5. `BatchNorm` and `Dropout` in train mode, functional `F.dropout` and `F.batch_norm`, and random
-   operations.
-6. `view` and `reshape`, control flow that can't be traced, and unknown operations. Pass
-   `strict=False` to allow them.
-7. Plain functions as bodies. Wrap them in an `nn.Module`.
-8. Using `k` and `output_size` together.
-9. Streaming in 2D or 3D, with gradients, with `lengths`, or with `output_size`.
-10. Using `traced=True` with `strict=False`, or with hooks on the body itself.
-11. Samples shorter than the receptive field, unless `pad_value=` is set, and top-k pooling with
-    fewer than `k` positions.
-12. Splitting one input across several GPUs. DDP works.
+- Changing the body after making the pooling layer, e.g., replacing a layer or changing a flag that
+  `forward` branches on. Make a new pooling layer instead.
+- Using `@cmpool.local` with the wrong geometry, which `cmpool` trusts, or `strict=False`, which
+  only tests the body on the first input.
+- Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
+  `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
 
-</details>
+**May surprise you**
 
-<details>
-<summary>Not detected and may give wrong results</summary>
-
-`cmpool.verify` catches these, but only on the inputs you give it.
-
-1. Changing the body after making the pooling layer, e.g., replacing a layer or changing a Python
-   flag that `forward` branches on. Make a new pooling layer instead.
-2. Branching on `self.training` with `traced=False`. Only the mode at construction is checked.
-3. Wrong `@cmpool.local` declarations. Run `pool.check(x)` to check them.
-4. Invalid bodies with `strict=False`. They are tested on the first input, but not proven valid.
-5. Random tensors built only from constants, e.g., `torch.randn(4, 1)` in `forward`. Run
-   `pool.check(x)` to check for them.
-6. Python side effects in `forward` with `traced=True`. They run only once, during tracing.
-7. Hooks and side effects in general. They run on every tile and every batch of winning windows, so
-   several times per call.
-8. Changing parameters between the forward and backward passes under tile checkpointing. The
-   gradients will be wrong.
-
-</details>
-
-<details>
-<summary>Numerics</summary>
-
-1. Ties go to the earliest position, but rounding differences between running the body on a tile and
-   on the whole input can change which of two nearly equal values wins, especially in bf16 or fp16.
-2. With `algorithm="tiles"`, a non-deterministic kernel can change the winner of a near-tie during
-   the backward pass.
-3. `cmpool.Reduce` returns float32, or float64 for a float64 body, regardless of the autocast dtype.
-
-</details>
-
-<details>
-<summary><code>torch.compile</code></summary>
-
-1. The pooling layer is a graph break, so `fullgraph=True` does not work and CUDA graphs are split
-   at it.
-2. Each batch size is compiled separately.
-3. Wrapping the pooling layer in activation checkpointing is correct, but costs twice as much.
-
-</details>
-
-<details>
-<summary>Costs</summary>
-
-1. Memory is constant, but not necessarily small: one tile, plus the winning windows by default.
-2. An input that is already on the GPU still takes up its own size in memory.
-3. Winning windows that overlap are recomputed separately.
-4. The default tile size favors memory over speed. A larger `tile_size` can be about 20% faster.
-
-</details>
+- Hooks and side effects in the body run several times per call. With `traced=True`, Python side
+  effects, e.g., printing, run only during tracing.
+- When two values are nearly equal, rounding can make a different position win than in naive
+  pooling, especially in bf16 or fp16.
+- `cmpool.Reduce` returns float32 under autocast, not bf16 or fp16.
+- Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
 
 ## Development
 

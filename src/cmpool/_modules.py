@@ -31,7 +31,7 @@ class MaxPool(nn.Module):
     """
     Constant-memory global, top-k or adaptive-grid max pooling over `body`.
 
-    See `cmpool.functional.max_pool`. Limits and rough edges: README, "Limitations".
+    See `cmpool.functional.max_pool`, including its limits and rough edges.
 
     Args:
         body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.
@@ -194,8 +194,7 @@ class Reduce(nn.Module):
     """
     Dense reduction (sum, mean, logsumexp or attention pooling) over `body` in
     near-constant memory. See `cmpool.functional.reduce`, including what it
-    cannot detect (parameters changed between forward and backward), and the
-    README ("Limitations").
+    cannot detect (parameters changed between forward and backward).
 
     Args:
         body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.

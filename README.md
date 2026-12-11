@@ -7,20 +7,48 @@ Standard convolutional networks are limited to processing inputs that fit in dev
 doesn't grow with the size of the input. The values and gradients are the same as standard
 pooling's.
 
-The correct pronounciation for `cmpool` is "come-pool". Anyone who pronounces `cmpool` incorrectly
+The correct pronunciation for `cmpool` is "come-pool". Anyone who pronounces `cmpool` incorrectly
 will be banished.
 
 ## Features
 
-*Pooling Algorithms:* Exact max, top-k, grid max, mean, sum, logsumexp, and attention pooling modules.
+*Pooling Algorithms:* Exact max, top-k, grid max, mean, sum, logsumexp, and attention pooling
+modules.
 
-*Inputs Shapes:* 1D, 2D, and 3D variable-length inputs.
+*Input Shapes:* 1D, 2D, and 3D variable-length inputs.
 
-*Larger-than-Device Learning:* Train and evaluate seamlessly on inputs that don't fit in device memory.
+*Larger-than-Device Learning:* Train and evaluate seamlessly on inputs that don't fit in device
+memory.
 
 *Larger-than-Host Inference:*  Run inference over even larger inputs that don't fit in host memory.
 
-*Extensive Interoperability:* Use automatic-mixed-precision, just-in-time compilation, and distributed training like normal.
+*Extensive Interoperability:* Use automatic-mixed-precision, just-in-time compilation, and
+distributed training like normal.
+
+## Performance
+
+We compared `cmpool` with naive pooling, which runs the body on the whole input at once. We measured
+one training or inference step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a
+batch size of 4, and bf16 precision. Times are relative to naive pooling on the largest input it can
+fit. See the [benchmarks](demos/benchmarks/README.md) for more details, including 1D results.
+
+| | 2D | 3D |
+|---|---|---|
+| Training: `cmpool` peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
+| Training: naive pooling runs out of memory at | 32768^2 | 1536^3 |
+| Training: `cmpool.MaxPool` time | 0.6x | 0.9x |
+| Training: `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
+| Inference: `cmpool` peak memory, any size | ? | ? |
+| Inference: naive pooling runs out of memory at | ? | ? |
+| Inference: `cmpool.MaxPool` time | ? | ? |
+| Inference: `cmpool.Reduce` time (mean) | ? | ? |
+
+If your inputs comfortably fit in device memory, naive pooling is usually faster. Use `cmpool` when
+they don't fit or barely fit.
+
+The [demos](demos/README.md) train published architectures on real data in 1D, 2D, and 3D: the whole
+E. coli genome (about 5M bases), full mammograms (about 16M pixels), and whole chest CT scans (about
+63M voxels). They compare `cmpool` with naive pooling and activation checkpointing.
 
 ## Install
 
@@ -51,6 +79,8 @@ model = nn.Sequential(cmpool.MaxPool(body), head)
 x = torch.randn(4, 4, 100_000)
 model(x).sum().backward()
 ```
+
+For complete training scripts, see the [demos](demos/README.md).
 
 ## Bodies
 
@@ -305,33 +335,26 @@ a small partial result, and reruns the tiles one at a time during the backward p
 only algorithm for `cmpool.Reduce`, and `cmpool.MaxPool` will use it if you pass
 `algorithm="tiles"`.
 
-## Performance
-
-We compared `cmpool` with naive pooling, which runs the body on the whole input at once. We measured
-one training or inference step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a
-batch size of 4, and bf16 precision. Times are relative to naive pooling on the largest input it can
-fit. See the [benchmarks](demos/benchmarks/README.md) for more details, including 1D results.
-
-| | 2D | 3D |
-|---|---|---|
-| Training: `cmpool` peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
-| Training: naive pooling runs out of memory at | 32768^2 | 1536^3 |
-| Training: `cmpool.MaxPool` time | 0.6x | 0.9x |
-| Training: `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
-| Inference: `cmpool` peak memory, any size | ? | ? |
-| Inference: naive pooling runs out of memory at | ? | ? |
-| Inference: `cmpool.MaxPool` time | ? | ? |
-| Inference: `cmpool.Reduce` time (mean) | ? | ? |
-
-If your inputs comfortably fit in device memory, naive pooling is usually faster. Use `cmpool` when
-they don't fit or barely fit.
-
 ## Limitations
 
-`cmpool` raises an error for most things it can't handle. Here is what it can't detect, or what
-might surprise you.
+`cmpool` usually raises an error for things it can't handle. There are, however, some rough edges.
 
-**May silently give wrong results**
+These warning zones encompass behavior that might be somewhat unexpected or unintuitive.
+
+**Warning Zone**
+
+- Hooks and side effects in the body run several times per call. With `traced=True`, Python side
+  effects, e.g., printing, run only during tracing.
+- When two values are nearly equal, rounding can make a different position win than in naive
+  pooling, especially in lower precision.
+- `cmpool.Reduce` returns float32 even if the body outputs lower precision. This is intentional to
+  avoid losing precision when combining tiles.
+- Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
+  Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
+
+These danger zones encompass behavior that can produce incorrect results.
+
+**Danger Zone**
 
 - Changing the body after making the pooling layer, e.g., replacing a layer or changing a flag that
   `forward` branches on. Make a new pooling layer instead.
@@ -339,17 +362,6 @@ might surprise you.
   only tests the body on the first input.
 - Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
   `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
-
-**May surprise you**
-
-- Hooks and side effects in the body run several times per call. With `traced=True`, Python side
-  effects, e.g., printing, run only during tracing.
-- When two values are nearly equal, rounding can make a different position win than in naive
-  pooling, especially in bf16 or fp16.
-- `cmpool.Reduce` returns float32 even if the body outputs bf16 or fp16. If you convert your model
-  with `.bfloat16()` or `.half()` instead of using autocast, cast the features before passing them
-  to the head.
-- Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
 
 ## Development
 
@@ -363,12 +375,7 @@ scripts/check.sh --gpu    # ... plus GPU tests
 scripts/check.sh --all    # ... plus slow tests
 ```
 
-The [benchmarks](demos/benchmarks/README.md) measure `cmpool` on synthetic data, and the
-[demos](demos/README.md) use it on real data in 1D, 2D, and 3D.
-
 ## Citing
 
 If you use `cmpool` in your research, please cite it with GitHub's "Cite this repository" button,
-which reads from [CITATION.cff](CITATION.cff). Please also cite Raff et al., "Classifying Sequences
-of Extreme Length with Constant Memory Applied to Malware Detection" (AAAI 2021), which introduced
-the algorithm that `cmpool`'s max pooling generalizes.
+which reads from [CITATION.cff](CITATION.cff).

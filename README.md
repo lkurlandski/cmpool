@@ -20,7 +20,7 @@ memory.
 *Larger-than-Host Inference:* Run inference over even larger inputs that don't fit in host memory.
 
 *Extensive Interoperability:* Use automatic-mixed-precision, just-in-time compilation, and
-distributed training like normal.
+distributed training.
 
 ## Performance
 
@@ -320,8 +320,8 @@ same result. Computing gradients without storing every tile's activations is a l
 
 Only the winning positions of a max pool receive gradients. `cmpool` first finds the winners tile by
 tile without gradients, then reruns the body with gradients on just the input windows that produced
-them. This is the default for `cmpool.MaxPool` and generalizes the algorithm from Raff et al. (see
-[Citing](#citing)).
+them. This is the default for `cmpool.MaxPool` and generalizes the algorithm from Raff et al.
+(AAAI 2021).
 
 The winning windows all have to fit in device memory at once. There are `B * C * k` of them, each
 the size of the receptive field, which is too many for some wide, deep bodies, e.g., ResNet-18 up to
@@ -380,11 +380,8 @@ scripts/check.sh --all    # ... plus slow tests
 If you use `cmpool` in your research, please cite it with GitHub's "Cite this repository" button,
 which reads from [CITATION.cff][citation].
 
-The window recompute generalizes the constant-memory max pooling of:
-
-> E. Raff, W. Fleshman, R. Zak, H. S. Anderson, B. Filar, M. McLean. Classifying Sequences of
-> Extreme Length with Constant Memory Applied to Malware Detection. AAAI 2021.
-> [doi:10.1609/aaai.v35i11.17131](https://doi.org/10.1609/aaai.v35i11.17131)
+Many of `cmpool`'s algorithms implement or build on existing methods. When you use one, please
+also cite the original authors as appropriate.
 
 [benchmarks]: https://github.com/lkurlandski/cmpool/blob/main/demos/benchmarks/README.md
 [demos]: https://github.com/lkurlandski/cmpool/blob/main/demos/README.md

@@ -20,7 +20,7 @@ modules.
 *Larger-than-Device Learning:* Train and evaluate seamlessly on inputs that don't fit in device
 memory.
 
-*Larger-than-Host Inference:*  Run inference over even larger inputs that don't fit in host memory.
+*Larger-than-Host Inference:* Run inference over even larger inputs that don't fit in host memory.
 
 *Extensive Interoperability:* Use automatic-mixed-precision, just-in-time compilation, and
 distributed training like normal.
@@ -28,35 +28,37 @@ distributed training like normal.
 ## Performance
 
 We compared `cmpool` with naive pooling, which runs the body on the whole input at once. We measured
-one training or inference step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a
-batch size of 4, and bf16 precision. Times are relative to naive pooling on the largest input it can
-fit. See the [benchmarks](demos/benchmarks/README.md) for more details, including 1D results.
+one step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a batch size of 4, and bf16
+precision. Times are relative to naive pooling on the largest input it can fit, so below 1x means
+`cmpool` is faster. See the [benchmarks][benchmarks] for the bodies and every size.
 
-| | 2D | 3D |
-|---|---|---|
-| Training: `cmpool` peak memory, any size | 0.4-0.6 GiB | 1.8-2.7 GiB |
-| Training: naive pooling runs out of memory at | 32768^2 | 1536^3 |
-| Training: `cmpool.MaxPool` time | 0.6x | 0.9x |
-| Training: `cmpool.Reduce` time (mean) | 1.8x | 2.6x |
-| Inference: `cmpool` peak memory, any size | 0.5-0.6 GiB | 2.4-2.7 GiB |
-| Inference: naive pooling runs out of memory at | 32768^2 | 1536^3 |
-| Inference: `cmpool.MaxPool` time | 0.8x | 1.0x |
-| Inference: `cmpool.Reduce` time (mean) | 0.7x | 1.1x |
+| Training (forward and backward) | 1D | 2D | 3D |
+|---|---|---|---|
+| Naive pooling runs out of memory at | 2^31 | 32768^2 | 1536^3 |
+| `cmpool` peak memory, any size | 0.1 GiB | 0.4-0.6 GiB | 1.8-2.7 GiB |
+| `cmpool.MaxPool` time | 1.2x | 0.6x | 0.9x |
+| `cmpool.Reduce` time (mean) | 3.5x | 1.8x | 2.6x |
 
-If your inputs comfortably fit in device memory, naive pooling is usually faster. Use `cmpool` when
-they don't fit or barely fit.
+| Inference (forward only) | 1D | 2D | 3D |
+|---|---|---|---|
+| Naive pooling runs out of memory at | - | 32768^2 | 1536^3 |
+| `cmpool` peak memory, any size | - | 0.5-0.6 GiB | 2.4-2.7 GiB |
+| `cmpool.MaxPool` time | - | 0.8x | 1.0x |
+| `cmpool.Reduce` time (mean) | - | 0.7x | 1.1x |
 
-The [demos](demos/README.md) train published architectures on real data in 1D, 2D, and 3D: the whole
-E. coli genome (about 5M bases), full mammograms (about 16M pixels), and whole chest CT scans (about
-63M voxels). They compare `cmpool` with naive pooling and activation checkpointing.
+In general, if your inputs comfortably fit in device memory, naive pooling is usually faster for
+reduction algorithms. Use `cmpool` when they don't fit or barely fit in memory. For pooling that
+can use the "windows" algorithm (max-pooling, etc.) `cmpool` is usually the right choice.
+
+The [demos][demos] train and evaluate published architectures on real datasets. There, we show how
+`cmpool` compares against alternative approaches on real 1D, 2D, and 3D processing tasks.
 
 ## Install
 
-`cmpool` requires Python 3.10 or later and PyTorch 2.14 or later. Install it from a clone of this
-repository:
+`cmpool` requires Python 3.10 or later and PyTorch 2.14 or later.
 
 ```
-pip install .
+pip install cmpool
 ```
 
 ## Quick Start
@@ -80,7 +82,7 @@ x = torch.randn(4, 4, 100_000)
 model(x).sum().backward()
 ```
 
-For complete training scripts, see the [demos](demos/README.md).
+For complete training scripts, see the [demos][demos].
 
 ## Bodies
 
@@ -156,8 +158,8 @@ body's receptive field or to find out how large your inputs need to be.
 (slice(40, 56, None),)
 ```
 
-The `Geometry` class provides several useful features,
-all of which have one entry per spatial dimension.
+The `Geometry` class provides several useful features, all of which have one entry per spatial
+dimension.
 
 | Name | Purpose |
 |---|---|
@@ -172,7 +174,7 @@ all of which have one entry per spatial dimension.
 
 ### Padding
 
-`body`'s that pad internally, e.g., PyTorch convolutions with a nonzero `padding` argument, are a
+Bodies that pad internally, e.g., PyTorch convolutions with a nonzero `padding` argument, are a
 little tricky to handle properly because `cmpool` looks at small pieces of the input in isolation,
 which makes it impossible to tell where individual inputs in a batch "really" end. Most use-cases
 can be handled correctly by determining which positions in an input need padding up-front, which is
@@ -192,10 +194,11 @@ you create the pooling layer.
 
 The samples in a batch often have different sizes, but have to be padded to a common size to fit in
 one tensor. Pass the true size of each sample as `lengths`, and `cmpool` will ignore everything past
-the end of it. `lengths` has shape `(B,)` for 1D inputs and `(B, *ndim)` for 2D and 3D inputs.
+the end of it. `lengths` has shape `(B,)` for 1D inputs, `(B, 2)` for 2D inputs, and `(B, 3)` for
+3D inputs.
 
 ```python
-pool = cmpool.MaxPool(body, pad_value=None)
+pool = cmpool.MaxPool(body)
 x = torch.randn(3, 4, 50_000)
 lengths = torch.tensor([50_000, 20_000, 64])
 features = pool(x, lengths=lengths)
@@ -292,7 +295,7 @@ supported.
 | `cmpool.MaxPool` | Max, top-k and grid max pooling |
 | `cmpool.Reduce` | Mean, sum, logsumexp and attention pooling |
 | `cmpool.AttentionPool` | Learned-query attention pooling implementation |
-| `cmpool.functional` | functional interface to pooling operators |
+| `cmpool.functional` | Functional interface to the pooling layers |
 | `cmpool.Stream` | Streaming inference for massive inputs |
 | `cmpool.local` | Declare the geometry of a block the analysis can't read |
 | `cmpool.Geometry` | Receptive field and stride; mapping outputs to input windows |
@@ -320,8 +323,8 @@ same result. Computing gradients without storing every tile's activations is a l
 
 Only the winning positions of a max pool receive gradients. `cmpool` first finds the winners tile by
 tile without gradients, then reruns the body with gradients on just the input windows that produced
-them. This is the default for `cmpool.MaxPool` and generalizes the algorithm from Raff et al.
-([Citing](#citing)).
+them. This is the default for `cmpool.MaxPool` and generalizes the algorithm from Raff et al. (see
+[Citing](#citing)).
 
 The winning windows all have to fit in device memory at once. There are `B * C * k` of them, each
 the size of the receptive field, which is too many for some wide, deep bodies, e.g., ResNet-18 up to
@@ -378,4 +381,14 @@ scripts/check.sh --all    # ... plus slow tests
 ## Citing
 
 If you use `cmpool` in your research, please cite it with GitHub's "Cite this repository" button,
-which reads from [CITATION.cff](CITATION.cff).
+which reads from [CITATION.cff][citation].
+
+The window recompute generalizes the constant-memory max pooling of:
+
+> E. Raff, W. Fleshman, R. Zak, H. S. Anderson, B. Filar, M. McLean. Classifying Sequences of
+> Extreme Length with Constant Memory Applied to Malware Detection. AAAI 2021.
+> [doi:10.1609/aaai.v35i11.17131](https://doi.org/10.1609/aaai.v35i11.17131)
+
+[benchmarks]: https://github.com/lkurlandski/cmpool/blob/main/demos/benchmarks/README.md
+[demos]: https://github.com/lkurlandski/cmpool/blob/main/demos/README.md
+[citation]: https://github.com/lkurlandski/cmpool/blob/main/CITATION.cff

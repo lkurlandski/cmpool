@@ -23,8 +23,8 @@ uv run --with matplotlib python demos/benchmarks/plot.py demos/benchmarks/result
 ## Results (December 2026)
 
 NVIDIA L40S (45 GiB), torch 2.15.0, cmpool 0.1.0, batch 4, bf16 autocast, one free GPU per
-run (no other process on it at the start or end). cmpool uses its default tiles: 2^20 input elements per sample
-in 1D, 2048^2 in 2D, 384^3 in 3D. Cases:
+run (no other process on it at the start or end). cmpool uses its default tiles: 2^20 input
+elements per sample in 1D, 2048^2 in 2D, 384^3 in 3D. Cases:
 
 - `gated1d`: one input channel, a gated conv to 128 channels (conv to 256, `a * sigmoid(b)`),
   R = S = 512, as in Raff et al. 2021 without the byte embedding.

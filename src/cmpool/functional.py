@@ -50,7 +50,6 @@ from cmpool._tiling import valid_output_counts
 
 __all__ = [
     "max_pool",
-    "merge_topk",
     "reduce",
 ]
 
@@ -234,7 +233,7 @@ def max_pool(
             supported, and CUDA graphs are split at it. Do not wrap the pool
             in activation checkpointing: it would re-run the search in backward.
         algorithm: How the pool saves memory when gradients are needed
-            (README, "How it works"). Both first find the
+            (README, "How It Works"). Both first find the
             winners tile by tile. "windows": find them under no_grad, then run
             the body again with grad on each winner's receptive field:
             B * C_out * K windows (K = 1, k or prod(output_size)); fast when
@@ -623,43 +622,21 @@ def _first_max(values: Tensor, valid: Tensor, dim: int) -> tuple[Tensor, Tensor,
     return masked.gather(dim, index.unsqueeze(dim)).squeeze(dim), index, hit.any(dim=dim)
 
 
-def merge_topk(
-    best: tuple[Tensor, Tensor] | None,
-    y: Tensor,
-    out_start: Sequence[int],
-    invalid: Tensor,
-    k: int,
-    raster: Sequence[int],
-) -> tuple[Tensor, Tensor]:
-    """
-    Merge one tile's outputs into the running top-k per (b, c).
-
-    Ties go to the earliest position in global raster order.
-
-    Args:
-        best: Running (values (B, C_out, k'), flat positions (B, C_out, k'))
-            sorted best first, or None before the first tile.
-        y: (B, C_out, *per_tile) body output of the tile.
-        out_start: Global output position of the tile's first element.
-        invalid: (B, *per_tile) bool, True at positions to leave out.
-        k: Number of winners to keep.
-        raster: Raster-order strides over the global output grid, ndim ints.
-
-    Returns:
-        The updated running (values, flat positions); only `k` are kept.
-    """
-    candidates = _tile_topk(y, out_start, invalid, k, raster)
-    return candidates if best is None else _merge_topk(best, candidates, k)
-
-
 def _tile_topk(
     y: Tensor, out_start: Sequence[int], invalid: Tensor, k: int, raster: Sequence[int]
 ) -> tuple[Tensor, Tensor]:
     """
     One tile's top-k per (b, c) as (values, flat positions), sorted best first.
 
-    See `merge_topk` for the arguments. Each value carries the gradient of its
-    own position only.
+    Ties go to the earliest position in global raster order. Each value
+    carries the gradient of its own position only.
+
+    Args:
+        y: (B, C_out, *per_tile) body output of the tile.
+        out_start: Global output position of the tile's first element.
+        invalid: (B, *per_tile) bool, True at positions to leave out.
+        k: Number of winners to keep.
+        raster: Raster-order strides over the global output grid, ndim ints.
     """
     per_tile = tuple(y.shape[2:])
     # NOTE: within a tile, local raster order agrees with global raster
@@ -729,34 +706,6 @@ def _adaptive_bins(valid_outputs: Tensor, grid: tuple[int, ...]) -> list[tuple[T
     return bins
 
 
-def _merge_bins(
-    best: tuple[Tensor, Tensor] | None,
-    y: Tensor,
-    out_start: tuple[int, ...],
-    bins: list[tuple[Tensor, Tensor]],
-    raster: Sequence[int],
-) -> tuple[Tensor, Tensor]:
-    """
-    Merge one tile's outputs into the running winner of each adaptive grid bin.
-
-    Ties go to the earliest position in global raster order.
-
-    Args:
-        best: Running (values, flat positions), each (B, C_out, prod(grid)) in
-            raster order over the grid, or None before the first tile.
-        y: (B, C_out, *per_tile) body output of the tile.
-        out_start: Global output position of the tile's first element.
-        bins: Per dim, (start, stop) of shape (B, G_d); see `_adaptive_bins`.
-        raster: Raster-order strides over the global output grid, ndim ints.
-
-    Returns:
-        The updated running (values, flat positions). A bin that has met no
-        position yet holds -inf at a position offset by `_INVALID`.
-    """
-    candidates = _tile_bins(y, out_start, bins, raster)
-    return candidates if best is None else _merge_bin_winners(best, candidates)
-
-
 def _tile_bins(
     y: Tensor,
     out_start: tuple[int, ...],
@@ -766,8 +715,19 @@ def _tile_bins(
     """
     One tile's winner per adaptive grid bin as (values, flat positions).
 
-    See `_merge_bins` for the arguments. Each value carries the gradient of
-    its own position only.
+    Ties go to the earliest position in global raster order. Each value
+    carries the gradient of its own position only.
+
+    Args:
+        y: (B, C_out, *per_tile) body output of the tile.
+        out_start: Global output position of the tile's first element.
+        bins: Per dim, (start, stop) of shape (B, G_d); see `_adaptive_bins`.
+        raster: Raster-order strides over the global output grid, ndim ints.
+
+    Returns:
+        (values, flat positions), each (B, C_out, prod(grid)) in raster order
+        over the grid. A bin this tile misses holds -inf at a position offset
+        by `_INVALID`.
     """
     B = y.shape[0]
     ndim = len(bins)

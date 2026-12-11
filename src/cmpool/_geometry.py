@@ -61,7 +61,7 @@ class Geometry:
             int (both sides) or one (left, right) pair per dim.
         min_size: Shortest input per dim that has an output. Defaults to the
             shortest input one layer with this geometry accepts; a chain of
-            layers can need more (`then` computes it).
+            layers can need more (`Geometry.chain` computes it).
     """
 
     receptive_field: tuple[int, ...]

@@ -24,12 +24,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# TODO: project URLs once the repository is hosted, e.g.
-# [project.urls]
-# Homepage = "..."
-# Documentation = "..."
-# Source = "..."
-# Issues = "..."
+[project.urls]
+Homepage = "https://github.com/lkurlandski/cmpool"
+Source = "https://github.com/lkurlandski/cmpool"
+Issues = "https://github.com/lkurlandski/cmpool/issues"
 
 [dependency-groups]
 demos = [

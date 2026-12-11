@@ -33,7 +33,8 @@ from cmpool._tiling import body_runner
 from cmpool._tiling import prepare
 from cmpool._tiling import resolve_tile_size
 from cmpool._tiling import run_body
-from cmpool.functional import merge_topk
+from cmpool.functional import _merge_topk
+from cmpool.functional import _tile_topk
 
 __all__ = [
     "Stream",
@@ -303,6 +304,7 @@ class Stream:
         if self.op == "max":
             best = None if state is None else (state[0], state[1])
             k = 1 if self.k is None else self.k
-            return merge_topk(best, y, (out_start,), invalid, k, (1,))
+            found = _tile_topk(y, (out_start,), invalid, k, (1,))
+            return found if best is None else _merge_topk(best, found, k)
         partial = tile_partial(self.op, y.flatten(2), invalid)
         return partial if state is None else merge(self.op, [state, partial])

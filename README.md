@@ -346,7 +346,9 @@ might surprise you.
   effects, e.g., printing, run only during tracing.
 - When two values are nearly equal, rounding can make a different position win than in naive
   pooling, especially in bf16 or fp16.
-- `cmpool.Reduce` returns float32 under autocast, not bf16 or fp16.
+- `cmpool.Reduce` returns float32 even if the body outputs bf16 or fp16. If you convert your model
+  with `.bfloat16()` or `.half()` instead of using autocast, cast the features before passing them
+  to the head.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
 
 ## Development

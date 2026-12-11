@@ -12,11 +12,15 @@ will be banished.
 
 ## Features
 
-- Max, top-k, grid max, mean, sum, logsumexp, and attention pooling
-- 1D, 2D, and 3D inputs, including batches of inputs with different sizes
-- Inputs that don't fit in device memory, and streaming inference for those that don't fit in host
-  memory
-- Autocast, `torch.compile`, and DDP
+*Pooling Algorithms:* Exact max, top-k, grid max, mean, sum, logsumexp, and attention pooling modules.
+
+*Inputs Shapes:* 1D, 2D, and 3D variable-length inputs.
+
+*Larger-than-Device Learning:* Train and evaluate seemlessly on inputs that don't fit in device memory.
+
+*Larger-than-Host Inference:*  Run inference over even larger inputs that don't fit in host memory.
+
+*Extensive Interoperability:* Use automatic-mixed-precision, just-in-time compilation, and distributed training like normal.
 
 ## Install
 

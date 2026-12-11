@@ -7,9 +7,6 @@ Standard convolutional networks are limited to processing inputs that fit in dev
 doesn't grow with the size of the input. The values and gradients are the same as standard
 pooling's.
 
-The correct pronunciation for `cmpool` is "come-pool". Anyone who pronounces `cmpool` incorrectly
-will be banished.
-
 ## Features
 
 *Pooling Algorithms:* Exact max, top-k, grid max, mean, sum, logsumexp, and attention pooling
@@ -46,11 +43,11 @@ precision. Times are relative to naive pooling on the largest input it can fit, 
 | `cmpool.MaxPool` time | - | 0.8x | 1.0x |
 | `cmpool.Reduce` time (mean) | - | 0.7x | 1.1x |
 
-In general, if your inputs comfortably fit in device memory, naive pooling is usually faster for
-reduction algorithms. Use `cmpool` when they don't fit or barely fit in memory. For pooling that
-can use the "windows" algorithm (max-pooling, etc.) `cmpool` is usually the right choice.
+If your inputs comfortably fit in device memory, naive pooling is usually faster, especially for
+`cmpool.Reduce`. Use `cmpool` when they don't fit or barely fit. On large inputs, training with
+`cmpool.MaxPool` is often about as fast as naive pooling, or faster.
 
-The [demos][demos] train and evaluate published architectures on real datasets. There, we show how
+The [demos][demos] train published architectures on real datasets. There, we show how
 `cmpool` compares against alternative approaches on real 1D, 2D, and 3D processing tasks.
 
 ## Install

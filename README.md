@@ -72,8 +72,8 @@ number of channels the body produces.
 | Layer | Output Shape | Purpose |
 |---|---|---|
 | `MaxPool(body)` | `(B, C)` | Largest value in each channel |
-| `MaxPool(body, k=K)` | `(B, C, K)` | Four largest values in each channel |
-| `MaxPool(body, output_size=O)` | `(B, C, O, O)` | Largest value in each cell of a 2x2 grid |
+| `MaxPool(body, k=4)` | `(B, C, 4)` | Four largest values in each channel |
+| `MaxPool(body, output_size=2)` | `(B, C, 2, 2)` | Largest value in each cell of a 2x2 grid |
 | `Reduce(body, op="mean")` | `(B, C)` | Mean over every position |
 | `Reduce(body, op="sum")` | `(B, C)` | Sum over every position |
 | `Reduce(body, op="logsumexp")` | `(B, C)` | Logsumexp over every position, a smooth maximum |

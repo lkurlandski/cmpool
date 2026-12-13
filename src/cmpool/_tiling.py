@@ -8,8 +8,14 @@ geometry of tiles is in `_geometry` (torch-free); this module runs them.
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
+import functools
 import itertools
+import math
+import os
 import types
+import warnings
 import weakref
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -45,6 +51,7 @@ __all__ = [
     "run_tile",
     "tile_plan",
     "valid_output_counts",
+    "warn_if_slow_copy",
 ]
 
 # Default tile side in input elements, by number of spatial dims: the smallest
@@ -374,13 +381,16 @@ def prefetch(x: Tensor, plan: TilePlan, staging: Staging) -> Iterator[tuple[Tile
 
 class Staging:
     """
-    Copies host tensors to `device` through two pinned buffers, used in turn.
+    Copies host tensors to `device`, without blocking the host where possible.
 
-    A copy from host memory to a CUDA device is asynchronous only from pinned,
-    contiguous memory, so other host tensors (slices of pinned input, pageable
-    or memory-mapped input) are first staged in a pinned buffer. A buffer is
-    refilled only once its last copy has finished, so pinned memory stays at
-    two tiles' worth and the host runs at most two copies ahead.
+    A tile of pinned host input that does not record autograd history is
+    copied straight from the input by the device's copy engine (`_copy_box`),
+    on a side stream, so the copy overlaps with the work before it. Other
+    host tensors are first gathered in one of two pinned buffers, used in
+    turn: a copy from host memory is asynchronous only from pinned,
+    contiguous memory. A buffer is refilled only once its last copy has
+    finished, so pinned memory stays at two tiles' worth and the host runs at
+    most two copies ahead.
 
     NOTE: not a fresh pinned buffer per copy from torch's caching host
     allocator: its pool grew by about a block per call, so host memory grew
@@ -392,6 +402,7 @@ class Staging:
         self._buffers: list[Tensor | None] = [None, None]
         self._copied: list[torch.cuda.Event | None] = [None, None]
         self._turn = 0
+        self._side: torch.cuda.Stream | None = None
 
     def move(self, x: Tensor) -> Tensor:
         """
@@ -400,6 +411,10 @@ class Staging:
         to_cuda = self.device.type == "cuda" and x.device.type == "cpu"
         if not to_cuda or (x.is_contiguous() and x.is_pinned()):
             return x.to(self.device, non_blocking=True)
+        if x.is_pinned() and not (x.requires_grad and torch.is_grad_enabled()):
+            moved = self._move_direct(x)
+            if moved is not None:
+                return moved
         slot = self._turn
         self._turn = 1 - slot
         copied = self._copied[slot]
@@ -414,6 +429,183 @@ class Staging:
         copied = self._copied[slot] = torch.cuda.Event()
         copied.record(torch.cuda.current_stream(self.device))
         return moved
+
+    def _move_direct(self, x: Tensor) -> Tensor | None:
+        """
+        Pinned `x` copied straight to `device` on a side stream, or None if the
+        CUDA runtime is unavailable or `x`'s layout is not a box of rows.
+        """
+        cudart = _cudart()
+        if cudart is None or x.stride(-1) != 1 or x.numel() == 0:
+            return None
+        compute = torch.cuda.current_stream(self.device)
+        if self._side is None:
+            self._side = torch.cuda.Stream(self.device)
+        with torch.cuda.device(self.device), torch.cuda.stream(self._side):
+            moved = torch.empty(x.shape, dtype=x.dtype, device=self.device)
+            if not _copy_box(cudart, moved, x, self._side.cuda_stream):
+                return None
+            # NOTE: torch's caching host allocator keeps a pinned block from
+            # reuse until the copies that torch made from it are done, but it
+            # does not see _copy_box's. One element copied by torch after them,
+            # on the same stream, holds x's block until they are done too.
+            x[(0,) * x.dim()].to(self.device, non_blocking=True)
+        compute.wait_stream(self._side)
+        moved.record_stream(compute)  # its memory comes from the side stream's pool
+        return moved
+
+
+# Set to 1 to silence the warning that tiles take the slower copy path.
+_QUIET_ENV = "CMPOOL_NO_SLOW_COPY_WARNING"
+
+
+def warn_if_slow_copy(x: Tensor, device: torch.device) -> None:
+    """
+    Warn when tiles of host input `x` cannot be copied straight to a CUDA `device`.
+    """
+    if device.type != "cuda" or x.device.type != "cpu":
+        return
+    if os.environ.get(_QUIET_ENV, "") not in ("", "0"):
+        return
+    if _cudart() is None:
+        reason = "cmpool could not load the CUDA runtime library (libcudart) that torch uses."
+    elif not x.is_pinned():
+        reason = (
+            "The input is not in pinned memory. Pin it (x.pin_memory(), or a DataLoader "
+            "with pin_memory=True)."
+        )
+    elif x.stride(-1) != 1:
+        reason = "The input's last dim is not contiguous. Pass x.contiguous().pin_memory()."
+    else:
+        return
+    warnings.warn(
+        f"cmpool copies tiles of this host input to the device through a slower path: each "
+        f"tile is first gathered on the CPU. {reason} Set {_QUIET_ENV}=1 to silence this "
+        f"warning.",
+        stacklevel=4,
+    )
+
+
+class _Pos(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_size_t), ("y", ctypes.c_size_t), ("z", ctypes.c_size_t)]
+
+
+class _PitchedPtr(ctypes.Structure):
+    _fields_ = [
+        ("ptr", ctypes.c_void_p),
+        ("pitch", ctypes.c_size_t),
+        ("xsize", ctypes.c_size_t),
+        ("ysize", ctypes.c_size_t),
+    ]
+
+
+class _Extent(ctypes.Structure):
+    _fields_ = [
+        ("width", ctypes.c_size_t),
+        ("height", ctypes.c_size_t),
+        ("depth", ctypes.c_size_t),
+    ]
+
+
+class _Memcpy3DParms(ctypes.Structure):
+    _fields_ = [
+        ("srcArray", ctypes.c_void_p),
+        ("srcPos", _Pos),
+        ("srcPtr", _PitchedPtr),
+        ("dstArray", ctypes.c_void_p),
+        ("dstPos", _Pos),
+        ("dstPtr", _PitchedPtr),
+        ("extent", _Extent),
+        ("kind", ctypes.c_int),
+    ]
+
+
+_HOST_TO_DEVICE = 1  # cudaMemcpyHostToDevice
+
+
+@functools.cache
+def _cudart() -> ctypes.CDLL | None:
+    """
+    The CUDA runtime library torch loaded, with the two copy functions typed;
+    None without CUDA or when it cannot be found.
+
+    NOTE: torch does not expose strided (2D/3D) host-to-device copies, which
+    let the copy engine read a tile straight from the input.
+    """
+    if torch.version.cuda is None:
+        return None
+    paths = []
+    try:
+        with open("/proc/self/maps") as maps:  # Linux: the copy torch loaded
+            paths = sorted({line.split()[-1] for line in maps if "/libcudart.so" in line})
+    except OSError:
+        pass
+    found = ctypes.util.find_library("cudart")
+    for path in [*paths, *([found] if found else [])]:
+        try:
+            lib = ctypes.CDLL(path)
+            copy2d, copy3d = lib.cudaMemcpy2DAsync, lib.cudaMemcpy3DAsync
+        except (OSError, AttributeError):
+            continue
+        size, pointer = ctypes.c_size_t, ctypes.c_void_p
+        copy2d.argtypes = [pointer, size, pointer, size, size, size, ctypes.c_int, pointer]
+        copy3d.argtypes = [ctypes.POINTER(_Memcpy3DParms), pointer]
+        copy2d.restype = copy3d.restype = ctypes.c_int
+        lib.cudaGetErrorString.restype = ctypes.c_char_p
+        return lib
+    return None
+
+
+def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> bool:
+    """
+    Enqueue copies of pinned host `src` into contiguous device `dst` on `stream`.
+
+    `src` is a box of a larger row-major tensor (rows contiguous, each dim's
+    stride a multiple of the next one's), as a tile of the input is. Its dims
+    merge into at most three strided levels, each copied by one 2D or 3D copy
+    per index of the dims outside them. Returns False (nothing enqueued) for
+    any other layout.
+    """
+    dims: list[list[int]] = []  # [size, stride], merged where src is contiguous across dims
+    for size, stride in zip(src.shape, src.stride(), strict=True):
+        if size == 1:
+            continue
+        if dims and dims[-1][1] == stride * size:
+            dims[-1] = [dims[-1][0] * size, stride]
+        else:
+            dims.append([size, stride])
+    if src.stride(-1) != 1:
+        return False
+    if not dims or dims[-1][1] != 1:  # the last dim has size 1: rows one element wide
+        dims.append([1, 1])
+    if len(dims) == 1:
+        dims.insert(0, [1, dims[0][0]])
+    item = src.element_size()
+    width = dims[-1][0] * item
+    three = len(dims) >= 3 and dims[-3][1] % dims[-2][1] == 0
+    inner = dims[-3:] if three else dims[-2:]
+    outer = dims[: len(dims) - len(inner)]
+    inner_numel = math.prod(size for size, _ in inner)
+    for n, index in enumerate(itertools.product(*(range(size) for size, _ in outer))):
+        src_ptr = src.data_ptr() + item * sum(i * s for i, (_, s) in zip(index, outer, strict=True))
+        dst_ptr = dst.data_ptr() + item * n * inner_numel
+        rows, pitch = inner[-2]
+        if three:
+            params = _Memcpy3DParms(
+                srcPtr=_PitchedPtr(src_ptr, pitch * item, pitch, inner[0][1] // pitch),
+                dstPtr=_PitchedPtr(dst_ptr, width, dims[-1][0], rows),
+                extent=_Extent(width, rows, inner[0][0]),
+                kind=_HOST_TO_DEVICE,
+            )
+            error = cudart.cudaMemcpy3DAsync(ctypes.byref(params), stream)
+        else:
+            error = cudart.cudaMemcpy2DAsync(
+                dst_ptr, width, src_ptr, pitch * item, width, rows, _HOST_TO_DEVICE, stream
+            )
+        if error:
+            message = cudart.cudaGetErrorString(error).decode()
+            raise RuntimeError(f"cmpool: copying a tile to the device failed: {message}")
+    return True
 
 
 ################################################################################

@@ -256,8 +256,15 @@ not the input, and `cmpool` will copy only the pieces it needs to the body's dev
 ```python
 device = "cuda" if torch.cuda.is_available() else "cpu"
 pool = cmpool.MaxPool(body).to(device)
-features = pool(torch.randn(2, 4, 1_000_000))
+x = torch.randn(2, 4, 1_000_000)
+if device == "cuda":
+    x = x.pin_memory()
+features = pool(x)
 ```
+
+Pin the input (or use a `DataLoader` with `pin_memory=True`) so that `cmpool` can copy each piece
+straight from it. Otherwise, `cmpool` gathers each piece on the CPU first, which is slower, and warns
+you. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
 
 ### Streaming Inference
 

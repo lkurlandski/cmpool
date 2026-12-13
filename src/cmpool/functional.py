@@ -47,6 +47,7 @@ from cmpool._tiling import run_body
 from cmpool._tiling import run_tile
 from cmpool._tiling import tile_plan
 from cmpool._tiling import valid_output_counts
+from cmpool._tiling import warn_if_slow_copy
 
 __all__ = [
     "max_pool",
@@ -174,6 +175,10 @@ def max_pool(
             moved to the compute device, that of the body's first parameter
             or buffer (else that of `x`); `x` itself is never copied whole.
             An `x` already on the GPU still takes up its own size there.
+            Tiles of a pinned, row-major host `x` are copied straight from
+            it to a CUDA device; any other host `x` has each tile gathered
+            on the CPU first, which is slower and warns (set
+            CMPOOL_NO_SLOW_COPY_WARNING=1 to silence it).
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis; if given, they must match the
             inferred ones. The analysis runs once per body and is cached.
@@ -312,6 +317,7 @@ def _max_pool(
     geometry, device, extents, fill, graph = prepare(
         body, x, geometry, strict, traced, lengths, pad_value
     )
+    warn_if_slow_copy(x, device)
     grid = None if output_size is None else _grid(output_size, geometry.ndim)
     topk = 1 if k is None else k
     for b, extent in enumerate(extents.tolist()):
@@ -457,6 +463,7 @@ def _reduce(
     geometry, device, extents, fill, graph = prepare(
         body, x, geometry, strict, traced, lengths, pad_value
     )
+    warn_if_slow_copy(x, device)
     target = body if graph is None else graph  # see _max_pool
     ends = None if graph is None else extents.to(device)
     run = body_runner(target, compile_options, compiling)

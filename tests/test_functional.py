@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import math
 import subprocess
@@ -501,7 +502,11 @@ def test_host_input_2d_many_tiles_with_gpu_body(pinned: bool) -> None:
     body = _body(layers, 2, 0, ndim=2).cuda()
     x = torch.randn(3, 2, 61, 47, dtype=torch.float64)
     x = x.pin_memory() if pinned else x
-    v, i = max_pool(body, x, geometry=_geometry(layers, 2), k=2, tile_size=13, return_indices=True)
+    slow = contextlib.nullcontext() if pinned else pytest.warns(UserWarning, match="pinned")
+    with slow:
+        v, i = max_pool(
+            body, x, geometry=_geometry(layers, 2), k=2, tile_size=13, return_indices=True
+        )
     rv, ri = reference_max_pool(body, x, k=2)
     assert torch.equal(i, ri)
     torch.testing.assert_close(v, rv)
@@ -522,6 +527,7 @@ body = nn.Sequential(nn.Conv2d(2, 4, 3, stride=2), nn.Tanh(), nn.Conv2d(4, 4, 3)
 x = torch.randn(2, 2, 200, 150).pin_memory()
 for _ in range(2):
     max_pool(body, x, k=2, tile_size=31).sum().backward()
+    reduce(body, x, tile_size=31).sum().backward()
     with torch.no_grad():
         reduce(body, x, tile_size=31)
 torch.cuda.synchronize()

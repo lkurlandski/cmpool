@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 import torch
 from torch import Tensor
@@ -10,6 +12,7 @@ from torch import nn
 import cmpool
 from cmpool import Geometry
 from cmpool._tiling import Staging
+from cmpool._tiling import _cudart
 from cmpool._tiling import compute_device
 from cmpool._tiling import resolve_tile_size
 
@@ -71,7 +74,7 @@ def test_pinned_host_memory_stays_flat_over_steps(op: str, grad: bool) -> None:
 def test_staging_uses_two_pinned_buffers_in_turn() -> None:
     # One buffer per copy from torch's caching host allocator grew its pool
     # without bound when the host ran ahead of the device (large inputs only).
-    x = torch.randn(4, 3, 300, 300).pin_memory()
+    x = torch.randn(4, 3, 300, 300)  # pageable: gathered in the pinned buffers
     staging = Staging(torch.device("cuda"))
     staging.move(x[..., :100, :100])  # the largest: later copies fit in the same buffers
     staging.move(x[..., :100, :100])
@@ -80,3 +83,44 @@ def test_staging_uses_two_pinned_buffers_in_turn() -> None:
         part = x[..., i : i + 50 + i, 7:90]
         assert torch.equal(staging.move(part).cpu(), part)
     assert torch.cuda.host_memory_stats()["num_host_alloc"] == allocations
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.float16, torch.float64])
+def test_staging_copies_boxes_of_pinned_input_directly(dtype: torch.dtype) -> None:
+    # 1D (one 2D copy), 2D (one 3D copy), 3D (a 3D copy per sample and channel),
+    # odd offsets and sizes, a single row, and a box cut to one sample.
+    assert _cudart() is not None
+    x1 = (torch.randn(3, 2, 1001) * 50).to(dtype).pin_memory()
+    x2 = (torch.randn(3, 2, 61, 47) * 50).to(dtype).pin_memory()
+    x3 = (torch.randn(2, 3, 19, 23, 17) * 50).to(dtype).pin_memory()
+    boxes = [
+        x1[..., 5:700],
+        x2[..., 3:40, 7:46],
+        x2[..., 9:10, :],
+        x3[..., 1:18, 2:21, 3:16],
+        x3[1:2, :, 4:9, :, 5:6],
+    ]
+    staging = Staging(torch.device("cuda"))
+    allocations = torch.cuda.host_memory_stats()["num_host_alloc"]
+    for box in boxes:
+        moved = staging.move(box)
+        assert moved.is_cuda and moved.is_contiguous()
+        assert torch.equal(moved.cpu(), box)
+    # No pinned staging buffer: the copies read the input itself.
+    assert torch.cuda.host_memory_stats()["num_host_alloc"] == allocations
+
+
+@pytest.mark.gpu
+def test_host_input_off_the_fast_path_warns_unless_silenced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = cmpool.MaxPool(nn.Conv1d(2, 4, 4, stride=4)).cuda()
+    x = torch.randn(2, 2, 400)
+    with pytest.warns(UserWarning, match="not in pinned memory"):
+        pool(x)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pool(x.pin_memory())
+        monkeypatch.setenv("CMPOOL_NO_SLOW_COPY_WARNING", "1")
+        pool(x)

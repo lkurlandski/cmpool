@@ -20,16 +20,17 @@
         8388608,
         16777216
       ],
+      "inference": false,
       "fp32": false,
       "traced": false,
       "warmup": 2,
       "repeats": 5,
-      "gpu": 0,
+      "gpu": 3,
       "skip_free_check": false,
-      "out": "demos/benchmarks/results/tiles/gated1d-mean.json"
+      "out": "/tmp/claude-1005/s/752068830595/scratchpad/rerun2/tiles/gated1d-mean.json"
     },
     "gpu": "NVIDIA L40S",
-    "device": "cuda:0",
+    "device": "cuda:3",
     "torch": "2.15.0+cu132",
     "cmpool": "0.1.0",
     "python": "3.13.9",
@@ -40,7 +41,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 131072,
-      "time_s": 2.484088212251663,
+      "time_s": 2.367872980001266,
       "peak_mib": 19.24951171875,
       "oom": false
     },
@@ -48,7 +49,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 262144,
-      "time_s": 1.3709763991646469,
+      "time_s": 1.1923153960015043,
       "peak_mib": 31.2490234375,
       "oom": false
     },
@@ -56,7 +57,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 524288,
-      "time_s": 0.8582812328822911,
+      "time_s": 0.6959308459991007,
       "peak_mib": 58.7578125,
       "oom": false
     },
@@ -64,7 +65,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 1048576,
-      "time_s": 0.6307948920875788,
+      "time_s": 0.4707673680022708,
       "peak_mib": 106.74951171875,
       "oom": false
     },
@@ -72,7 +73,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 2097152,
-      "time_s": 0.6365896868519485,
+      "time_s": 0.4807844989991281,
       "peak_mib": 210.505859375,
       "oom": false
     },
@@ -80,7 +81,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 4194304,
-      "time_s": 0.643653720151633,
+      "time_s": 0.49061472800167394,
       "peak_mib": 418.505859375,
       "oom": false
     },
@@ -88,7 +89,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 8388608,
-      "time_s": 0.6645164848305285,
+      "time_s": 0.509731426001963,
       "peak_mib": 834.505859375,
       "oom": false
     },
@@ -96,7 +97,7 @@
       "size": 268435456,
       "method": "cmpool",
       "tile_size": 16777216,
-      "time_s": 0.6831764848902822,
+      "time_s": 0.5288035179983126,
       "peak_mib": 1666.505859375,
       "oom": false
     }

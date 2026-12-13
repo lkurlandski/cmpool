@@ -23,9 +23,9 @@ precision, on an NVIDIA L40S (45 GiB).
 
 | Input Shape | Naive | Checkpointing | `cmpool` |
 |---|---|---|---|
-| 8 x 1 x 6,149,589 (genomes) | out of memory | 25.7 GiB, 4.3 s | **3.2 GiB, 1.0 s** |
-| 4 x 1 x 6871 x 5251 (mammograms) | 31.6 GiB, 1.1 s | 8.4 GiB, 1.4 s | **1.3 GiB**, 3.0 s |
-| 2 x 1 x 764 x 512 x 512 (CT scans) | out of memory | out of memory | **10.8 GiB, 8.1 s** |
+| 8 x 1 x 6,149,589 (genomes) | out of memory | 25.7 GiB, 4.4 s | **3.2 GiB, 1.0 s** |
+| 4 x 1 x 6871 x 5251 (mammograms) | 31.5 GiB, 1.1 s | 8.4 GiB, 1.4 s | **1.3 GiB**, 2.8 s |
+| 2 x 1 x 764 x 512 x 512 (CT scans) | out of memory | out of memory | **10.8 GiB, 8.0 s** |
 
 All three methods compute the same result, so the choice between them comes down to memory and
 time. Use `cmpool` when the input doesn't fit. When checkpointing fits, it can be faster, as it is

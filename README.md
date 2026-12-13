@@ -25,23 +25,24 @@ distributed training.
 ## Performance
 
 We compared `cmpool` with naive pooling, which runs the body on the whole input at once. We measured
-one step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a batch size of 4, and bf16
-precision. Times are relative to naive pooling on the largest input it can fit, so below 1x means
-`cmpool` is faster. See the [benchmarks][benchmarks] for the bodies and every size.
+one step on an NVIDIA L40S (45 GiB) with synthetic convolutional bodies, a batch size of 4, bf16
+precision, and the input in pinned host memory. Times are relative to naive pooling on the largest
+input it can fit, so below 1x means `cmpool` is faster. See the [benchmarks][benchmarks] for the
+bodies and every size.
 
 | Training (forward and backward) | 1D | 2D | 3D |
 |---|---|---|---|
 | Naive pooling runs out of memory at | 2^31 | 32768^2 | 1536^3 |
 | `cmpool` peak memory, any size | 0.1 GiB | 0.4-0.6 GiB | 1.8-2.7 GiB |
-| `cmpool.MaxPool` time | 1.2x | 0.6x | 0.9x |
-| `cmpool.Reduce` time (mean) | 3.5x | 1.8x | 2.6x |
+| `cmpool.MaxPool` time | 1.1x | 0.6x | 0.8x |
+| `cmpool.Reduce` time (mean) | 2.7x | 1.1x | 1.6x |
 
 | Inference (forward only) | 1D | 2D | 3D |
 |---|---|---|---|
-| Naive pooling runs out of memory at | - | 32768^2 | 1536^3 |
-| `cmpool` peak memory, any size | - | 0.5-0.6 GiB | 2.4-2.7 GiB |
-| `cmpool.MaxPool` time | - | 0.8x | 1.0x |
-| `cmpool.Reduce` time (mean) | - | 0.7x | 1.1x |
+| Naive pooling runs out of memory at | 2^31 | 32768^2 | 1536^3 |
+| `cmpool` peak memory, any size | 0.1 GiB | 0.5-0.6 GiB | 2.4-2.7 GiB |
+| `cmpool.MaxPool` time | 1.6x | 0.8x | 1.0x |
+| `cmpool.Reduce` time (mean) | 1.4x | 0.8x | 1.1x |
 
 If your inputs comfortably fit in device memory, naive pooling is usually faster, especially for
 `cmpool.Reduce`. Use `cmpool` when they don't fit or barely fit. On large inputs, training with
@@ -358,6 +359,10 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   avoid losing precision when combining tiles.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
+- Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and
+  warns. So does any host input when `cmpool` can't load the CUDA runtime library, e.g., on ROCm.
+  Copies from pinned 2D input with rows longer than 32 KiB, e.g., wider than 16384 pixels in
+  float16, ran at about half speed in our benchmarks.
 
 These danger zones encompass behavior that can produce incorrect results.
 

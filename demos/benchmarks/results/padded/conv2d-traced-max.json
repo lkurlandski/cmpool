@@ -13,16 +13,17 @@
       ],
       "batch_size": 4,
       "tile_sizes": null,
+      "inference": false,
       "fp32": false,
       "traced": true,
       "warmup": 2,
       "repeats": 5,
-      "gpu": 2,
+      "gpu": 3,
       "skip_free_check": false,
-      "out": "demos/benchmarks/results/padded/conv2d-traced-max.json"
+      "out": "/tmp/claude-1005/s/752068830595/scratchpad/rerun2/padded/conv2d-traced-max.json"
     },
     "gpu": "NVIDIA L40S",
-    "device": "cuda:2",
+    "device": "cuda:3",
     "torch": "2.15.0+cu132",
     "cmpool": "0.1.0",
     "python": "3.13.9",
@@ -33,24 +34,24 @@
       "size": 4096,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.041369497776031494,
-      "peak_mib": 608.30615234375,
+      "time_s": 0.023373629999696277,
+      "peak_mib": 608.12158203125,
       "oom": false
     },
     {
       "size": 8192,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.09411977371200919,
-      "peak_mib": 616.05712890625,
+      "time_s": 0.07471984700168832,
+      "peak_mib": 608.12158203125,
       "oom": false
     },
     {
       "size": 16384,
       "method": "cmpool",
       "tile_size": null,
-      "time_s": 0.2828293568454683,
-      "peak_mib": 616.05712890625,
+      "time_s": 0.2856689389991516,
+      "peak_mib": 608.12158203125,
       "oom": false
     }
   ]

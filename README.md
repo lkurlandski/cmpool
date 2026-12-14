@@ -341,7 +341,8 @@ Every position in a mean, sum, logsumexp, or attention pool receives gradients, 
 winners to rerun. Instead, `cmpool` runs each tile under activation checkpointing, which keeps only
 a small partial result, and reruns the tiles one at a time during the backward pass. This is the
 only algorithm for `cmpool.Reduce`, and `cmpool.MaxPool` will use it if you pass
-`algorithm="tiles"`.
+`algorithm="tiles"`. The tiling approach is similar to that of Pinckaers et al. (TPAMI 2022), but
+differs in that we apply pooling tile-by-tile over the stream to keep the memory profile constant.
 
 ## Limitations
 
@@ -387,14 +388,28 @@ scripts/check.sh --gpu    # ... plus GPU tests
 scripts/check.sh --all    # ... plus slow tests
 ```
 
+## Generative AI Usage Statement
+
+Generative AI was extensively used to develop this project.
+
 ## Citing
 
 If you use `cmpool` in your research, please cite it with GitHub's "Cite this repository" button,
 which reads from [CITATION.cff][citation].
 
-If your work relies on a published method that `cmpool` implements, please also cite the original
-paper.
+`cmpool` builds on these methods for pooling in constant memory. If your work relies on one of
+them, please cite it too.
 
+- Window recompute: Raff et al., [Classifying Sequences of Extreme Length with Constant Memory
+  Applied to Malware Detection][raff], AAAI 2021.
+- Tile checkpointing: Pinckaers et al., [Streaming Convolutional Neural Networks for End-to-End
+  Learning with Multi-Megapixel Images][streaming], TPAMI 2022.
+- Attention pooling across tiles: Rabe and Staats, [Self-attention Does Not Need O(n^2)
+  Memory][rabe], 2021.
+
+[raff]: https://doi.org/10.1609/aaai.v35i11.17131
+[streaming]: https://doi.org/10.1109/TPAMI.2020.3019563
+[rabe]: https://arxiv.org/abs/2112.05682
 [benchmarks]: https://github.com/lkurlandski/cmpool/blob/main/demos/benchmarks/README.md
 [demos]: https://github.com/lkurlandski/cmpool/blob/main/demos/README.md
 [citation]: https://github.com/lkurlandski/cmpool/blob/main/CITATION.cff

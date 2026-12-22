@@ -1,0 +1,2 @@
+# Hook scripts shell out to uv/git like the release tooling; reuse its lint settings.
+extend = "../release/ruff.toml"

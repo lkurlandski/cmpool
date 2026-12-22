@@ -19,8 +19,9 @@ How work on this repo is organized across sessions.
   only; never commit to it by hand or merge the two. Its history up to f4491da (just after
   0.2.0) is the old full history. Create other branches only when the maintainer says to.
 - Release: update the version in `pyproject.toml`, `src/cmpool/__init__.py` and `CITATION.cff`,
-  commit, put the public files on `main` as one commit, `git tag vX.Y.Z`, push (ask first), and
-  write the release notes on the GitHub Release for the tag (there is no CHANGELOG, D84).
+  run `uv lock`, commit, then `uv run python release/publish.py --version X.Y.Z` (ask first): it
+  runs the guard and makes the commit and tag on `main`, in a worktree at `../<repo>-main`. Push
+  `main`, `dev` and the tag (ask first), upload to PyPI from `main`, and write the release notes on the GitHub Release for the tag (there is no CHANGELOG, D84).
 - Commits carry no `Co-Authored-By` lines or other AI indicators.
 - `demos/run_all.sbatch` names a cluster account and is never committed (`.git/info/exclude`).
 - The maintainer reviews at milestone ends. Ask for review earlier only for very large chunks or

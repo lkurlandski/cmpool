@@ -21,8 +21,10 @@ features after that (score-based selection first, then gated attention).
   `uv run --group docs sphinx-build -W docs docs/_build`; `.github/workflows/docs.yml` publishes it
   from `main`. The README is down to 126 lines; its links to the site work once it is published
   (maintainer: set the repository's Pages source to "GitHub Actions").
-- Not built yet: blobhoard's release tooling (`release/`: export, guard, publish) and `.claude/`
-  settings. Until then nothing checks what goes to `main`.
+- Release tooling from blobhoard: `release/` (export, guard, publish), `.claude/` and
+  `release-guard.yml`. The guard checks `main` only after f4491da, and runs the tests in the
+  current environment instead of installing torch again.
+- Next: push `dev` and watch the first CI runs, then a 0.2.1 release with the fuzzing fixes.
 - Known, documented: a padded max pool with kernel 2 and dilation > 1 can give NaN gradients on
   ragged batches (a window can hold only padding; the traced graph would need the slice start).
 - Known, not fixed: `h + torch.arange(h.shape[1])` (a channel count lined up with a spatial axis)

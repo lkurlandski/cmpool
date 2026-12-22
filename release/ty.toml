@@ -1,0 +1,13 @@
+# Type-check settings for the private release tooling (run: uv run ty check --config-file release/ty.toml).
+[environment]
+python-version = "3.12"
+extra-paths = ["release"]
+
+[src]
+include = ["release"]
+
+[rules]
+all = "error"
+
+[terminal]
+error-on-warning = true

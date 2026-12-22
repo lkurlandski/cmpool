@@ -1,0 +1,31 @@
+# Runs on the dev branch only; this file is not exported to main.
+# Checks the release tooling, then exports the public tree, builds the sdist and wheel, scans
+# everything for private artifacts and runs the tests on the export.
+name: Release guard
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: |
+          uv venv
+          uv export --frozen --quiet --no-emit-project --no-hashes --prune torch -o /tmp/locked.txt
+          uv pip install --torch-backend cpu -r /tmp/locked.txt -e . "torch==2.15.*"
+      - run: uv run --no-sync ty check --config-file release/ty.toml
+      - run: uv run --no-sync pytest release/tests
+      - run: uv run --no-sync python release/export.py --list
+      - run: uv run --no-sync python release/guard.py

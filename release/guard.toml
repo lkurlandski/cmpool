@@ -1,0 +1,67 @@
+# Configuration for release/guard.py. Private: never exported.
+
+# Path components that must never appear in the public tree, sdist or wheel.
+# Matched case-insensitively with fnmatch against every component of every path.
+[paths]
+forbidden = [
+    "CLAUDE.md", "CLAUDE.local.md", ".claude", ".mcp.json",
+    "agent", "agents", "AGENTS.md", "GEMINI.md", ".gemini",
+    ".cursor", ".cursorrules", ".cursorignore", ".windsurfrules", ".aider*", ".codex",
+    "copilot-instructions.md", "*.prompt.md", "*.prompt",
+    "release",  # private release tooling and its pattern lists
+]
+
+# Regular expressions searched (case-insensitively, as bytes) in every file's contents and,
+# with --history, in the public branch history (messages, author and committer identities, v* tags).
+[content]
+patterns = [
+    '\bclaude\b',
+    'anthropic',
+    'co-authored-by',
+    '\bAI[- ](assistant|agent|generated|tool|pair)',
+    '\b(coding|code|software) agents?\b',
+    '\bchat ?gpt\b',
+    '\bopenai\b',
+    '\bcopilot\b',
+    '\bgemini\b',
+    '\bcursor ?(ai|rules)\b',
+    '\bLLMs?\b',
+    '\blarge language model',
+    '\bsystem prompt',
+    'generated (with|by) (an? )?(ai|model|assistant)',
+    '\bagent/',
+    'as (discussed|agreed|noted|planned) (in|with|during) (the )?(plan|prompt|conversation|chat|session)',
+    'noreply@anthropic',
+]
+
+# Legitimate matches. A finding is suppressed when its file path matches `path` (fnmatch)
+# AND the matching line matches `text` (regex, case-insensitive). Give every entry a reason.
+#
+# [[allow]]
+# path = "src/cmpool/remote.py"
+# text = 'User-Agent'
+# reason = "HTTP header name, not an AI reference"
+
+# The last commit of the public branch from before this tooling. The history up to it is already
+# public and is not checked; everything after it is, and dev must meet main nowhere later.
+[history]
+base = "f4491da5639dd320b3b6683df99b785cbe3a621f"
+
+# Expected contents of the built distributions (fnmatch on archive member names).
+# Anything else in the wheel or sdist is reported.
+[packaging]
+wheel = [
+    "cmpool/*",
+    "cmpool-*.dist-info/*",
+]
+sdist = [
+    "cmpool-*/PKG-INFO",
+    "cmpool-*/pyproject.toml",
+    "cmpool-*/README.md",
+    "cmpool-*/LICENSE",
+    "cmpool-*/CITATION.cff",
+    "cmpool-*/docs/guide.md",  # its snippets are tested
+    "cmpool-*/.gitignore",  # hatchling always adds it
+    "cmpool-*/src/cmpool/*",
+    "cmpool-*/tests/*",
+]

@@ -1,0 +1,20 @@
+# Allowlist of paths copied into the public tree. Anything not listed here stays private,
+# so new files are private by default.
+#
+# A line ending in "/" includes that directory recursively; any other line is an exact file.
+# Only files tracked by git (or untracked but not ignored) are considered.
+# Every entry must match at least one file, so stale entries are caught.
+
+src/
+tests/
+docs/
+demos/
+scripts/
+README.md
+LICENSE
+CITATION.cff
+pyproject.toml
+uv.lock
+.gitignore
+.github/workflows/ci.yml
+.github/workflows/docs.yml

@@ -1,0 +1,13 @@
+# Lint settings for the private release tooling: the project's rules, plus subprocess use.
+extend = "../pyproject.toml"
+
+[lint]
+extend-ignore = [
+    "S603", # subprocess with arguments built from our own config, not untrusted input
+    "S607", # git and uv are resolved from PATH on purpose
+    "T201", # these are CLI scripts; print is their interface
+    "PLR0911", # precondition checks in CLI entry points read best as early returns
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["S", "PLR"]

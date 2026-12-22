@@ -26,7 +26,7 @@
       "repeats": 5,
       "gpu": 3,
       "skip_free_check": false,
-      "out": "/tmp/claude-1005/s/752068830595/scratchpad/rerun2/tiles/conv3d-mean.json"
+      "out": "demos/benchmarks/results/tiles/conv3d-mean.json"
     },
     "gpu": "NVIDIA L40S",
     "device": "cuda:3",

@@ -89,7 +89,7 @@ demos/
   common.py           # shared by the real-data demos: data, methods, training
   genome1d/ mammogram2d/ ct3d/   # prepare.sh, convert.py, train.py each
   benchmarks/
-docs/                 # the public documentation site (planned, D89)
+docs/                 # the public documentation site (D89)
 ```
 
 ## Commands
@@ -99,6 +99,7 @@ uv sync                   # install
 scripts/check.sh          # ruff lint + format check, ty, CPU tests
 scripts/check.sh --gpu    # ... plus GPU tests
 scripts/check.sh --all    # ... plus slow tests, thorough hypothesis profile
+uv run --group docs sphinx-build -W docs docs/_build   # documentation site
 ```
 
 ## Conventions

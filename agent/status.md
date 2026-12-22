@@ -17,6 +17,12 @@ features after that (score-based selection first, then gated attention).
   gradients of a padded conv after a padded max pool on ragged batches, and raw TypeError /
   AssertionError for `cat(x.chunk(...))` and index lists. Afterwards about 27k accepted bodies
   matched; the 80 torchvision classifiers are accepted or rejected exactly as before.
+- Documentation site (D89): `docs/` (guide, how it works, limitations, benchmarks, API), built with
+  `uv run --group docs sphinx-build -W docs docs/_build`; `.github/workflows/docs.yml` publishes it
+  from `main`. The README is down to 126 lines; its links to the site work once it is published
+  (maintainer: set the repository's Pages source to "GitHub Actions").
+- Not built yet: blobhoard's release tooling (`release/`: export, guard, publish) and `.claude/`
+  settings. Until then nothing checks what goes to `main`.
 - Known, documented: a padded max pool with kernel 2 and dilation > 1 can give NaN gradients on
   ragged batches (a window can hold only padding; the traced graph would need the slice start).
 - Known, not fixed: `h + torch.arange(h.shape[1])` (a channel count lined up with a spatial axis)

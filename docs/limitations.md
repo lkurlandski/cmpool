@@ -1,0 +1,53 @@
+# Limitations
+
+`cmpool` usually raises an error for things it can't handle. There are, however, some rough edges.
+
+## Warning Zone
+
+These warning zones encompass behavior that might be somewhat unexpected or unintuitive.
+
+- Hooks and side effects in the body run several times per call. With `traced=True`, Python side
+  effects, e.g., printing, run only during tracing.
+- When two values are nearly equal, rounding can make a different position win than in naive
+  pooling, especially in lower precision.
+- `cmpool.Reduce` returns float32 even if the body outputs lower precision. This is intentional to
+  avoid losing precision when combining tiles.
+- Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
+  Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
+- Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and
+  warns. So does any host input when `cmpool` can't load the CUDA runtime library, e.g., on ROCm.
+  Copies from pinned 2D input with rows longer than 32 KiB, e.g., wider than 16384 pixels in
+  float16, ran at about half speed in our benchmarks.
+- A padded max pool with a kernel size of 2 and a dilation above 1 can produce NaN gradients when
+  the samples in a batch have different sizes, because some of its windows hold only padding.
+
+## Danger Zone
+
+These danger zones encompass behavior that can produce incorrect results.
+
+- Changing the body after making the pooling layer, e.g., replacing a layer or changing a flag that
+  `forward` branches on. Make a new pooling layer instead.
+- Using `@cmpool.local` with the wrong geometry, which `cmpool` trusts, or `strict=False`, which
+  only tests the body on the first input.
+- Creating random tensors from constants alone in `forward`, e.g., `torch.randn(4, 1)`. They look
+  like constants to `cmpool`, but `check` catches them.
+- Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
+  `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
+
+## Unsupported Bodies
+
+`cmpool` raises an error for bodies that contain any of these.
+
+- Layers that aren't local: normalization over space (`nn.GroupNorm`, `nn.InstanceNorm*d`),
+  attention, recurrent layers, adaptive and global pools, and positional embeddings.
+- Layers that resample their input, e.g., transposed convolutions and `nn.Upsample`.
+- Circular, reflect, and replicate padding, and negative padding in `F.pad`.
+- Batch normalization and dropout in training mode, functional dropout and batch normalization, and
+  random operations on the input, e.g., `torch.randn_like(x)`.
+- The input's size or batch size used as a number.
+- A tensor modified in place while another view of its memory is used later, and `out=` arguments.
+- `view` and `reshape`, control flow that `torch.fx` can't follow, and operations that `cmpool`
+  doesn't know. If they are local, declare them with [`@cmpool.local`](guide.md#opaque-layers) or
+  pass `strict=False`.
+
+Streaming works only for 1D inputs and doesn't support `output_size`.

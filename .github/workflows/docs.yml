@@ -1,0 +1,44 @@
+name: Documentation
+
+# Builds the site on every push, so that broken links and references are noticed early.
+# It is published for releases (pushes to main), or by starting this workflow by hand.
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The locked tools, but torch from its CPU-only index, as in ci.yml.
+      - run: |
+          uv venv
+          uv export --frozen --quiet --only-group docs --no-hashes -o /tmp/locked.txt
+          uv pip install --torch-backend cpu -r /tmp/locked.txt -e . "torch==2.15.*"
+      - run: uv run --no-sync sphinx-build -W --keep-going docs docs/_build
+      - uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: docs/_build
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1

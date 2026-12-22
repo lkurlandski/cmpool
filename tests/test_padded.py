@@ -208,6 +208,22 @@ def test_reduce_matches_reference(data: st.DataObject, ndim: int, name: str) -> 
         torch.testing.assert_close(g, rg, rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("tile_size", [1, 2, 5, 50])
+def test_max_pool_before_a_padded_conv_has_finite_gradients(tile_size: int) -> None:
+    """In tiles past a short sample's end, the pool sees only masked -inf."""
+    torch.manual_seed(0)
+    body = nn.Sequential(nn.MaxPool1d(3, 2, 1, ceil_mode=True), nn.Conv1d(2, 3, 3, padding=2))
+    body = body.double().eval()
+    x = torch.randn(3, 2, 22, dtype=torch.float64, requires_grad=True)
+    lengths = torch.tensor([22, 3, 4])
+    v = reduce(body, x, op="sum", traced=True, lengths=lengths, tile_size=tile_size)
+    rv = reference_reduce(body, x, op="sum", lengths=lengths, geometry=_analyzed(body))
+    torch.testing.assert_close(v, rv, rtol=1e-12, atol=1e-12)
+    for g, rg in zip(_grads(body, x, v), _grads(body, x, rv), strict=True):
+        assert g.isfinite().all()
+        torch.testing.assert_close(g, rg, rtol=1e-12, atol=1e-12)
+
+
 def test_resnet_style_2d_body_matches_reference() -> None:
     """A stem (7x7 s2 p3, 3x3 s2 p1 max pool) and two blocks, ragged, many tiles."""
     torch.manual_seed(0)

@@ -294,7 +294,9 @@ class Stream:
         ends = None
         if self.traced:
             ends = torch.full((B, 1), end, dtype=torch.int64, device=self._device)
-        y = run_body(run, target, xt, self.geometry, ends)
+        # NOTE: a copy, because the body may write to its input in place, and the
+        # next tile keeps part of this one.
+        y = run_body(run, target, xt.clone(), self.geometry, ends)
         offset = out_start - self._in_start(out_start) // self.geometry.stride[0]
         y = y[:, :, offset : offset + self._per_tile[0]]
         positions = out_start + torch.arange(self._per_tile[0], device=self._device)

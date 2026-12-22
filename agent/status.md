@@ -9,6 +9,18 @@ features after that (score-based selection first, then gated attention).
 
 - CI: `.github/workflows/ci.yml`; its steps were rehearsed locally on Python 3.10 / torch 2.14 and
   3.14 / 2.15 (541 passed on each). Not pushed yet.
+- Fuzzing: `tests/test_random_bodies.py` draws random programs over the analysis' allowlist;
+  a body must be rejected with a ValueError or pool like the reference (values, gradients,
+  streams). Found and fixed, all in 0.2.0: in-place ops through views or other names of a tensor
+  (silently wrong), the batch size used as a number (silently wrong), `x.mT @ w` with a stack of
+  matrices along the batch or a spatial axis, streams of bodies that write to their input, NaN
+  gradients of a padded conv after a padded max pool on ragged batches, and raw TypeError /
+  AssertionError for `cat(x.chunk(...))` and index lists. Afterwards about 27k accepted bodies
+  matched; the 80 torchvision classifiers are accepted or rejected exactly as before.
+- Known, documented: a padded max pool with kernel 2 and dilation > 1 can give NaN gradients on
+  ragged batches (a window can hold only padding; the traced graph would need the slice start).
+- Known, not fixed: `h + torch.arange(h.shape[1])` (a channel count lined up with a spatial axis)
+  is accepted, though torch only runs it if the two sizes are equal.
 
 ## Released 0.2.0 (2026-12-13)
 

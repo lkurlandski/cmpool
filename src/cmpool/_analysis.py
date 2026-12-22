@@ -426,6 +426,25 @@ class _Root(nn.Module):
         return self.body(x)
 
 
+class _Proxy(fx.Proxy):
+    """
+    Records `h += y` as the in-place op it is. fx.Proxy lacks these methods, so
+    Python would fall back to `h = h + y`, which leaves other names of h alone.
+    """
+
+    def __iadd__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.iadd, (self, other), {})
+
+    def __isub__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.isub, (self, other), {})
+
+    def __imul__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.imul, (self, other), {})
+
+    def __itruediv__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.itruediv, (self, other), {})
+
+
 class _Tracer(fx.Tracer):
     """
     fx tracer that treats @cmpool.local modules as leaves and records the
@@ -451,6 +470,9 @@ class _Tracer(fx.Tracer):
             return super().call_module(m, forward, args, kwargs)
         finally:
             self._path = outer
+
+    def proxy(self, node: fx.Node) -> fx.Proxy:
+        return _Proxy(node, self)
 
     def create_node(self, *args: Any, **kwargs: Any) -> fx.Node:
         node = super().create_node(*args, **kwargs)
@@ -512,11 +534,11 @@ class _Tensor:
 @dataclass(frozen=True)
 class _Size:
     """
-    An int derived from the input's shape; `spatial` if it depends on a spatial
-    size.
+    An int derived from the input's shape; `varies` if it depends on a spatial
+    size or the batch size, which differ between tiles and the whole input.
     """
 
-    spatial: bool
+    varies: bool
 
 
 @dataclass(frozen=True)
@@ -549,9 +571,24 @@ def _leaves(value: Any) -> list[Any]:
     return [value]
 
 
+def _writes_in_place(node: fx.Node, root: nn.Module) -> bool:
+    if node.op == "call_module":
+        return bool(getattr(root.get_submodule(str(node.target)), "inplace", False))
+    if node.op == "call_method":
+        return str(node.target).endswith("_") and node.target != "requires_grad_"
+    return node.target in _IN_PLACE_OPERATORS or bool(node.kwargs.get("inplace", False))
+
+
 def _describe(axes: Sequence[int | str]) -> str:
     names = [a if isinstance(a, str) else f"spatial {a}" for a in axes]
     return "(" + ", ".join(names) + ")"
+
+
+def _is_index_list(item: Any) -> bool:
+    """Whether `item` picks positions along one axis: a list or 1D tensor of ints."""
+    if isinstance(item, Tensor):
+        return item.dim() == 1 and not item.is_floating_point() and item.dtype != torch.bool
+    return isinstance(item, (list, tuple)) and all(type(i) is int for i in item)
 
 
 def _bind(
@@ -599,6 +636,7 @@ _POINTWISE_FUNCTIONS: set[Any] = {
     operator.or_, operator.xor, operator.invert, operator.iadd, operator.isub, operator.imul,
     operator.itruediv,
 }
+_IN_PLACE_OPERATORS = (operator.iadd, operator.isub, operator.imul, operator.itruediv)
 _CAST_NAMES = {
     "to", "type", "float", "double", "half", "bfloat16", "long", "int", "short", "bool", "byte",
     "char", "contiguous", "clone", "detach", "type_as", "requires_grad_",
@@ -618,6 +656,7 @@ _POINTWISE_MODULES = (
     nn.Sigmoid, nn.Tanh, nn.Hardtanh, nn.Hardsigmoid, nn.Hardswish, nn.LogSigmoid, nn.Softplus,
     nn.Softsign, nn.Tanhshrink, nn.Softshrink, nn.Hardshrink, nn.Threshold, nn.Identity,
 )
+_VIEW_MODULES = (nn.Identity, nn.Flatten, nn.Unflatten, dropout._DropoutNd)
 # fmt: on
 
 _GLOBAL_REASON = "mixes information across spatial positions, so outputs are not local"
@@ -640,8 +679,8 @@ _CIRCULAR_REASON = (
 )
 _PAD_MODE_FIX = "Pad with zeros or a constant (padding_mode='zeros', mode='constant')."
 _SIZE_REASON = (
-    "uses the input's spatial size (e.g. positional encodings or size-dependent slicing), so "
-    "outputs depend on position or on the input size"
+    "uses the input's spatial size or batch size (e.g. positional encodings or size-dependent "
+    "slicing), so outputs depend on position, on the input size or on the other samples"
 )
 _UNKNOWN_FIX = (
     "If it is local, position-independent and deterministic, wrap it in a module declared "
@@ -706,6 +745,8 @@ class _Interpreter:
         self.env: dict[fx.Node, Any] = {}
         self.mode_sensitive: dict[int, tuple[str, nn.Module]] = {}
         self.padding: list[str] = []
+        # Per tensor node: the memory it lives in, and which view of it.
+        self.memory: dict[fx.Node, tuple[fx.Node, fx.Node]] = {}
 
     def run(self, graph: fx.Graph) -> Analysis:
         for node in graph.nodes:
@@ -721,7 +762,51 @@ class _Interpreter:
                 kwargs = fx.node.map_arg(node.kwargs, self.env.__getitem__)
                 value = self._call(node, tuple(args), dict(kwargs))
             self.env[node] = value
+            self._track_memory(node)
         raise AssertionError("graph without output")
+
+    def _track_memory(self, node: fx.Node) -> None:
+        """
+        Record which memory `node` lives in. If it writes in place, give the
+        other names of the same tensor its new value, and reject later uses of
+        other views of that memory: they would see part of the change.
+        """
+        source = next((n for n in node.all_input_nodes if n in self.memory), None)
+        if source is None or not self._returns_input_memory(node):
+            self.memory[node] = (node, node)
+            return
+        memory, view = self.memory[source]
+        if not _writes_in_place(node, self.root):
+            self.memory[node] = (memory, node)
+            return
+        self.memory[node] = (memory, view)
+        position = {n: i for i, n in enumerate(node.graph.nodes)}
+        for other, (other_memory, other_view) in self.memory.items():
+            if other_memory is not memory or other is node:
+                continue
+            if other_view is view:
+                self.env[other] = self.env[node]
+            elif any(position[user] > position[node] for user in other.users):
+                self._fail(
+                    node,
+                    "modifies a tensor in place, and another view of the same memory is used later",
+                    "Use the out-of-place version of the operation, or clone the tensor first.",
+                )
+
+    def _returns_input_memory(self, node: fx.Node) -> bool:
+        """Whether the result is, or may be, (a view of) the first input's memory."""
+        if _writes_in_place(node, self.root):
+            return True
+        if node.op == "call_module":
+            return isinstance(self.root.get_submodule(str(node.target)), _VIEW_MODULES)
+        if node.op == "call_method":
+            return node.target != "clone" and _METHODS.get(str(node.target)) in _VIEW_HANDLERS
+        if node.target in (operator.getitem, builtins.getattr):
+            return True
+        name = getattr(node.target, "__name__", "")
+        return _FUNCTIONS.get(node.target) in _VIEW_HANDLERS or (
+            name in _CAST_NAMES and name != "clone"
+        )
 
     def _output(self, node: fx.Node) -> Analysis:
         out = fx.node.map_arg(node.args[0], self.env.__getitem__)
@@ -797,14 +882,14 @@ class _Interpreter:
             return self._module(node, self.root.get_submodule(str(node.target)), args)
 
         has_tensor = any(isinstance(v, (_Tensor, _Parts)) for v in derived)
-        spatial_size = any(isinstance(v, _Size) and v.spatial for v in derived)
+        varying_size = any(isinstance(v, _Size) and v.varies for v in derived)
         target = node.target
         if target is operator.getitem:
             return self._getitem(node, args[0], args[1])
         if target is builtins.getattr:
             return self._getattr(node, args[0], args[1])
         if not has_tensor:  # arithmetic on sizes
-            return _Size(spatial_size)
+            return _Size(varying_size)
         if node.op == "call_method" and target in _RESHAPE_NAMES:
             # Before the size check: reshapes often pass sizes, and strict=False may allow them.
             self._fail(
@@ -812,11 +897,14 @@ class _Interpreter:
                 "reshapes, which cmpool cannot follow through spatial axes",
                 _RESHAPE_FIX,
             )
-        if spatial_size:
-            self._fail(node, _SIZE_REASON, "Make the body independent of the input size.")
+        if varying_size:
+            self._fail(node, _SIZE_REASON, "Make the body independent of the input and batch size.")
         if target is torch.where and len(args) + len(kwargs) == 1:
             self._fail(node, f"finds positions over the whole input, which {_GLOBAL_REASON}",
                        "Use the three-argument torch.where.")  # fmt: skip
+        if kwargs.get("out") is not None:
+            self._fail(node, "writes its result into another tensor (out=)",
+                       "Use the returned tensor instead.")  # fmt: skip
         if target in _REJECTED_FUNCTIONS:
             self._fail(node, *_REJECTED_FUNCTIONS[target])
 
@@ -1036,6 +1124,8 @@ class _Interpreter:
 
     def _cat(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
         tensors, dim = _bind(args, kwargs, ("tensors", "dim"), dim=0)
+        if isinstance(tensors, _Parts):  # e.g. cat(x.chunk(2, 1)[::-1], 1)
+            tensors = [tensors]
         values = [t.part if isinstance(t, _Parts) else t for t in tensors]
         if not all(isinstance(t, _Tensor) for t in values):
             self._fail(node, "concatenates the input with a constant", _UNKNOWN_FIX)
@@ -1160,7 +1250,7 @@ class _Interpreter:
     def _getattr(self, node: fx.Node, x: Any, name: str) -> Any:
         x = self._tensor(node, x)
         if name == "shape":
-            return tuple(_Size(isinstance(a, int)) for a in x.axes)
+            return tuple(_Size(a != _FEATURE) for a in x.axes)
         if name == "ndim":
             return len(x.axes)
         if name in ("mT", "mH"):
@@ -1186,13 +1276,13 @@ class _Interpreter:
 
     def _getitem(self, node: fx.Node, x: Any, index: Any) -> Any:
         if isinstance(x, _Parts):
-            return x.part
+            return x if isinstance(index, slice) else x.part
         if not isinstance(x, _Tensor):
             if any(isinstance(v, _DERIVED) for v in _leaves(index)):
                 self._fail(node, "indexes with a value derived from the input", _UNKNOWN_FIX)
             return x[index]
-        if any(isinstance(v, _Size) and v.spatial for v in _leaves(index)):
-            self._fail(node, _SIZE_REASON, "Make the body independent of the input size.")
+        if any(isinstance(v, _Size) and v.varies for v in _leaves(index)):
+            self._fail(node, _SIZE_REASON, "Make the body independent of the input and batch size.")
         index = index if isinstance(index, tuple) else (index,)
         consumed = sum(1 for i in index if i is not None and i is not Ellipsis)
         ellipses = [i for i, item in enumerate(index) if item is Ellipsis]
@@ -1201,6 +1291,8 @@ class _Interpreter:
         fill = (slice(None),) * (len(x.axes) - consumed)
         at = ellipses[0] if ellipses else len(index)
         index = index[:at] + fill + index[at + 1 :]
+        # Next to another list or an int, a list may move its axis to the front.
+        lists = sum(1 for i in index if i is not None and not isinstance(i, slice))
         axes: list[int | str] = []
         left = [0] * self.ndim
         right = [0] * self.ndim
@@ -1215,6 +1307,10 @@ class _Interpreter:
                 axes.append(label)
             elif label == _FEATURE and isinstance(item, int) and not isinstance(item, bool):
                 pass  # drops the axis
+            elif label == _FEATURE and lists == 1 and _is_index_list(item):
+                axes.append(label)
+            elif label == _FEATURE:
+                self._fail(node, f"indexes a channel axis with {item!r}", _UNKNOWN_FIX)
             elif label == _BATCH:
                 self._fail(node, "indexes the batch axis, so samples interact",
                            "Index channel or spatial axes only.")  # fmt: skip
@@ -1294,8 +1390,25 @@ class _Interpreter:
             self._fail(node, "multiplies values derived from the input with each other along "
                        "an axis", _UNKNOWN_FIX)  # fmt: skip
         self._feature_axis(node, x, -1)
-        if node.target in (torch.matmul, operator.matmul, "matmul") and weight.dim() == 1:
+        if node.target not in (torch.matmul, operator.matmul, "matmul"):
+            return x
+        if not isinstance(weight, Tensor):
+            self._fail(node, "multiplies by a value cmpool could not evaluate", _UNKNOWN_FIX)
+        if weight.dim() == 1:
             return _Tensor(x.axes[:-1], x.geometry)
+        # A stack of matrices: its leading dims line up with x's axes before the last two.
+        leading = weight.shape[:-2]
+        if len(leading) > len(x.axes) - 2:
+            self._fail(node, "broadcasts the input against a constant with more dims",
+                       _UNKNOWN_FIX)  # fmt: skip
+        for label, size in zip(reversed(x.axes[:-2]), reversed(leading), strict=False):
+            if label != _FEATURE and size != 1:
+                self._fail(
+                    node,
+                    f"multiplies by a different matrix at each position along the "
+                    f"{_describe([label])[1:-1]} axis",
+                    "Use the same matrix everywhere.",
+                )
         return x
 
     def _layer_norm(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
@@ -1408,7 +1521,7 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
         if avg is not None and avg[-1] is None:  # no divisor_override
             fixes.append((node, _avg_divisor, (masked, ends, counts, avg)))
         elif fill == -float("inf"):
-            fixes.append((node, _mask_end, (ends, out, 0.0)))
+            fixes.append((node, _clear_padding, (ends, out, counts)))
     for node, fix, args in fixes:
         with graph.inserting_after(node):
             fixed = graph.call_function(fix, (node, *args))
@@ -1460,6 +1573,19 @@ def _mask_end(x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
         position = torch.arange(x.shape[2 + d], device=x.device)
         keep = keep & (position < valid[:, d : d + 1]).view(shape)
     return x.masked_fill(~keep.unsqueeze(1), fill)
+
+
+def _clear_padding(y: Tensor, ends: Tensor, out: tuple[tuple[int, int], ...],
+                   counts: tuple[tuple[int, int], ...]) -> Tensor:  # fmt: skip
+    """
+    Set a padded max pool's outputs that may hold only masked -inf to 0: those
+    past each sample's end (`out`), and all of a sample that ends before this
+    slice starts (no positions left at the pool's input, `counts`), whose first
+    outputs would read what comes before the slice.
+    """
+    ended = (_valid(ends, counts) <= 0).any(dim=1)
+    y = _mask_end(y, ends, out, 0.0)
+    return y.masked_fill(ended.view(-1, *[1] * (y.dim() - 1)), 0.0)
 
 
 def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
@@ -1564,4 +1690,8 @@ _METHODS: dict[str, Callable[..., Any]] = {
     "median": _I._reduce, "matmul": _I._linear, "size": _I._size, "dim": _I._dim,
     "ndimension": _I._dim,
 } | {name: _I._reduce for name in _REDUCE_NAMES} | {name: _I._cast for name in _CAST_NAMES}
+_VIEW_HANDLERS = {
+    _I._permute, _I._transpose, _I._movedim, _I._unsqueeze, _I._squeeze, _I._flatten,
+    _I._unflatten, _I._split, _I._unbind, _I._cast,
+}
 # fmt: on

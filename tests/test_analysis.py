@@ -294,6 +294,41 @@ class _Misc(nn.Module):
         return torch.clone(h.data) * w + v + bias
 
 
+class _Shuffle(nn.Module):
+    """
+    Channel shuffles: joining all parts of a split, and an index list.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 4, 3)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.conv(x)
+        h = torch.cat(h.chunk(2, dim=1)[::-1], dim=1) + torch.stack(h.unbind(1), dim=1)
+        return h[:, [2, 0, 1]] * h[:, torch.tensor([0, 1, 3])]
+
+
+class _InPlace(nn.Module):
+    """
+    In-place ops on the input, on a value used again by the same name, and on
+    a view whose base is not used again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 4, 3)
+        self.act = nn.LeakyReLU(0.1, inplace=True)
+
+    def forward(self, x: Tensor) -> Tensor:
+        x *= 2
+        h = self.conv(self.act(x))
+        self.act(h)
+        h.add_(1)
+        h += x[..., 1:-1].sum(dim=1, keepdim=True)
+        return h[:, 1:].tanh_()
+
+
 # (body, geometry, input channels, token input)
 _VALID = [
     (_Gated(), Geometry(4, 4), 1, True),
@@ -309,6 +344,8 @@ _VALID = [
     (_Sizes(), Geometry(3), 3, False),
     (_Embed(), Geometry(2, 2), 1, True),
     (_Misc(), Geometry(4), 3, False),
+    (_Shuffle(), Geometry(3), 3, False),
+    (_InPlace(), Geometry(3), 3, False),
 ]
 
 
@@ -347,6 +384,24 @@ def test_mode_sensitive_modules_are_recorded_with_paths() -> None:
     assert sorted(paths) == ["body.1", "body.2.drop", "body.3"]
 
 
+def test_in_place_op_updates_every_name_of_its_target() -> None:
+    """`h` below reads 5 inputs after the add, not 1."""
+
+    def method(self, x: Tensor) -> Tensor:
+        h = self.a(x)
+        h.add_(self.b(x))
+        return h
+
+    def operator(self, x: Tensor) -> Tensor:
+        h = result = self.a(x)
+        result += self.b(x)
+        return h
+
+    for forward in (method, operator):
+        body = _module(forward, a=nn.Conv1d(2, 3, 1), b=nn.Conv1d(2, 3, 5, padding=2))
+        assert analyze(body, traced=True).geometry == Geometry(5, 1, 2)
+
+
 def test_unused_mode_sensitive_modules_are_not_recorded() -> None:
     class Body(nn.Module):
         def __init__(self) -> None:
@@ -378,6 +433,13 @@ def _module(forward, **modules: nn.Module | nn.Parameter) -> nn.Module:
 
 
 _conv = nn.Conv1d(3, 3, 3)
+
+
+def _write_to_view(self, x: Tensor) -> Tensor:
+    h = self.c(x)
+    part = h[..., :-1]
+    part *= 2
+    return h
 
 
 @pytest.mark.parametrize(
@@ -463,6 +525,21 @@ _conv = nn.Conv1d(3, 3, 3)
         ),
         (_module(lambda s, x: s.c(x)[0, 0, 0, 0], c=_conv), "invalid index"),
         (_module(lambda s, x: s.c(x).mT @ s.c(x), c=_conv), "multiplies values derived"),
+        (
+            _module(
+                lambda s, x: (s.c(x).mT @ s.w).mT, c=_conv, w=nn.Parameter(torch.ones(2, 3, 3))
+            ),
+            "different matrix at each position along the batch axis",
+        ),
+        (
+            _module(lambda s, x: s.c(x).mT @ s.w, c=_conv, w=nn.Parameter(torch.ones(1, 1, 3, 3))),
+            "more dims",
+        ),
+        (_module(lambda s, x: s.c(x) / x.shape[0], c=_conv), "batch size"),
+        (_module(lambda s, x: s.c(x)[:, [True, False, True]], c=_conv), "indexes a channel axis"),
+        (_module(lambda s, x: s.c(x)[:, [0], [1]], c=_conv), "indexes a channel axis"),
+        (_module(lambda s, x: torch.add(s.c(x), 1, out=s.c(x)), c=_conv), r"\(out=\)"),
+        (_module(_write_to_view, c=_conv), "another view of the same memory is used later"),
         (_module(lambda s, x: F.conv1d(s.c(x), s.c(x)), c=_conv), "weight derived"),
     ],
     ids=lambda v: v if isinstance(v, str) else "",

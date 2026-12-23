@@ -471,6 +471,26 @@ def _gpu_autocast_and_compile(device: torch.device, group: dist.ProcessGroup) ->
             torch.testing.assert_close(p.grad, q.grad, rtol=1e-1, atol=1e-1)
 
 
+def _gpu_dropout(device: torch.device, group: dist.ProcessGroup) -> None:
+    x, lengths = _batch()
+    x = x.pin_memory()
+    for algorithm in ("windows", "tiles"):
+        torch.manual_seed(0)
+        body = nn.Sequential(nn.Conv1d(2, 4, 5), nn.Tanh(), nn.Dropout(0.5), nn.Conv1d(4, 3, 3))
+        options: dict[str, Any] = {"traced": True, "tile_size": 20, "algorithm": algorithm}
+        expected = MaxPool(body.double().to(device), **options)
+        split = MaxPool(copy.deepcopy(expected.body), process_group=group, **options)
+        model = DistributedDataParallel(split)
+        torch.manual_seed(100)
+        y = expected(x, lengths=lengths)
+        torch.manual_seed(100 + dist.get_rank(group))  # rank 0's seed gives the masks
+        z = model(x, lengths=lengths)
+        y.square().sum().backward()
+        z.square().sum().backward()
+        torch.testing.assert_close(z, y)
+        _assert_grads_equal(split, expected)
+
+
 def _gpu_mismatch_raises(device: torch.device, group: dist.ProcessGroup) -> None:
     body, x = _body().to(device), _batch()[0].pin_memory()
     first = dist.get_rank(group) == 0
@@ -505,7 +525,13 @@ def _gpu_memory_is_flat(device: torch.device, group: dist.ProcessGroup) -> None:
         assert max(peaks) < 1.1 * min(peaks), peaks
 
 
-_GPU_CASES = [_gpu_gradients, _gpu_autocast_and_compile, _gpu_mismatch_raises, _gpu_memory_is_flat]
+_GPU_CASES = [
+    _gpu_gradients,
+    _gpu_autocast_and_compile,
+    _gpu_dropout,
+    _gpu_mismatch_raises,
+    _gpu_memory_is_flat,
+]
 
 
 def _gpu_worker(rank: int, world_size: int, out_dir: str) -> None:

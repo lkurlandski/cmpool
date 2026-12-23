@@ -26,7 +26,7 @@ tile size, the algorithm, the ranks or compilation. The marginal distribution is
 - Global position at a layer with total stride `S`, in a slice starting at input `a`: `a / S + j`
   (slices start on the stride grid, padded or not).
 - The hash uses 32-bit words in int64 with multipliers below 2^31, so nothing overflows (signed
-  overflow is undefined in compiled CPU code).
+  overflow is undefined in compiled CPU code). The last product is int32 on a GPU (see Results).
 - Only the traced graph knows each layer's stride and axes, so active dropout needs `traced=True`,
   as padding does. No new option.
 - Dropout in opaque parts (`@cmpool.local`, `strict=False`), functional dropout and hooks on an
@@ -43,13 +43,26 @@ and the errors.
 
 ## Results
 
-- L40S, 256M float32 elements: 20.6 ms per layer against 3.8 ms for torch, extra memory about one
-  output. A first version hashed every element in full: 96 ms and 8x the input. Now positions and
-  channels are hashed apart (small tensors) and combined by one product per element.
-- Three-conv 2D body with two dropout layers, 8192^2, forward and backward, one run each: "windows"
-  86 -> 188 ms, "tiles" 295 -> 482 ms, mean 249 -> 460 ms; peak memory up 0.04-0.07 GiB.
-- Thirteen faults put in on purpose (position, stride, sample or layer ignored, weaker hash, ...) were
+- Cost on an L40S (256M float32 elements; torch takes 3.8 ms and 1.2x the input in extra memory):
+
+  | Version | Time | Extra memory |
+  |---|---|---|
+  | Every element hashed in full, int64 | 96 ms | 8x |
+  | Positions and channels hashed apart, one int64 product per element | 20 ms | 2.2x |
+  | int32 product, mask and scale in one `addcmul` (now) | 7.7 ms | 1.3x |
+
+- The small tensors cost operations, not size: hashing all axes in one batch cut a call from 291 to
+  114 operations (1.8 to 0.6 ms per layer and tile).
+- Three-conv 2D body with two dropout layers, 8192^2, forward and backward, one run each, without and
+  with dropout: "windows" 88 / 124 ms, "tiles" 273 / 373 ms, mean 252 / 354 ms. Compiled, dropout
+  added nothing measurable ("windows" 110 / 88 ms, mean 616 / 583 ms; noisy).
+- int32 products wrap on the GPU; on the CPU they are done in int64 (compiled C++ may not overflow).
+  float64 takes a separate path: `addcmul`'s backward multiplies the bool mask in float32.
+- Sixteen faults put in on purpose (position, stride, sample or layer ignored, weaker hash, ...) were
   all found by the tests.
+- Looked at and left out: functional dropout (its `training` and `p` are frozen in the traced graph,
+  so a changed mode or rate would go unnoticed; `nn.Dropout` is a one-line change for users), hooks on
+  active layers (needs calling torch's hook machinery by hand), dropout in opaque parts (no positions).
 - Found on the way, not dropout's: a body that modifies in place a tensor that backward needs
   (`Sigmoid` then `Hardswish(inplace=True)`) raises in plain torch, but gives silently wrong gradients
   under the per-tile checkpoints. Not fixed.

@@ -15,8 +15,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
 - Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
-- Dropout in training mode costs more than torch's: about 5 times as much per layer on an L40S. That
-  doubled the training time of a tiny 2D body, and matters less for larger ones.
+- Dropout in training mode costs more than torch's: about twice as much per layer on an L40S. It
+  made training a tiny 2D body with two dropout layers about 1.4 times slower, and matters less for
+  larger ones. Compiling the body removes most of the difference.
 - Dropout masks are the same for any tile size, but not the ones the body alone would draw with the
   same seed.
 - Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and

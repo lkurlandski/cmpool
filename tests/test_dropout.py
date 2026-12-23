@@ -767,9 +767,29 @@ def test_compiled_body_matches_eager_with_bounded_graphs(mode: str) -> None:
     assert counter.frame_count == (2 if mode == "max" else 1)
 
 
+@pytest.mark.parametrize("name", ["1d-deep", "1d-alpha"])
+@pytest.mark.parametrize("mode", ["max", "max-tiles", "mean"])
+def test_float32_matches_float64(name: str, mode: str) -> None:
+    """The other tests use float64, for which dropout takes a different path."""
+    options = _MODES[mode]
+    pool: Any = cmpool.functional.reduce if "op" in options else cmpool.functional.max_pool
+    body = _bodies()[name][1]
+    x, lengths = _batch(1)
+    results = []
+    for dtype in (torch.float32, torch.float64):
+        module = copy.deepcopy(body).to(dtype)
+        torch.manual_seed(5)
+        y = pool(module, x.to(dtype), traced=True, lengths=lengths, tile_size=13, **options)
+        grads = _gradients(y, list(module.parameters()))
+        results.append([t.detach().double() for t in (y, *grads)])
+    for a, b in zip(*results, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-3, atol=1e-4)
+
+
 @pytest.mark.slow
-def test_inductor_matches_eager() -> None:
-    body = _bodies()["2d-padded"][1]
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_inductor_matches_eager(device: str) -> None:
+    body = _bodies()["2d-padded"][1].to(device)
     x, lengths = _batch(2)
     results = []
     for compile_options in ({}, False):

@@ -92,65 +92,78 @@ class SeededDropout(nn.Module):
             return self.layer(x)
         assert masks is not None
         p = float(self.layer.p)  # ty: ignore[invalid-argument-type]
-        keep = self._hash(x, masks) >= round(p * 2**32)
-        # NOTE: a product, as in torch, so that a dropped NaN stays NaN.
-        y = x.mul_(keep) if self.layer.inplace else x * keep
         if p == 1:
-            return y
-        if not self.alpha:
-            return y.mul_(1 / (1 - p))
-        # Kept elements become scale * x + scale * a * p, dropped ones scale * a * (p - 1),
-        # which keeps the mean and variance of SELU outputs (as `F.alpha_dropout`).
-        a = 1.7580993408473766
-        scale = 1 / math.sqrt((1 - p) * (1 + p * a * a))
-        return y.mul_(scale).add_(keep.to(y.dtype) * (scale * a) + scale * a * (p - 1))
+            return x.mul_(0) if self.layer.inplace else x * 0
+        # NOTE: these run on every element, so they are few: one hash, one comparison and one
+        # fused product. A product, as in torch, so that a dropped NaN stays NaN.
+        keep = self._hash(x, masks) >= min(round(p * 2**32) - 2**31, 2**31 - 1)
+        a = 1.7580993408473766 if self.alpha else 0.0
+        scale = 1 / math.sqrt((1 - p) * (1 + p * a * a)) if self.alpha else 1 / (1 - p)
+        if self.layer.inplace:
+            y = x.mul_(keep).mul_(scale)
+        elif x.dtype == torch.float64:
+            # NOTE: addcmul's backward multiplies the bool mask by the scale in float32.
+            y = (x * keep).mul_(scale)
+        else:
+            y = torch.addcmul(x.new_zeros(()), x, keep, value=scale)
+        if self.alpha:
+            # Kept elements become scale * x + scale * a * p, dropped ones scale * a * (p - 1),
+            # which keeps the mean and variance of SELU outputs (as `F.alpha_dropout`).
+            y = y.add_(keep.to(y.dtype) * (scale * a) + scale * a * (p - 1))
+        return y
 
     def _hash(self, x: Tensor, masks: Masks) -> Tensor:
         """
-        A 32-bit hash per mask element, int64, broadcastable to `x`.
+        A uniform int32 per mask element, broadcastable to `x`.
         """
-        rank = x.dim()
         rows = self.axes.index("batch")
-        # Sums of one hash per axis: over the sample and the position, and over the channels.
-        where = torch.zeros([1] * rank, dtype=torch.int64, device=x.device)
-        channel = where
+        # The index along each axis, flat, and the shape that broadcasts it to x.
+        indices: list[Tensor] = []
+        shapes: list[list[int]] = []
         for i, axis in enumerate(self.axes):
             if self.channelwise and i > 1:  # (B, C, *spatial): one element per channel
                 break
-            salt = self._salt(masks, i)
+            shape = [1] * x.dim()
+            shape[i] = x.shape[i]
+            index = torch.arange(x.shape[i], device=x.device)
             if axis == "batch":
-                where = where + _index_hash(salt, masks.samples).view(_shape(rank, {rows: -1}))
-            elif axis == "feature":
-                index = torch.arange(x.shape[i], device=x.device)
-                channel = channel + _index_hash(salt, index).view(_shape(rank, {i: -1}))
-            else:
-                assert isinstance(axis, int)
+                index = masks.samples
+            if isinstance(axis, int):  # differs between rows
                 # Slices start on the stride grid, so the division is exact.
                 first = torch.div(masks.starts[:, axis], self.stride[axis], rounding_mode="floor")
-                index = first.unsqueeze(1) + torch.arange(x.shape[i], device=x.device)  # (U, n)
+                index = first.unsqueeze(1) + index  # (U, n)
                 index = index if rows < i else index.mT
-                shape = _shape(rank, {rows: x.shape[rows], i: x.shape[i]})
-                where = where + _index_hash(salt, index).reshape(shape)
-        # NOTE: only these last operations run on every element of x, so they are few: a
-        # product of a random word per position and a random odd factor per channel, below
-        # 2^32 * 2^31. Its low word is what counts.
-        factor = _mix(channel + self._salt(masks, rank)) >> 1 | 1
-        return (_mix(where) * factor).bitwise_and_(_WORD)
+                shape[rows] = x.shape[rows]
+            indices.append(index.flatten())
+            shapes.append(shape)
 
-    def _salt(self, masks: Masks, use: int) -> Tensor:
-        """
-        A random word per layer call and `use`, from both words of the seed.
-        """
-        return _mix(_mix(masks.seed[0] + 64 * self.site + use) + masks.seed[1])
+        # One random word per axis of this call, and one for the channels, from both words of
+        # the seed. NOTE: all axes are hashed together: on a GPU the number of operations
+        # matters for these small tensors, not their size.
+        use = torch.arange(len(indices) + 1, device=x.device) + 64 * self.site
+        salts = _mix(_mix(masks.seed[0] + use) + masks.seed[1]).unbind()
+        salt = torch.cat([s.expand(len(i)) for s, i in zip(salts, indices, strict=False)])
+        index = torch.cat(indices)
+        # Two rounds, as an index can exceed 32 bits.
+        hashed = _mix(_mix(salt + (index & _WORD)) + (index >> 32))
+        # Sums over the axes: of the sample and the position, and of the channels.
+        where = channel = salts[-1]
+        for part, shape, axis in zip(
+            hashed.split([len(i) for i in indices]), shapes, self.axes, strict=False
+        ):
+            if axis == "feature":
+                channel = channel + part.view(shape)
+            else:
+                where = where + part.view(shape)
 
-
-def _shape(rank: int, sizes: dict[int, int]) -> list[int]:
-    return [sizes.get(d, 1) for d in range(rank)]
-
-
-def _index_hash(salt: Tensor, index: Tensor) -> Tensor:
-    # Two rounds, as an index can exceed 32 bits.
-    return _mix(_mix(salt + (index & _WORD)) + (index >> 32))
+        # The low word of the product of a random word per position and a random odd one per
+        # channel, both shifted to the range of an int32.
+        position = _mix(where) - 2**31
+        factor = (_mix(channel) | 1) - 2**31
+        # NOTE: int32 is over twice as fast on a GPU, where products wrap around. In the C++
+        # that torch.compile makes for a CPU, signed overflow is undefined, hence int64 there.
+        word = torch.int64 if x.device.type == "cpu" else torch.int32
+        return (position.to(word) * factor.to(word)).to(torch.int32)
 
 
 _WORD = 2**32 - 1

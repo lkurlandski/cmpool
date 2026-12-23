@@ -67,7 +67,7 @@ class _Net(nn.Module):
         super().__init__()
         self.pool = _pool(kind, tile_size, group)
         torch.manual_seed(5)
-        self.before = nn.Conv1d(2, 2, 1).double()
+        self.before: nn.Module = nn.Conv1d(2, 2, 1).double()
         features = {"windows": 6, "tiles": 6, "grid": 9, "grid-tiles": 9}.get(kind, 3)
         self.head = nn.Linear(features, 1).double()
 
@@ -338,11 +338,13 @@ def finished(request, tmp_path_factory) -> tuple[Path, int, str]:
     return _run(request.param, tmp_path_factory.mktemp("ranks"))
 
 
-def _run(world_size: int, out_dir: Path) -> tuple[Path, int, str]:
+def _run(
+    world_size: int, out_dir: Path, worker: Callable[..., None] = _worker
+) -> tuple[Path, int, str]:
     """
     Run a group to its end or first error: (where finished cases leave files, size, error).
     """
-    context = mp.spawn(_worker, args=(world_size, str(out_dir)), nprocs=world_size, join=False)
+    context = mp.spawn(worker, args=(world_size, str(out_dir)), nprocs=world_size, join=False)
     deadline = time.monotonic() + _TIMEOUT
     error = "timed out"
     try:
@@ -368,6 +370,105 @@ def test_split_tiles(finished, case) -> None:
 
 def test_split_tiles_with_data_parallel(tmp_path) -> None:
     _, _, error = _run(4, tmp_path)
+    assert not error, error
+
+
+################################################################################
+# Two GPUs (NCCL)
+################################################################################
+
+
+def _gpu_gradients(device: torch.device, group: dist.ProcessGroup) -> None:
+    for kind in _KINDS:
+        for tile_size in (20, 400):
+            x, lengths = _batch()
+            for data in (x.pin_memory(), x.to(device)):
+                expected = _Net(kind, tile_size).to(device)
+                net = _Net(kind, tile_size, group).to(device)
+                expected.before = net.before = nn.Identity()  # so x reaches the pool on the host
+                model = DistributedDataParallel(net)
+                loss, split = expected(data, lengths), model(data, lengths)
+                loss.backward()
+                split.backward()
+                torch.testing.assert_close(split, loss)
+                _assert_grads_equal(model, expected)
+
+
+def _gpu_autocast_and_compile(device: torch.device, group: dist.ProcessGroup) -> None:
+    x, lengths = _batch()
+    x = x.float().pin_memory()
+    for kind in _KINDS:
+        nets = [_Net(kind, 20, g).float().to(device) for g in (None, group)]
+        for net in nets:
+            net.before = nn.Identity()
+        expected, model = nets
+        compiled = torch.compile(DistributedDataParallel(model))
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            loss, split = expected(x, lengths), compiled(x, lengths)
+        loss.backward()
+        split.backward()
+        # NOTE: loose, as compiled kernels round bf16 differently.
+        torch.testing.assert_close(split, loss, rtol=5e-2, atol=5e-2)
+        for p, q in zip(model.parameters(), expected.parameters(), strict=True):
+            assert p.grad is not None
+            torch.testing.assert_close(p.grad, q.grad, rtol=1e-1, atol=1e-1)
+
+
+def _gpu_mismatch_raises(device: torch.device, group: dist.ProcessGroup) -> None:
+    body, x = _body().to(device), _batch()[0].pin_memory()
+    first = dist.get_rank(group) == 0
+    with pytest.raises(ValueError, match="kind of pool"):
+        max_pool(body, x, k=2 if first else 3, process_group=group)
+    with pytest.raises(ValueError if first else RuntimeError):
+        max_pool(body, x, k=0 if first else 1, process_group=group)
+    max_pool(body, x, process_group=group)
+
+
+def _gpu_memory_is_flat(device: torch.device, group: dist.ProcessGroup) -> None:
+    body = nn.Sequential(nn.Conv1d(1, 32, 16, stride=4), nn.GELU(), nn.Conv1d(32, 32, 3))
+    body = body.to(device)
+    for algorithm in ("windows", "tiles", None):
+        peaks = []
+        for size in (2**20, 2**23, 2**25):
+            x = torch.randn(1, 1, size).pin_memory()
+            for _ in range(2):  # the first call also fills one-time buffers
+                torch.cuda.reset_peak_memory_stats(device)
+                before = torch.cuda.memory_allocated(device)
+                if algorithm is None:
+                    y = reduce(body, x, tile_size=2**18, process_group=group)
+                else:
+                    y = max_pool(body, x, tile_size=2**18, algorithm=algorithm, process_group=group)
+                y.sum().backward()
+                peak = torch.cuda.max_memory_allocated(device) - before
+                body.zero_grad()
+            peaks.append(peak)
+        if dist.get_rank(group) == 0:
+            print(algorithm, [round(p / 2**20, 2) for p in peaks])
+        # Small partials are kept per tile: allow them, not the 32x of the input.
+        assert max(peaks) < 1.1 * min(peaks), peaks
+
+
+_GPU_CASES = [_gpu_gradients, _gpu_autocast_and_compile, _gpu_mismatch_raises, _gpu_memory_is_flat]
+
+
+def _gpu_worker(rank: int, world_size: int, out_dir: str) -> None:
+    device = torch.device("cuda", rank)
+    torch.cuda.set_device(device)
+    dist.init_process_group(
+        "nccl", init_method=f"file://{out_dir}/init", rank=rank, world_size=world_size,
+        timeout=timedelta(seconds=_COLLECTIVE_TIMEOUT),
+    )  # fmt: skip
+    group = dist.group.WORLD
+    assert isinstance(group, dist.ProcessGroup)
+    for case in _GPU_CASES:
+        case(device, group)
+    dist.destroy_process_group()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+def test_split_tiles_over_two_gpus(tmp_path) -> None:
+    _, _, error = _run(2, tmp_path, _gpu_worker)
     assert not error, error
 
 

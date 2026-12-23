@@ -2,7 +2,23 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-23): 0.4.0 prepared on `dev`, not published
+## Now (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
+
+- `tests/test_operations.py` runs every operation the analysis allows against the reference (D100);
+  `tests/test_random_bodies.py` draws from the same templates, plus in-place operators, activations,
+  aliases, buffers, empty dims and input-derived biases.
+- Found and fixed, all in 0.4.0. Silently wrong: `**=`, `%=`, `//=` (and `&=`, `|=`, `^=`) with
+  `traced=True`; writes to buffers in `forward` (D99); reductions with `dim=()`; `F.linear` with a
+  bias from the input (geometry ignored). Loud: `n = h.shape[1]; n += 1` was rejected; tensor
+  constants made in `forward` crashed with `traced=True`; so did `chunk(chunks=)`, `axis=`, `input=`.
+- Open, documented: NaN gradients where the body has an infinite derivative at the zeros past a
+  sample's end (`docs/limitations.md`); also for padded bodies on equal sizes, where plain torch is
+  finite. Filling with real input values instead of zeros might fix it. The in-place check (D98) also
+  raises if no gradient passes through the overwritten tensor.
+- Not fuzzed yet: compiled bodies, GPU, float16/bf16 autocast, `process_group`, `k`/`output_size`,
+  opaque layers, 3D.
+
+## Before (2026-12-23): 0.4.0 released (PyPI, GitHub, documentation site)
 
 - Train-mode dropout works with `traced=True` (D97). Code in `src/cmpool/_dropout.py`, tests in
   `tests/test_dropout.py`, design and costs in `agent/experiments/dropout-design.md`. The two-GPU
@@ -13,7 +29,6 @@ Updated at the end of every work chunk. Keep it short.
   attribute that is a view) was traced as out of place, so `traced=True` gave silently wrong results
   (present in 0.3.0). Now seen, and rejected if `h` is used later.
 - Checks: thorough profile, GPU, two-GPU NCCL, guard; torch 2.14 / Python 3.10 on the wheel.
-- Next: publish 0.4.0 (`release/publish.sh`, push, PyPI, GitHub Release) once the maintainer agrees.
 
 ## Before (2026-12-23): 0.3.0, three features
 

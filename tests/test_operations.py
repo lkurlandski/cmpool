@@ -1,0 +1,408 @@
+"""
+Every operation the static analysis allows, checked against the naive reference.
+
+The operations come from the analysis' own tables, so a new entry is tested (or
+fails the test for lack of a template) without anyone remembering to add it.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import operator
+import re
+import warnings
+from typing import Any
+
+import pytest
+import torch
+from torch import Tensor
+from torch import nn
+from torch.nn import functional as F
+
+from cmpool import _analysis
+from cmpool._analysis import analyze
+from cmpool._reference import reference_max_pool
+from cmpool._reference import reference_reduce
+from cmpool.functional import max_pool
+from cmpool.functional import reduce
+
+GLOBALS = {"torch": torch, "nn": nn, "F": F, "operator": operator}
+
+# Many operations accept only some values, so each is tried on these in turn.
+_DOMAINS = [
+    "{x}", "({x}.sigmoid() * 0.8 + 0.1)", "({x}.sigmoid() + 1.1)", "({x} > 0)",
+]  # fmt: skip
+_CHAINED = ["{x}", "{x}.sigmoid_().mul_(0.8).add_(0.1)", "{x}.sigmoid_().add_(1.1)"]
+_REST = ["", ", {b}", ", {b}, {c}", ", 0.3", ", 0.3, 0.7", ", {b} > 0, 0.5", ", ({b} > 0)"]
+_AUGMENTED = ["+=", "-=", "*=", "/=", "//=", "%=", "**="]
+
+
+def _name_in(module: Any, function: Any) -> str | None:
+    return next((k for k, v in vars(module).items() if v is function and k[0] != "_"), None)
+
+
+@functools.cache
+def pointwise(in_place: bool = False) -> dict[str, list[str]]:
+    """
+    Code of every elementwise operation allowed, by name: templates over the
+    values {a} and, for some, {b} and {c}. All results are float64.
+    """
+    calls: dict[str, tuple[str, list[str]]] = {}
+    names = sorted(_analysis._POINTWISE_NAMES)
+    if in_place:
+        for name in names:
+            if hasattr(Tensor, f"{name}_"):
+                calls[f"{name}_"] = ("{x}." + name + "_({rest})", _CHAINED)
+    else:
+        for name in names:
+            if hasattr(Tensor, name):
+                calls[f"Tensor.{name}"] = ("{x}." + name + "({rest})", _DOMAINS)
+        for function in _analysis._POINTWISE_FUNCTIONS:
+            for module in (torch, F, operator):
+                name = _name_in(module, function)
+                if name is not None and (module is not operator or name[0] != "i"):
+                    path = f"{module.__name__}.{name}".replace("torch.nn.functional", "F")
+                    path = path.replace("_operator", "operator")
+                    calls[path] = (path + "({x}, {rest})", _DOMAINS)
+                    break
+    torch.manual_seed(0)
+    values = {k: torch.randn(3, 4, 9, dtype=torch.float64) for k in "abc"}
+    found: dict[str, list[str]] = {}
+    for name, (call, domains) in sorted(calls.items()):
+        found[name] = []
+        for rest in _REST:
+            # One domain per kind of arguments is enough.
+            for domain in domains:
+                x = domain.format(x="{a}")
+                code = call.replace("{x}", x).replace("{rest}", rest.removeprefix(", "))
+                code = code.replace(", )", ")")
+                scope = {k: v.clone() for k, v in values.items()}
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        out = eval(code.format(**{k: k for k in "abc"}), {**GLOBALS, **scope})
+                except (RuntimeError, TypeError, ValueError):
+                    continue
+                if not isinstance(out, Tensor) or out.shape != values["a"].shape:
+                    continue
+                if not out.isfinite().all():
+                    continue
+                if out.dtype != torch.float64:
+                    code = f"({code}).double()"
+                found[name].append(code)
+                break
+    return found
+
+
+def activations() -> list[str]:
+    """Code that makes each elementwise module allowed, in place too where possible."""
+    out = []
+    for cls in _analysis._POINTWISE_MODULES:
+        args = "0.1, 0.2" if cls is nn.Threshold else ""
+        out.append(f"nn.{cls.__name__}({args})")
+        if "inplace" in inspect.signature(cls).parameters:
+            out.append(f"nn.{cls.__name__}({args + ', ' if args else ''}inplace=True)")
+    return out
+
+
+################################################################################
+# Checks
+################################################################################
+
+
+def make_body(code: str, init: str = "") -> nn.Module:
+    """A conv, then `code`, whose lines read and write `h` (B, 4, S)."""
+    source = "def forward(self, x):\n    h = self.conv(x)\n"
+    source += "".join(f"    {line}\n" for line in code.split("\n")) + "    return h"
+    scope: dict[str, Any] = {}
+    exec(source, dict(GLOBALS), scope)
+    body = type("Body", (nn.Module,), {"forward": scope["forward"]})()
+    torch.manual_seed(0)
+    body.conv = nn.Conv1d(4, 4, 3, dtype=torch.float64)
+    exec(init, {**GLOBALS, "self": body})
+    return body
+
+
+def _check(code: str, init: str = "", grads: bool = True) -> None:
+    """Pooling in tiles gives the values and gradients of the naive reference."""
+    torch.manual_seed(1)
+    x = torch.randn(2, 4, 23, dtype=torch.float64)
+    for traced in (False, True):
+        body = make_body(code, init)
+        params = list(body.parameters())
+        for got, want in (
+            (lambda b=body, t=traced: reduce(b, x * 1, op="sum", tile_size=5, traced=t),
+             lambda b=body: reference_reduce(b, x * 1, op="sum")),
+            (lambda b=body, t=traced: max_pool(b, x * 1, tile_size=5, traced=t),
+             lambda b=body: reference_max_pool(b, x * 1)[0]),
+        ):  # fmt: skip
+            try:
+                expected = want()
+            except RuntimeError as error:  # torch cannot do it either
+                assert "derivative" in str(error)
+                continue
+            assert expected.isfinite().all()
+            y = got()
+            torch.testing.assert_close(y, expected, rtol=1e-9, atol=1e-9)
+            assert y.requires_grad == expected.requires_grad
+            if not grads or not y.requires_grad:
+                continue
+            try:
+                wanted = torch.autograd.grad(expected.sum(), params, allow_unused=True)
+            except RuntimeError:  # torch has no gradients for it either
+                continue
+            for g, w in zip(
+                torch.autograd.grad(y.sum(), params, allow_unused=True), wanted, strict=True
+            ):
+                assert (g is None) == (w is None)
+                if g is not None:
+                    torch.testing.assert_close(g, w, rtol=1e-8, atol=1e-8, equal_nan=True)
+
+
+def _raises_in_backward(code: str, init: str = "") -> bool:
+    try:
+        make_body(code, init)(torch.randn(2, 4, 23, dtype=torch.float64)).sum().backward()
+    except RuntimeError as error:
+        return "does not require grad" not in str(error)
+    return False
+
+
+def _check_in_place(code: str, init: str = "") -> None:
+    if _raises_in_backward(code, init):  # then only the values can be right
+        with torch.no_grad():
+            _check(code, init, grads=False)
+    else:
+        _check(code, init)
+
+
+################################################################################
+# Elementwise operations
+################################################################################
+
+
+@pytest.mark.parametrize("name", sorted(pointwise()))
+def test_pointwise_operation(name: str) -> None:
+    templates = pointwise()[name]
+    assert templates, f"{name} is allowed, but no template runs it: extend _REST or _DOMAINS"
+    for template in templates:
+        _check("h = " + template.format(a="h", b="h * 2", c="h.abs()"))
+
+
+@pytest.mark.parametrize("name", sorted(pointwise(in_place=True)))
+def test_pointwise_in_place_operation(name: str) -> None:
+    """Under another name: the result must show in `h` itself."""
+    templates = pointwise(in_place=True)[name]
+    for template in templates:
+        code = "v = h\n"
+        code += "b = h * 2\n" if "{b}" in template else ""
+        code += "c = h + 1\n" if "{c}" in template else ""
+        _check_in_place(code + template.format(a="v", b="b", c="c"))
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize("view", ["h", "h.mT", "h.detach()", "h[:, 1:]"])
+@pytest.mark.parametrize("op", [*_AUGMENTED, "&=", "|=", "^="])
+def test_augmented_assignment(op: str, view: str, traced: bool) -> None:
+    """`v **= 2` is in place for tensors, whatever name or view v is."""
+    if op in ("&=", "|=", "^="):
+        code = f"h = h > 0\nv = {view}\nv {op} True\nh = h.double()"
+    else:
+        code = f"h = h.sigmoid() + 0\nv = {view}\nv {op} 0.7"
+    if view == "h":
+        _check_in_place(code)
+        return
+    with pytest.raises(ValueError, match="modifies a tensor in place, and another view"):
+        analyze(make_body(code), traced=traced)
+
+
+@pytest.mark.parametrize("op", ["+=", "-=", "*=", "//=", "%=", "**="])
+def test_augmented_assignment_of_numbers(op: str) -> None:
+    """Sizes are plain numbers, and share no memory with the tensor they come from."""
+    _check(f"n = h.shape[1]\nn {op} 2\nh = h + h[:, 1:2] * n")
+
+
+@pytest.mark.parametrize("layer", activations())
+def test_activation_module(layer: str) -> None:
+    _check_in_place("h = self.m(h)", init=f"self.m = {layer}")
+    if "inplace" in layer:
+        _check_in_place("self.m(h)", init=f"self.m = {layer}")
+
+
+################################################################################
+# Everything else
+################################################################################
+
+# By handler: the code before the call, its other arguments, and the code after it.
+_STRUCTURAL: dict[str, list[tuple[str, str, str]]] = {
+    "_permute": [("", "(0, 2, 1)", ".mT"), ("", "dims=(2, 0, 1)", ".permute(1, 2, 0)")],
+    "_transpose": [("", "1, -1", ".mT"), ("", "-2, 2", ".mT")],
+    "_movedim": [("", "1, 2", ".mT"), ("", "(0, 1), (1, 0)", ".transpose(0, 1)")],
+    "_unsqueeze": [("", "1", ".flatten(1, 2)"), ("", "dim=-1", ".squeeze(-1)")],
+    "_squeeze": [(".unsqueeze(1)", "1", ""), (".unsqueeze(1)", "dim=(1,)", "")],
+    "_flatten": [(".unsqueeze(1)", "1, 2", ""), ("", "1, 1", "")],
+    "_unflatten": [("", "1, (2, -1)", ".sum(1)"), ("", "2, (-1,)", "")],
+    "_split": [("", "2, 1", "[1]"), ("", "2, dim=-2", "[0]")],
+    "_unbind": [("", "1", "[2].unsqueeze(1)"), ("", "dim=-2", "[-1].unsqueeze(1)")],
+    "_along": [("", "dim=1", ""), (".mT", "dim=-1", ".mT")],
+    "_reduce": [("", "1", ""), ("", "dim=1, keepdim=True", ""), ("", "-2, True", "")],
+    "_size": [("", "1", ""), ("", "", "[1]")],
+    "_dim": [("", "", "")],
+    "_cast": [("", "", "")],
+    "_layer_norm": [(".mT", "(4,)", ".mT")],
+}
+_CASTS = {"to": "torch.float32", "type": "torch.float32", "type_as": "h.float()"}
+_OTHER = {  # whole calls, for handlers whose arguments are not `(h, numbers)`
+    "matmul": ["h = {f}(h.mT, self.p).mT", "h = {f}(h.mT, self.p[0]).unsqueeze(1)"],
+    "linear": ["h = {f}(h.mT, self.p).mT", "h = {f}(h.mT, self.p, self.p[0]).mT"],
+    "embedding": ["h = {f}((h.sigmoid() * 3).long(), self.p).sum(-1)"],
+    "cat": ["h = {f}([h, h * 2], 1)", "h = {f}(h.chunk(2, 1)[::-1], dim=-2)"],
+    "stack": ["h = {f}([h, h * 2], 1).sum(1)", "h = {f}([h, h * 2], dim=-1).amax(-1)"],
+    "conv": ["h = {f}(h, self.w)", "h = {f}(h, self.w, dilation=2)"],
+    "max_pool": ["h = {f}(h, 2)", "h = {f}(h, 3, 1, dilation=2)"],
+    "avg_pool": ["h = {f}(h, 2)", "h = {f}(h, 3, stride=2)"],
+    "pad": ["h = {f}(h, (0, 0))"],
+}
+
+
+def _structural_cases() -> list[tuple[str, str]]:
+    cases = []
+    tables: list[tuple[Any, Any]] = [
+        *_analysis._FUNCTIONS.items(),
+        *((name, handler) for name, handler in _analysis._METHODS.items()),
+        *((getattr(torch, n), _analysis._Interpreter._cast)
+          for n in sorted(_analysis._CAST_NAMES) if callable(getattr(torch, n, None))),
+    ]  # fmt: skip
+    for target, handler in tables:
+        if isinstance(target, str):
+            name, call = target, "{h}." + target + "({args})"
+        else:
+            module = next(m for m in (F, torch, operator) if _name_in(m, target))
+            name = str(_name_in(module, target))
+            path = f"{ {F: 'F', torch: 'torch', operator: 'operator'}[module] }.{name}"
+            call = path + "({h}, {args})"
+            kind = {"concat": "cat", "concatenate": "cat"}.get(name, re.sub(r"\dd$", "", name))
+            if kind in _OTHER:
+                if not name.endswith(("2d", "3d")):  # the same handler as 1d
+                    cases += [(path, code.format(f=path)) for code in _OTHER[kind]]
+                continue
+        if name == "matmul":
+            cases.append(("Tensor.matmul", "h = h.mT.matmul(self.p).mT"))
+            continue
+        for before, args, after in _STRUCTURAL[handler.__name__]:
+            if name == "normalize":
+                args = "p=2.0, " + args
+            if name in _CASTS:
+                args = _CASTS[name]
+            if name in ("max", "min", "median"):
+                after = "[0]"
+            result = call.format(h=f"h{before}", args=args).replace(", )", ")") + after
+            if handler.__name__ == "_reduce" and "True" not in args:
+                result = f"({result}).unsqueeze(1)"
+            if handler.__name__ in ("_size", "_dim"):
+                result = f"h * {result}"
+            else:
+                result = f"({result}).double()"
+            label = name if isinstance(target, str) else call.split("(")[0]
+            cases.append((label, f"h = {result}"))
+    return cases
+
+
+_CASES = _structural_cases()
+
+
+@pytest.mark.parametrize("code", sorted({code for _, code in _CASES}))
+def test_structural_operation(code: str) -> None:
+    init = """
+self.p = nn.Parameter(torch.randn(4, 4, dtype=torch.float64))
+self.w = nn.Parameter(torch.randn(4, 4, 2, dtype=torch.float64))
+"""
+    _check(code, init)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "h = h.chunk(chunks=2, dim=1)[0]",
+        "h = torch.split(h, split_size_or_sections=2, dim=1)[1]",
+        "h = torch.softmax(input=h, dim=1)",
+        "h = torch.clone(input=h)",
+        "h = torch.permute(input=h, dims=(0, 2, 1)).mT",
+        "h = h.sum(axis=1, keepdims=True)",
+        "h = h.cumsum(axis=1)",
+        "h = torch.cat([h, h], axis=1)",
+        "h = h.transpose(dim0=1, dim1=2).mT",
+        "h = torch.swapaxes(h, axis0=1, axis1=2).mT",
+        "h = F.max_pool1d(input=h, kernel_size=2)",
+    ],
+)
+def test_keyword_arguments(code: str) -> None:
+    _check(code)
+
+
+@pytest.mark.parametrize("traced", [False, True])
+def test_buffers_stay_live(traced: bool) -> None:
+    """Loading a state dict changes buffers in place, after the body was analyzed."""
+    init = 'self.register_buffer("b", torch.ones(4, 1, dtype=torch.float64))'
+    body = make_body("h = h * (self.b * 2).clamp(0, 100)", init)
+    x = torch.randn(2, 4, 23, dtype=torch.float64)
+    for value in (1.0, 3.0):
+        body.load_state_dict({**body.state_dict(), "b": torch.full((4, 1), value).double()})
+        y = reduce(body, x, op="sum", tile_size=5, traced=traced)
+        torch.testing.assert_close(y, reference_reduce(body, x, op="sum"))
+
+
+def test_constant_made_in_forward() -> None:
+    _check("h = h * torch.tensor([[1.0], [2.0], [3.0], [4.0]], dtype=torch.float64)")
+
+
+@pytest.mark.parametrize("dims", ["()", "[]"])
+@pytest.mark.parametrize("name", ["sum", "mean", "amax", "amin", "logsumexp", "nansum", "all"])
+def test_reducing_no_dims_is_rejected(name: str, dims: str) -> None:
+    """For torch, an empty dim means all of them."""
+    for call in (f"h.{name}({dims}, keepdim=True)", f"torch.{name}(h, dim={dims}, keepdim=True)"):
+        with pytest.raises(ValueError, match="reduces over all axes"):
+            analyze(make_body(f"h = h * {call}"))
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "self.b.add_(1)\nh = h * self.b",
+        "h = h * self.b.mul_(2)",
+        "b = self.b\nb += 1\nh = h * b",
+        "self.b[0:1].add_(5)\nh = h * self.b",
+        "torch.add(self.b, 1, out=self.b)\nh = h * self.b",
+        "with torch.no_grad():\n        self.p.add_(1)\nh = h * self.p",
+        "self.p.data.add_(1)\nh = h * self.p",
+        "self.calls.add_(1)",
+    ],
+)
+def test_writing_to_a_buffer_or_parameter_is_rejected(code: str, traced: bool) -> None:
+    """Every tile would see another value. The analysis itself must not write either."""
+    init = """
+self.p = nn.Parameter(torch.ones(4, 1, dtype=torch.float64))
+self.register_buffer("b", torch.ones(4, 1, dtype=torch.float64))
+self.register_buffer("calls", torch.zeros(()))
+"""
+    body = make_body(code, init)
+    before = {k: v.clone() for k, v in body.state_dict().items()}
+    with pytest.raises(ValueError, match="writes to a buffer or parameter"):
+        analyze(body, traced=traced)
+    for name, value in body.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
+def test_writing_to_a_copy_of_a_buffer_is_fine() -> None:
+    init = 'self.register_buffer("b", torch.ones(4, 1, dtype=torch.float64))'
+    _check("b = self.b.clone()\nb += 1\nh = h * b", init)
+    _check("b = self.b * 2\nb.mul_(3)\nh = h * b", init)
+
+
+def test_linear_with_a_bias_from_the_input_is_rejected() -> None:
+    init = "self.p = nn.Parameter(torch.randn(4, 4, dtype=torch.float64))\n"
+    init += "self.wide = nn.Conv1d(4, 4, 3, padding=1, dtype=torch.float64)"
+    code = "h = F.linear(h.mT, self.p, self.wide(h).mT).mT"
+    with pytest.raises(ValueError, match="derived from the input"):
+        analyze(make_body(code, init), traced=True)

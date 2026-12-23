@@ -22,6 +22,7 @@ refresh what would make it differ from `forward`.
 from __future__ import annotations
 
 import builtins
+import itertools
 import operator
 import os
 import traceback
@@ -46,6 +47,7 @@ from torch.nn.modules import dropout
 from torch.nn.modules import module as module_hooks
 from torch.nn.modules import padding as padding_layers
 from torch.nn.modules import pooling
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from cmpool._dropout import CHANNELWISE
 from cmpool._dropout import SeededDropout
@@ -239,7 +241,10 @@ def analyze(
         root = _Root(body)
         tracer = _Tracer()
         try:
-            graph = tracer.trace(root)
+            with _ReadOnlyState(body):
+                graph = tracer.trace(root)
+        except _StateWrite:
+            raise
         except Exception as error:
             problem = f"torch.fx could not trace the body, so it cannot be analyzed: {error}"
             cached[ndim] = _Unproven(
@@ -252,7 +257,8 @@ def analyze(
             inferred = _infer_ndim(root, graph) if ndim is None else ndim
             if inferred not in cached:
                 try:
-                    found = _Interpreter(root, inferred).run(graph)
+                    with _ReadOnlyState(body):
+                        found = _Interpreter(root, inferred).run(graph)
                 except _Unproven as error:
                     cached[inferred] = error
                 else:
@@ -337,7 +343,10 @@ def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
     graph = analysis.graph
     assert graph is not None
     for node in graph.graph.nodes:
-        if node.op == "get_attr" and _fetch(graph, node.target) is not _fetch(root, node.target):
+        # Tensors that forward makes from constants live only in the graph.
+        if node.op != "get_attr" or str(node.target).startswith("_tensor_constant"):
+            continue
+        if _fetch(graph, node.target) is not _fetch(root, node.target):
             return _reanalyze(body, analysis)
     return analysis
 
@@ -457,10 +466,55 @@ class _Root(nn.Module):
         return self.body(x)
 
 
+class _StateWrite(ValueError):
+    """
+    The body writes to a buffer or parameter.
+    """
+
+
+class _ReadOnlyState(TorchDispatchMode):
+    """
+    Raises before an operation writes to a buffer or parameter of `body`.
+
+    Every tile would see another value, so outputs would depend on the tiles, and
+    the analysis itself would change the user's module.
+    """
+
+    def __init__(self, body: nn.Module) -> None:
+        super().__init__()
+        self.body = body
+
+    def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        kwargs = kwargs or {}
+        if func._schema.is_mutable:
+            for i, argument in enumerate(func._schema.arguments):
+                if argument.alias_info is None or not argument.alias_info.is_write:
+                    continue
+                value = args[i] if i < len(args) else kwargs.get(argument.name)
+                for written in _leaves(value):
+                    if isinstance(written, Tensor):
+                        self._check(written)
+        return func(*args, **kwargs)
+
+    def _check(self, written: Tensor) -> None:
+        memory = written.untyped_storage()._cdata
+        state = itertools.chain(self.body.named_parameters(), self.body.named_buffers())
+        for name, tensor in state:
+            if tensor.untyped_storage()._cdata == memory:
+                source = _user_line()
+                raise _StateWrite(
+                    f"The body writes to a buffer or parameter ({name!r}) in its forward. cmpool "
+                    f"runs the body many times per call, so every tile would see another value. "
+                    f"Move the update out of forward, or change a copy (clone it first)."
+                    + (f"\n  at {source}" if source else "")
+                )
+
+
 class _Proxy(fx.Proxy):
     """
     Records `h += y` as the in-place op it is. fx.Proxy lacks these methods, so
     Python would fall back to `h = h + y`, which leaves other names of h alone.
+    These are all the augmented assignments that change a tensor in place.
     """
 
     def __getattr__(self, k: str) -> fx.proxy.Attribute:
@@ -478,6 +532,30 @@ class _Proxy(fx.Proxy):
     def __itruediv__(self, other: Any) -> Any:
         return self.tracer.create_proxy("call_function", operator.itruediv, (self, other), {})
 
+    def __ifloordiv__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.ifloordiv, (self, other), {})
+
+    def __imod__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.imod, (self, other), {})
+
+    def __ipow__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.ipow, (self, other), {})
+
+    def __iand__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.iand, (self, other), {})
+
+    def __ior__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.ior, (self, other), {})
+
+    def __ixor__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.ixor, (self, other), {})
+
+    def __ilshift__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.ilshift, (self, other), {})
+
+    def __irshift__(self, other: Any) -> Any:
+        return self.tracer.create_proxy("call_function", operator.irshift, (self, other), {})
+
 
 class _Attribute(fx.proxy.Attribute, _Proxy):
     """
@@ -490,6 +568,10 @@ class _Tracer(fx.Tracer):
     fx tracer that treats @cmpool.local modules as leaves and records the
     path of the module whose forward created each node.
     """
+
+    # Like parameters, buffers stay live in the graph: `self.b * 2` is computed at every
+    # call, not once while tracing.
+    proxy_buffer_attributes = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -517,15 +599,23 @@ class _Tracer(fx.Tracer):
     def create_node(self, *args: Any, **kwargs: Any) -> fx.Node:
         node = super().create_node(*args, **kwargs)
         node.meta["cmpool_path"] = self._path or "body"
-        # The innermost frame outside torch and this file: the user's code.
-        for frame in reversed(traceback.extract_stack()):
-            if not frame.filename.startswith(_TORCH_DIR) and frame.filename != __file__:
-                node.meta["cmpool_source"] = f"{frame.filename}:{frame.lineno}: {frame.line}"
-                break
+        source = _user_line()
+        if source is not None:
+            node.meta["cmpool_source"] = source
         return node
 
 
 _TORCH_DIR = os.path.dirname(torch.__file__)
+
+
+def _user_line() -> str | None:
+    """The innermost frame outside torch and this file: the user's code."""
+    for frame in reversed(traceback.extract_stack()):
+        if not frame.filename.startswith(_TORCH_DIR) and frame.filename != __file__:
+            return f"{frame.filename}:{frame.lineno}: {frame.line}"
+    return None
+
+
 _SPATIAL_LAYERS = (conv._ConvNd, pooling._MaxPoolNd, pooling._AvgPoolNd)
 
 
@@ -674,9 +764,14 @@ _POINTWISE_FUNCTIONS: set[Any] = {
     operator.mod, operator.pow, operator.neg, operator.pos, operator.abs, operator.eq,
     operator.ne, operator.lt, operator.le, operator.gt, operator.ge, operator.and_,
     operator.or_, operator.xor, operator.invert, operator.iadd, operator.isub, operator.imul,
-    operator.itruediv,
+    operator.itruediv, operator.ifloordiv, operator.imod, operator.ipow, operator.iand,
+    operator.ior, operator.ixor,
 }
-_IN_PLACE_OPERATORS = (operator.iadd, operator.isub, operator.imul, operator.itruediv)
+_IN_PLACE_OPERATORS = (
+    operator.iadd, operator.isub, operator.imul, operator.itruediv, operator.ifloordiv,
+    operator.imod, operator.ipow, operator.iand, operator.ior, operator.ixor, operator.ilshift,
+    operator.irshift,
+)
 _CAST_NAMES = {
     "to", "type", "float", "double", "half", "bfloat16", "long", "int", "short", "bool", "byte",
     "char", "contiguous", "clone", "detach", "type_as", "requires_grad_",
@@ -761,6 +856,7 @@ _REJECTED_FUNCTIONS: dict[Any, tuple[str, str]] = {
     F.adaptive_avg_pool2d: (_GLOBAL_REASON, _GLOBAL_FIX),
     F.adaptive_avg_pool3d: (_GLOBAL_REASON, _GLOBAL_FIX),
 }
+_NUMPY_NAMES = {"axis": "dim", "keepdims": "keepdim", "axis0": "dim0", "axis1": "dim1"}
 _RESHAPE_NAMES = {"view", "reshape"}
 _RESHAPE_FIX = (
     "Use permute/transpose, or flatten/unflatten over feature axes only, or pass "
@@ -813,7 +909,9 @@ class _Interpreter:
         other views of that memory: they would see part of the change.
         """
         source = next((n for n in node.all_input_nodes if n in self.memory), None)
-        if source is None or not self._returns_input_memory(node):
+        # Sizes are plain numbers: `n = x.shape[1]; n += 1` changes no tensor.
+        number = isinstance(self.env[node], (_Size, int, float))
+        if source is None or number or not self._returns_input_memory(node):
             self.memory[node] = (node, node)
             return
         memory, view = self.memory[source]
@@ -956,6 +1054,10 @@ class _Interpreter:
             node.op == "call_method" and str(target).removesuffix("_") in _POINTWISE_NAMES
         ):
             return self._pointwise(node, leaves)
+        # One spelling for the handlers: torch.f(input=x) as f(x), and numpy's names as torch's.
+        kwargs = {_NUMPY_NAMES.get(k, k): v for k, v in kwargs.items()}
+        if not args and "input" in kwargs:
+            args = (kwargs.pop("input"),)
         if node.op == "call_method":
             assert isinstance(target, str)
             handler = _METHODS.get(target)
@@ -976,6 +1078,9 @@ class _Interpreter:
                     return self.root.get_submodule(str(node.target))(*args, **kwargs)
                 assert callable(node.target)
                 return node.target(*args, **kwargs)
+        except _StateWrite as error:
+            at = node.meta.get("cmpool_source")
+            raise _StateWrite(f"{error}" + (f"\n  at {at}" if at else "")) from None
         except Exception:
             return _UNKNOWN
 
@@ -1291,7 +1396,7 @@ class _Interpreter:
         return _Tensor((*x.axes[:d], *[_FEATURE] * len(sizes), *x.axes[d + 1 :]), x.geometry)
 
     def _split(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Parts:
-        x, _, dim = _bind(args, kwargs, ("input", "sections", "dim"), dim=0)
+        x, _, dim = _bind(args, kwargs, ("input", "sections", "dim"), sections=None, dim=0)
         x = self._tensor(node, x)
         self._feature_axis(node, x, dim)
         return _Parts(x)
@@ -1408,7 +1513,6 @@ class _Interpreter:
         defaults = {
             F.normalize: (("input", "p", "dim"), {"p": 2.0, "dim": 1}),
             F.glu: (("input", "dim"), {"dim": -1}),
-            "glu": (("input", "dim"), {"dim": -1}),
         }
         names, values = defaults.get(node.target, (("input", "dim"), {}))
         bound = _bind(args, kwargs, names, **values)
@@ -1427,7 +1531,7 @@ class _Interpreter:
         x, dim, keepdim = _bind(args, kwargs, ("input", "dim", "keepdim"), dim=None,
                                 keepdim=False)  # fmt: skip
         x = self._tensor(node, x)
-        if dim is None:
+        if dim is None or (not isinstance(dim, int) and len(dim) == 0):  # torch: () means all
             self._fail(node, f"reduces over all axes, which {_GLOBAL_REASON}",
                        "Reduce over channel axes only (pass dim).")  # fmt: skip
         dims = {self._feature_axis(node, x, d) for d in ([dim] if isinstance(dim, int) else dim)}
@@ -1444,6 +1548,8 @@ class _Interpreter:
         if not isinstance(x, _Tensor) or isinstance(weight, _DERIVED):
             self._fail(node, "multiplies values derived from the input with each other along "
                        "an axis", _UNKNOWN_FIX)  # fmt: skip
+        if any(isinstance(v, _DERIVED) for v in _leaves((args[2:], kwargs.get("bias")))):
+            self._fail(node, "has a bias derived from the input", "Add it after the layer.")
         self._feature_axis(node, x, -1)
         if node.target not in (torch.matmul, operator.matmul, "matmul"):
             return x
@@ -1752,7 +1858,7 @@ _METHODS: dict[str, Callable[..., Any]] = {
     "unsqueeze": _I._unsqueeze, "squeeze": _I._squeeze, "flatten": _I._flatten,
     "unflatten": _I._unflatten, "chunk": _I._split, "split": _I._split,
     "tensor_split": _I._split, "unbind": _I._unbind, "softmax": _I._along,
-    "log_softmax": _I._along, "cumsum": _I._along, "cumprod": _I._along, "glu": _I._along,
+    "log_softmax": _I._along, "cumsum": _I._along, "cumprod": _I._along,
     "max": _I._reduce, "min": _I._reduce, "argmax": _I._reduce, "argmin": _I._reduce,
     "median": _I._reduce, "matmul": _I._linear, "size": _I._size, "dim": _I._dim,
     "ndimension": _I._dim,

@@ -553,3 +553,13 @@ review.
   of each call compares the version counters of its saved tensors; this needs a private torch
   function to call the checkpoint's own hooks. It raises in forward, so also for calls with grad
   enabled that never run backward; the message says to use `no_grad`.
+- **D99** (Proposed, 2026-12-23): bodies that write to a buffer or parameter in `forward` are
+  rejected, with `traced=False` too, by a dispatch mode around tracing and analysis that raises before
+  the write. Buffers are traced as live nodes, like parameters. *Why:* each tile saw another value
+  (silently wrong), the analysis itself changed the module, and values computed from buffers while
+  tracing would go stale. Cost: a body that only counts its calls in a buffer is rejected, and Python
+  control flow on a buffer's value cannot be traced (as for parameters).
+- **D100** (Proposed, 2026-12-23): the operation tests are generated from the analysis' own tables
+  (`tests/test_operations.py`), and the random bodies draw from the same templates. *Why:* the old
+  random bodies used 17 of the 113 elementwise operations, and every bug found since 0.3.0 was in
+  something they never generated. A new table entry without a template fails the test.

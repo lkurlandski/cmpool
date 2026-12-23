@@ -25,6 +25,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   float16, ran at about half speed in our benchmarks.
 - A padded max pool with a kernel size of 2 and a dilation above 1 can produce NaN gradients when
   the samples in a batch have different sizes, because some of its windows hold only padding.
+- With padded bodies or samples of different sizes, the body also runs on zeros past a sample's end.
+  If it has an infinite derivative there, e.g., `h.sqrt()` or `1 / h` after layers without a bias,
+  the gradients can be NaN. Keep such values away from zero, e.g., `(h + 1e-6).sqrt()`.
 - With a `process_group`, a process that crashes, runs out of memory, or skips the forward or
   backward pass leaves the others waiting until the group's timeout. A pool with a `process_group`
   can't be copied with `copy.deepcopy` or pickled whole, but its `state_dict` can.
@@ -61,8 +64,11 @@ These danger zones encompass behavior that can produce incorrect results.
   channels-first input with that many spatial dimensions.
 - The input's size or batch size used as a number.
 - A tensor modified in place while another view of its memory is used later, and `out=` arguments.
+- Writing to a buffer or parameter in `forward`, e.g., `self.count.add_(1)`.
+- Reductions with an empty `dim`, e.g., `h.sum(())`, which PyTorch applies to every dimension.
 - Layers with `inplace=True` that overwrite a tensor needed to compute gradients, e.g.,
-  `nn.Hardswish(inplace=True)` after `nn.Sigmoid()`. PyTorch raises an error for these, too.
+  `nn.Hardswish(inplace=True)` after `nn.Sigmoid()`. PyTorch raises an error for these, too, but
+  only if a gradient passes through the overwritten tensor.
 - `view` and `reshape`, control flow that `torch.fx` can't follow, and operations that `cmpool`
   doesn't know. If they are local, declare them with [`@cmpool.local`](guide.md#opaque-layers) or
   pass `strict=False`.

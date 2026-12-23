@@ -2,14 +2,14 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-23): dropout in bodies, on `dev`, not released
+## Now (2026-12-23): 0.4.0 prepared on `dev`, not published
 
 - Train-mode dropout works with `traced=True` (D97). Code in `src/cmpool/_dropout.py`, tests in
   `tests/test_dropout.py`, design and costs in `agent/experiments/dropout-design.md`. The two-GPU
   (NCCL) tests pass, dropout included.
 - Fixed: in-place layers that break backward raised in plain torch, but gave silently wrong gradients
   with "tiles" and `Reduce` (present in 0.3.0). They raise now (D98, `tests/test_in_place.py`).
-- Next: nothing decided. A release would carry both.
+- Next: publish 0.4.0 (`release/publish.sh`, push, PyPI, GitHub Release) once the maintainer agrees.
 
 ## Before (2026-12-23): 0.3.0, three features
 

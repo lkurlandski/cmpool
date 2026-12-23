@@ -110,9 +110,7 @@ def export(dest: Path, *, force: bool = False, repo: Path = REPO) -> list[str]:
         raise SystemExit(f"allowlist entries match no files (stale?): {', '.join(unused)}")
     dest = dest.resolve()
     if dest == repo or repo in dest.parents:
-        raise SystemExit(
-            "export destination must be outside the repository"
-        )
+        raise SystemExit("export destination must be outside the repository")
     if dest.exists() and any(p.name != ".git" for p in dest.iterdir()):
         if not force:
             raise SystemExit(f"{dest} is not empty; pass --force to replace its contents")

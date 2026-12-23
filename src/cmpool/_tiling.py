@@ -28,9 +28,13 @@ import torch
 from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
+from torch.nn.modules.dropout import _DropoutNd
 
 from cmpool._analysis import analyze
+from cmpool._analysis import hook_kinds
 from cmpool._analysis import refresh
+from cmpool._dropout import Masks
+from cmpool._dropout import is_active
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
@@ -75,7 +79,9 @@ def prepare(
     traced: bool,
     lengths: Tensor | None,
     pad_value: float | None,
-) -> tuple[Geometry, torch.device, Tensor, Fill | None, nn.Module | None]:
+) -> tuple[
+    Geometry, torch.device, Tensor, Fill | None, nn.Module | None, tuple[tuple[str, float], ...]
+]:
     """
     Validate the arguments common to all pools and resolve them.
 
@@ -87,7 +93,9 @@ def prepare(
         fill: A `Fill` when some sample is shorter than `x` or padded,
             else None.
         graph: With `traced`, the traced graph to run in place of the body
-            (`Analysis.graph`, called as graph(x, ends)); else None.
+            (`Analysis.graph`, called as graph(x, ends, masks)); else None.
+        dropout: (path, p) of each call of an active dropout layer. If there
+            are any, the caller draws a seed (`_dropout.draw_seed`).
     """
     if x.dim() < 3 or (geometry is not None and x.dim() != geometry.ndim + 2):
         dims = "at least 1" if geometry is None else f"{geometry.ndim}"
@@ -107,19 +115,50 @@ def prepare(
         analysis = analyze(body, ndim=ndim, geometry=geometry, strict=strict)
     geometry = analysis.geometry
     for path, module in analysis.mode_sensitive:
-        if module.training:
+        where = f"{path} ({type(module).__name__})"
+        if isinstance(module, _DropoutNd):
+            if is_active(module):
+                raise ValueError(
+                    f"{where} is in train mode in a part of the body that cmpool cannot see "
+                    f"into (@cmpool.local or strict=False), so it cannot give overlapping tiles "
+                    f"the same mask. Call .eval() on it, or make that part analyzable."
+                )
+        elif module.training:
             raise ValueError(
-                f"{path} ({type(module).__name__}) is in train mode, which makes outputs "
-                f"depend on the batch or on randomness, so tiles would disagree with the "
-                f"full input. Call .eval() on it (frozen BatchNorm is fine), or remove it."
+                f"{where} is in train mode, which makes outputs depend on the batch, so tiles "
+                f"would disagree with the full input. Call .eval() on it (frozen BatchNorm is "
+                f"fine), or remove it."
             )
+    dropout = []
+    for path, layer, problem in ((d.path, d.layer, d.problem) for d in analysis.dropouts):
+        if not is_active(layer):
+            continue
+        where = f"{path} ({type(layer).__name__})"
+        if not traced:
+            raise ValueError(
+                f"{where} is in train mode. Active dropout needs traced=True: cmpool then runs "
+                f"the body as its traced graph, which gives overlapping tiles the same mask. "
+                f"Pass traced=True to the pool (and read its rules), or call .eval() on the layer."
+            )
+        if problem is not None:
+            raise ValueError(
+                f"{where} {problem}. Use the matching dropout layer on a channels-first input, "
+                f"or nn.Dropout, or call .eval() on it."
+            )
+        for kind in hook_kinds(layer):
+            raise ValueError(
+                f"{where} has {kind} hooks, which would not run: in train mode cmpool computes "
+                f"the dropout itself. Register them on the layer before or after it."
+            )
+        dropout.append((path, float(layer.p)))  # ty: ignore[invalid-argument-type]
     device = compute_device(body, x)
     if not analysis.proven:
         probe(body, geometry, x, device=device)
 
     extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
     extents, fill = pad_short(geometry, extents, tuple(x.shape[2:]), pad_value, device)
-    return geometry, device, extents, fill, (analysis.graph if traced else None)
+    graph = analysis.graph if traced else None
+    return geometry, device, extents, fill, graph, tuple(dropout)
 
 
 def pad_short(
@@ -233,6 +272,7 @@ def run_tile(
     tile: Tile,
     fill: Fill | None,
     ends: Tensor | None,
+    seed: Tensor | None,
     staging: Staging,
     moved: Tensor | None = None,
 ) -> Tensor:
@@ -247,6 +287,7 @@ def run_tile(
         staging: Moves the tile's input to the compute device.
         ends: (B, ndim) end of each sample on the compute device for the traced
             graph, or None to call the body as usual.
+        seed: The seed of active dropout's masks (`_dropout.draw_seed`), or None.
         moved: The tile's input, cut at the end of `x`, already on the compute
             device (from `prefetch` or a stream; `x` is then not read), or None.
 
@@ -271,7 +312,13 @@ def run_tile(
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
     if ends is not None:
         ends = _relative(ends, tile.in_start)
-    y = run_body(run, body, xt, plan.geometry, ends)
+    masks = None
+    if seed is not None:
+        samples = torch.arange(xt.shape[0], device=seed.device)
+        # NOTE: `full`, not a tensor made from the ints: that copies from the host and syncs.
+        starts = torch.stack([torch.full_like(samples, a) for a in tile.in_start], dim=1)
+        masks = Masks(seed, samples, starts)
+    y = run_body(run, body, xt, plan.geometry, ends, masks)
     if any(tile.out_offset) or tuple(y.shape[2:]) != per_tile:
         crop = (slice(o, o + n) for o, n in zip(tile.out_offset, per_tile, strict=True))
         y = y[(slice(None), slice(None), *crop)]
@@ -341,6 +388,7 @@ def run_body(
     xt: Tensor,
     geometry: Geometry,
     ends: Tensor | None = None,
+    masks: Masks | None = None,
 ) -> Tensor:
     """
     Run the body on an input slice `xt` on the compute device and check the
@@ -349,7 +397,7 @@ def run_body(
     Returns:
         (B, C_out, *geometry.num_outputs(xt's spatial size)) body output.
     """
-    y = run(body, xt, ends)
+    y = run(body, xt, ends, masks)
     want = geometry.num_outputs(tuple(xt.shape[2:]))
     if y.dim() != geometry.ndim + 2 or y.shape[0] != xt.shape[0] or tuple(y.shape[2:]) != want:
         raise ValueError(
@@ -632,8 +680,10 @@ def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> boo
 ################################################################################
 
 
-def call_body(body: nn.Module, x: Tensor, ends: Tensor | None = None) -> Tensor:
-    return body(x) if ends is None else body(x, ends)
+def call_body(
+    body: nn.Module, x: Tensor, ends: Tensor | None = None, masks: Masks | None = None
+) -> Tensor:
+    return body(x) if ends is None else body(x, ends, masks)
 
 
 # body -> options key -> compiled copy of call_body. Weak keys: an entry dies with its body.

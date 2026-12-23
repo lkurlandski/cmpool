@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import weakref
 from collections.abc import Callable
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,11 @@ import torch.distributed as dist
 from torch import Tensor
 from torch import nn
 
+from cmpool._analysis import analyze
 from cmpool._distributed import resolve_group
+from cmpool._dropout import Masks
+from cmpool._dropout import draw_seed
+from cmpool._dropout import is_active
 from cmpool._geometry import Geometry
 from cmpool._geometry import input_extent
 from cmpool._geometry import input_slice
@@ -99,12 +104,16 @@ def probe(
     if crop.shape[0] == 1:
         crop = torch.cat([crop, _shifted(crop)])
     generator = torch.Generator().manual_seed(0)
-    run = body
-    if graph is not None:
+    seed = torch.zeros(2, dtype=torch.int64, device=device)  # any fixed one, for active dropout
 
-        def run(t: Tensor) -> Tensor:  # the whole of t is real input
-            ends = torch.tensor(t.shape[2:], device=t.device).expand(t.shape[0], -1)
-            return graph(t, ends)
+    def run(t: Tensor, start: Sequence[int] = (0,) * geometry.ndim) -> Tensor:
+        """The body on `t`, which begins at position `start` of the crop."""
+        if graph is None:
+            return body(t)
+        rows = torch.arange(t.shape[0], device=device)
+        starts = torch.tensor([start], device=device).expand(len(rows), -1)
+        ends = torch.tensor([t.shape[2:]], device=device).expand(len(rows), -1)  # all real input
+        return graph(t, ends, Masks(seed, rows, starts))
 
     with torch.no_grad(), torch.autocast(device.type, enabled=False):
         _run_probes(run, geometry, crop, generator)
@@ -113,7 +122,7 @@ def probe(
 
 
 def _run_probes(
-    body: Callable[[Tensor], Tensor], geometry: Geometry, x: Tensor, generator: torch.Generator
+    body: Callable[..., Tensor], geometry: Geometry, x: Tensor, generator: torch.Generator
 ) -> None:
     size = tuple(x.shape[2:])
     num_outputs = geometry.num_outputs(size)
@@ -132,7 +141,7 @@ def _run_probes(
     if differ(body(x), y).any():
         raise ValueError(
             "Probe failed (determinism): two calls on the same input disagree. Remove "
-            "randomness from the body (Dropout must be in eval mode)."
+            "randomness from the body."
         )
     alone = body(x[:1])
     with_other = body(torch.cat([x[:1], _shifted(x[1:])]))
@@ -172,7 +181,7 @@ def _run_probes(
                                    geometry.stride, strict=True):  # fmt: skip
             a = min(a, (n - m) // s * s)
             ranges.append((a, min(max(b, a + m), n)))
-        tile = body(x[(..., *(slice(a, b) for a, b in ranges))])
+        tile = body(x[(..., *(slice(a, b) for a, b in ranges))], [a for a, _ in ranges])
         crop = (slice(o - a // s, p - a // s) for o, p, (a, _), s in
                 zip(start, stop, ranges, geometry.stride, strict=True))  # fmt: skip
         tile = tile[(..., *crop)]
@@ -234,7 +243,9 @@ def verify(
     with respect to the pool's parameters, and to `x` if it requires grad.
     Use it in your test suite; it reports rather than raises. It is the check
     for what the pool cannot detect, but only on
-    the inputs it is given, and in the body's current mode. Tolerances are
+    the inputs it is given, and in the body's current mode. With active dropout,
+    the reference uses the masks of the pool's call and runs the traced graph, so
+    verify in eval mode too, where it runs the body's own `forward`. Tolerances are
     elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
     precision, loosen them and expect a few index mismatches between
     near-equal values. With a `process_group`, every rank must make the call; gradients
@@ -253,17 +264,20 @@ def verify(
     from cmpool._modules import Reduce  # NOTE: local, as modules imports this module.
 
     mismatches = 0
+    state = torch.get_rng_state()
     if isinstance(pool, Reduce):
         values = pool(x, lengths=lengths)
+        body = _thinned(pool, state, values.device)
         ref_values = reference_reduce(
-            pool.body, x, op=pool.op, lengths=lengths, pad_value=pool.pad_value,
+            body, x, op=pool.op, lengths=lengths, pad_value=pool.pad_value,
             geometry=pool.geometry,
         )  # fmt: skip
     else:
         values, indices = pool(x, lengths=lengths, return_indices=True)
         grid = None if pool.output_size is None else tuple(values.shape[2:])
+        body = _thinned(pool, state, values.device)
         ref_values, ref_indices = reference_max_pool(
-            pool.body, x, k=pool.k, output_size=grid, lengths=lengths,
+            body, x, k=pool.k, output_size=grid, lengths=lengths,
             pad_value=pool.pad_value, geometry=pool.geometry,
         )  # fmt: skip
         mismatches = int((indices.cpu() != ref_indices.cpu()).any(dim=-1).sum())
@@ -294,6 +308,42 @@ def verify(
         index_mismatches=mismatches,
         max_grad_err=max_grad_err,
     )
+
+
+class _Thinned(nn.Module):
+    """
+    A traced graph with the dropout masks of a pool's call, for the reference,
+    which runs it on one whole sample after the other.
+    """
+
+    def __init__(self, graph: nn.Module, seed: Tensor) -> None:
+        super().__init__()
+        self.graph = graph
+        self.seed = seed
+        self.sample = 0
+
+    def forward(self, x: Tensor) -> Tensor:
+        ends = torch.tensor([x.shape[2:]], device=x.device)
+        sample = torch.tensor([self.sample], device=x.device)
+        self.sample += 1
+        return self.graph(x, ends, Masks(self.seed, sample, torch.zeros_like(ends)))
+
+
+def _thinned(pool: MaxPool | Reduce, state: Tensor, device: torch.device) -> nn.Module:
+    """
+    What the reference runs: the pool's body or, with active dropout, the body
+    with the masks of the pool's call that found the RNG in `state`.
+    """
+    if not pool.traced:
+        return pool.body
+    analysis = analyze(pool.body, ndim=pool.geometry.ndim, traced=True)
+    if not any(is_active(d.layer) for d in analysis.dropouts):
+        return pool.body
+    assert analysis.graph is not None
+    with torch.random.fork_rng(devices=[]):
+        torch.set_rng_state(state)
+        seed = draw_seed(device, resolve_group(pool.process_group))
+    return _Thinned(analysis.graph, seed)
 
 
 def _grads(values: Tensor, weights: Tensor, inputs: list[Tensor]) -> list[Tensor]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import operator
 import re
 from typing import Any
 
@@ -380,8 +381,31 @@ def test_valid_body_pooled_in_tiles_matches_reference(body, geometry, channels, 
 
 def test_mode_sensitive_modules_are_recorded_with_paths() -> None:
     body = nn.Sequential(nn.Conv1d(3, 3, 3), nn.BatchNorm1d(3), _Opaque(), nn.Dropout(0.5))
-    paths = [path for path, _ in analyze(body).mode_sensitive]
-    assert sorted(paths) == ["body.1", "body.2.drop", "body.3"]
+    analysis = analyze(body)
+    assert sorted(path for path, _ in analysis.mode_sensitive) == ["body.1", "body.2.drop"]
+    assert [d.path for d in analysis.dropouts] == ["body.3"]
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize("op", [operator.iadd, operator.isub, operator.imul, operator.itruediv])
+def test_in_place_operator_on_a_view_attribute_is_seen(op, traced: bool) -> None:
+    """`x.mT` is a view, so `+=` on it changes x."""
+
+    def through_input(self, x: Tensor) -> Tensor:
+        view = x.mT
+        op(view, 3.0)  # view += 3.0
+        return torch.tanh(x)
+
+    def through_view(self, x: Tensor) -> Tensor:
+        return torch.tanh(op(x.mT, 3.0).mT)
+
+    x = torch.randn(2, 4, 12, dtype=torch.float64)
+    options: dict[str, Any] = {"geometry": Geometry(1), "traced": traced, "tile_size": 4}
+    with pytest.raises(ValueError, match="modifies a tensor in place, and another view"):
+        cmpool.functional.max_pool(_module(through_input), x, **options)
+    body = _module(through_view)
+    values = cmpool.functional.max_pool(body, x, **options)
+    torch.testing.assert_close(values, body(x.clone()).amax(dim=2))
 
 
 def test_in_place_op_updates_every_name_of_its_target() -> None:

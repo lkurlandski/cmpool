@@ -30,7 +30,8 @@ model(x).sum().backward()
 `cmpool` requires a local body: each output position must depend only on a bounded window of the
 input, which we call the receptive field. Convolutions, local pools, pointwise layers, and residual
 or gated blocks built from them are local. Normalization over space, attention, recurrent layers
-and global pools are not. Batch normalization and dropout layers are allowed, but only in eval mode.
+and global pools are not. Batch normalization layers are allowed, but only in eval mode.
+[Dropout layers](#dropout) work in both modes.
 
 `cmpool` reads the body's code with `torch.fx`, infers its receptive field and stride, and rejects
 anything it cannot prove local. This means you can pass pretty much anything as the `body`,
@@ -113,7 +114,7 @@ create it.
 | Options | Default | Purpose |
 |---|---|---|
 | `lengths=` | full | True size of each sample in a batch |
-| `traced=` | `False` | Required for bodies that pad |
+| `traced=` | `False` | Required for bodies that pad and for dropout in train mode |
 | `tile_size=` | varies | Larger is faster, smaller uses less memory |
 | `pad_value=` | `None` | Pad samples shorter than the receptive field instead of rejecting |
 | `strict=` | `True` | `False` allows ops the analysis can't follow, checked by probes |
@@ -172,6 +173,26 @@ model = nn.Sequential(cmpool.MaxPool(padded_body, traced=True), head)
 Zero and constant padding are supported, but circular, reflect, and replicate padding are not. Using
 an unsupported type of padding, or any padding without `traced=True`, will raise an exception when
 you create the pooling layer.
+
+### Dropout
+
+Bodies with dropout layers need `traced=True` for training. `cmpool` runs parts of the body several
+times on the same input, and this lets it [drop the same elements](how-it-works.md#dropout) every
+time. Without it, dropout layers in train mode raise an exception when you call the pooling layer.
+
+```python
+dropout_body = nn.Sequential(nn.Conv1d(4, 64, 8), nn.ReLU(), nn.Dropout(0.2))
+head = nn.Linear(64, 1)
+model = nn.Sequential(cmpool.MaxPool(dropout_body, traced=True), head)
+```
+
+All of torch's dropout layers are supported: `nn.Dropout`, `nn.Dropout1d`, `nn.Dropout2d`,
+`nn.Dropout3d`, `nn.AlphaDropout`, and `nn.FeatureAlphaDropout`. Functional dropout, e.g.,
+`F.dropout`, is not.
+
+Every call drops different elements, and `model.eval()` turns dropout off, as usual. You can change a
+layer's `p` at any time. Use `torch.manual_seed` for reproducible results, which don't depend on the
+tile size or the device. They do differ from those of `body(x)` with the same seed.
 
 ### Variable Length Inputs
 

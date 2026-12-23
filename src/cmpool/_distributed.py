@@ -115,6 +115,7 @@ SETTINGS = (
     "tile size",
     "pad_value",
     "parameters",
+    "dropout",
     "grad mode",
     "autocast",
 )

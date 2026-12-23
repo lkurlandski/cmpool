@@ -267,6 +267,59 @@ def _case_error_on_one_rank_raises_everywhere(group: dist.ProcessGroup) -> None:
     max_pool(body, x, process_group=group)
 
 
+def _case_dropout(group: dist.ProcessGroup) -> None:
+    """The ranks' RNGs differ (as with per-rank seeds); rank 0's gives the masks."""
+
+    def body() -> nn.Module:
+        torch.manual_seed(0)
+        return nn.Sequential(
+            nn.Conv1d(2, 4, 5, stride=2, padding=1), nn.Tanh(), nn.Dropout(0.5), nn.Conv1d(4, 3, 3)
+        ).double()
+
+    x, lengths = _batch()
+    for op in ("windows", "tiles", "mean"):
+        for tile_size in (20, 400):
+            options: dict[str, Any] = {"traced": True, "tile_size": tile_size}
+            expected: MaxPool | Reduce
+            split: MaxPool | Reduce
+            if op == "mean":
+                expected = Reduce(body(), **options)
+                split = Reduce(body(), process_group=group, **options)
+            else:
+                expected = MaxPool(body(), algorithm=op, **options)
+                split = MaxPool(body(), algorithm=op, process_group=group, **options)
+            torch.manual_seed(100)
+            y = expected(x, lengths=lengths)
+            y.square().sum().backward()
+            torch.manual_seed(100 + dist.get_rank(group))
+            model = DistributedDataParallel(split)  # a name keeps its hooks alive
+            z = model(x, lengths=lengths)
+            z.square().sum().backward()
+            torch.testing.assert_close(z, y)
+            _assert_grads_equal(split, expected)
+    torch.manual_seed(100 + dist.get_rank(group))
+    x.requires_grad_()
+    pool = MaxPool(body(), traced=True, tile_size=20, process_group=group)
+    assert verify(pool, x, lengths=lengths, atol=1e-9, rtol=1e-9).ok
+
+
+def _case_dropout_mismatches_raise_everywhere(group: dist.ProcessGroup) -> None:
+    first = dist.get_rank(group) == 0
+    x = _batch()[0]
+    torch.manual_seed(0)
+    drop = nn.Dropout(0.5)
+    body = nn.Sequential(nn.Conv1d(2, 4, 5), drop).double()
+    drop.train(first)
+    with pytest.raises(ValueError, match=r"disagree on: .*dropout"):
+        max_pool(body, x, traced=True, process_group=group)
+    drop.train()
+    drop.p = 0.5 if first else 0.25
+    with pytest.raises(ValueError, match=r"disagree on: .*dropout"):
+        max_pool(body, x, traced=True, process_group=group)
+    drop.p = 0.5
+    max_pool(body, x, traced=True, process_group=group)
+
+
 def _case_second_order_gradients_raise(group: dist.ProcessGroup) -> None:
     model, (x, lengths) = _Net("mean", 20, group), _batch()
     with pytest.raises(RuntimeError, match="Second-order"):
@@ -418,6 +471,26 @@ def _gpu_autocast_and_compile(device: torch.device, group: dist.ProcessGroup) ->
             torch.testing.assert_close(p.grad, q.grad, rtol=1e-1, atol=1e-1)
 
 
+def _gpu_dropout(device: torch.device, group: dist.ProcessGroup) -> None:
+    x, lengths = _batch()
+    x = x.pin_memory()
+    for algorithm in ("windows", "tiles"):
+        torch.manual_seed(0)
+        body = nn.Sequential(nn.Conv1d(2, 4, 5), nn.Tanh(), nn.Dropout(0.5), nn.Conv1d(4, 3, 3))
+        options: dict[str, Any] = {"traced": True, "tile_size": 20, "algorithm": algorithm}
+        expected = MaxPool(body.double().to(device), **options)
+        split = MaxPool(copy.deepcopy(expected.body), process_group=group, **options)
+        model = DistributedDataParallel(split)
+        torch.manual_seed(100)
+        y = expected(x, lengths=lengths)
+        torch.manual_seed(100 + dist.get_rank(group))  # rank 0's seed gives the masks
+        z = model(x, lengths=lengths)
+        y.square().sum().backward()
+        z.square().sum().backward()
+        torch.testing.assert_close(z, y)
+        _assert_grads_equal(split, expected)
+
+
 def _gpu_mismatch_raises(device: torch.device, group: dist.ProcessGroup) -> None:
     body, x = _body().to(device), _batch()[0].pin_memory()
     first = dist.get_rank(group) == 0
@@ -452,7 +525,13 @@ def _gpu_memory_is_flat(device: torch.device, group: dist.ProcessGroup) -> None:
         assert max(peaks) < 1.1 * min(peaks), peaks
 
 
-_GPU_CASES = [_gpu_gradients, _gpu_autocast_and_compile, _gpu_mismatch_raises, _gpu_memory_is_flat]
+_GPU_CASES = [
+    _gpu_gradients,
+    _gpu_autocast_and_compile,
+    _gpu_dropout,
+    _gpu_mismatch_raises,
+    _gpu_memory_is_flat,
+]
 
 
 def _gpu_worker(rank: int, world_size: int, out_dir: str) -> None:

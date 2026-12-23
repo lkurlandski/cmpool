@@ -50,10 +50,11 @@ class MaxPool(nn.Module):
             check the body with empirical probes instead (see
             `cmpool.functional.max_pool`); `geometry` is then required.
         traced: Run the body as its traced graph instead of calling it.
-            Required for bodies that pad; the graph is a snapshot, as with
-            `torch.jit.trace`, with rough edges cmpool cannot detect (settings
-            changed after construction are ignored; side effects in `forward`
-            run only once). See `cmpool.functional.max_pool` for the full list.
+            Required for bodies that pad and for dropout in train mode; the
+            graph is a snapshot, as with `torch.jit.trace`, with rough edges
+            cmpool cannot detect (settings changed after construction are
+            ignored; side effects in `forward` run only once). See
+            `cmpool.functional.max_pool` for the full list.
         k: None for global max pooling, or the number of largest values to
             keep per channel (sorted descending).
         output_size: None for global pooling, or the adaptive grid size, an

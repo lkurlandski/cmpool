@@ -145,31 +145,38 @@ class MaxPool(nn.Module):
             return_indices=return_indices,
         )
 
-    def stream(self) -> Stream:
+    def stream(self, *, lengths: Tensor | None = None) -> Stream:
         """
-        Start streaming inference over a 1D input that arrives in chunks.
+        Start streaming inference over an input that arrives in chunks along its
+        first spatial dim: pieces of a sequence, rows of images or slices of volumes.
+
+        Args:
+            lengths: Full size of each sample, known before the input arrives:
+                (B,) for 1D or (B, ndim), as in `forward`. None means that all
+                samples are as large as the input that arrives. Required for
+                batches of samples of different sizes and for `output_size`,
+                whose bins depend on the size. With it, `result` raises until
+                the longest sample has arrived in full.
 
         Returns:
             A `cmpool.Stream`: feed it with `stream.update(chunk)`,
             then `stream.result(return_indices=...)` gives what `forward`
-            would on the concatenated chunks. Runs under no_grad.
+            would on the concatenated chunks. Runs under no_grad. Its memory
+            does not depend on the size along the first spatial dim, but grows
+            with the others; fewer tile rows (`tile_size`) shrink it.
 
         Raises:
-            ValueError: For an adaptive grid, whose bins depend on the total
-                length, which a stream only knows at the end, and for a pool
-                with a process_group.
+            ValueError: For `output_size` without `lengths`, malformed `lengths`,
+                or a pool with a process_group.
         """
         _check_no_group(self.process_group)
-        if self.output_size is not None:
-            raise ValueError(
-                "Streaming does not support output_size: the grid bins depend on the total "
-                "length, known only at the end. Run the pool on the whole input instead."
-            )
         return Stream(
             self.body,
             geometry=self.geometry,
             op="max",
             k=self.k,
+            output_size=self.output_size,
+            lengths=lengths,
             strict=self.strict,
             traced=self.traced,
             pad_value=self.pad_value,
@@ -270,9 +277,9 @@ class Reduce(nn.Module):
             process_group=self.process_group,
         )
 
-    def stream(self) -> Stream:
+    def stream(self, *, lengths: Tensor | None = None) -> Stream:
         """
-        Start streaming inference over a 1D input. See `cmpool.MaxPool.stream`.
+        Start streaming inference over an input that arrives in chunks. See `cmpool.MaxPool.stream`.
         """
         _check_no_group(self.process_group)
         return Stream(
@@ -280,6 +287,8 @@ class Reduce(nn.Module):
             geometry=self.geometry,
             op=self.op,
             k=None,
+            output_size=None,
+            lengths=lengths,
             strict=self.strict,
             traced=self.traced,
             pad_value=self.pad_value,

@@ -289,14 +289,47 @@ To also split batches over GPUs, make a group for each set of GPUs that shares a
 ### Streaming Inference
 
 Some inputs are too large even for host memory or arrive a piece at a time, e.g., a file read from
-disk. For 1D inputs, `pool.stream()` takes chunks of any size and produces the same result as
-pooling the whole input. Streaming is for inference only, so it does not compute gradients.
+disk. `pool.stream()` takes chunks of any size and produces the same result as pooling the whole
+input. Streaming is for inference only, so it does not compute gradients.
 
 ```python
 stream = pool.stream()
 for chunk in torch.randn(2, 4, 20_000).split(3000, dim=-1):
     stream.update(chunk)
 features = stream.result()
+```
+
+For images and volumes, the chunks are pieces of the first spatial dimension, i.e., rows of an image
+or slices of a volume, and have to be whole in the other dimensions.
+
+```python
+image_pool = cmpool.MaxPool(torch.nn.Conv2d(3, 8, 5), tile_size=(256, 2048))
+stream = image_pool.stream()
+for rows in torch.randn(1, 3, 1000, 600).split(100, dim=2):  # (B, channels, rows, width)
+    stream.update(rows)
+features = stream.result()
+```
+
+As with whole inputs, pinned chunks are faster. You can reuse a chunk's memory once `update`
+returns.
+
+The stream keeps the input for one row of tiles on the compute device. This doesn't grow with the
+number of rows, but it does grow with their width. For example, the default 2048 tile rows of a
+float32 RGB image that is 100,000 pixels wide take 2.5 GB, and 256 rows take 0.3 GB. A smaller first
+entry in `tile_size` therefore saves memory, but the closer it gets to the receptive field, the more
+input the body has to process twice.
+
+If the samples in a batch have different sizes, or the pool has an `output_size`, pass the full size
+of each sample as `lengths` when you create the stream. `stream.result()` then raises an error until
+the longest sample has arrived in full. Without `lengths`, you can call it at any time to pool the
+input so far.
+
+```python
+grid_pool = cmpool.MaxPool(torch.nn.Conv2d(3, 8, 5), output_size=2)
+stream = grid_pool.stream(lengths=torch.tensor([[1000, 600], [700, 500]]))
+for rows in torch.randn(2, 3, 1000, 600).split(100, dim=2):
+    stream.update(rows)
+features = stream.result()  # (2, 8, 2, 2)
 ```
 
 ### Compiling

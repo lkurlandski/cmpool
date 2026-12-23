@@ -534,3 +534,7 @@ review.
   the longest sample has arrived (for every op, so a truncated source is an error rather than a
   silent partial result); input past it is ignored, as in `forward`. *Why:* bins and masks depend on the sizes, and a
   running max cannot drop a position later.
+- **D96** (Accepted, the maintainer, 2026-12-23): cmpool does not guard against bugs in torch
+  itself. First case: padded, dilated max pools whose windows can hold only padding, for which
+  torch's CPU backward writes out of bounds. *Why:* the same body fails without cmpool, and
+  rejecting it would also block sizes for which it works.

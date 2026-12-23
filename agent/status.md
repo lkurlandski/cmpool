@@ -4,20 +4,22 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Now (2026-12-23): three features on `dev`, not released
 
-All three merged on `dev`, not pushed; no version bump yet. 864 tests pass (thorough profile, GPU,
+All three merged on `dev`; no version bump yet. 864 tests pass (thorough profile, GPU,
 two-GPU NCCL, slow).
 
 - **Attention** (D91): `AttentionPool(C, hidden=, gated=, queries=)`.
 - **Multi-GPU for one input** (D92, D93): `process_group=` on the pools and functionals. 1 to 2
   GPUs: 1.2-2.0x (`demos/benchmarks/results/multi-gpu.jsonl`; single runs, busy machine).
 - **Streaming in 2D/3D** (D94, D95), with `lengths` for grids and ragged batches.
-- **Open (maintainer to decide)**: padded, dilated max pools whose windows can hold only padding
-  (kernel 2; or kernel 3 with `ceil_mode`). Torch returns an out-of-range index, and its CPU
-  backward writes out of bounds (wrong gradients or a crash). Reproduced in plain torch; not
-  checked through cmpool. Proposal: reject such bodies, and report it to PyTorch. The fuzz test
-  leaves them out; `docs/limitations.md` still mentions only kernel 2 and NaN gradients.
+- **Decided (maintainer)**: no defenses in cmpool against torch's own bugs, here padded, dilated
+  max pools whose windows can hold only padding (CPU backward writes out of bounds, may crash).
+  If torch crashes, so may we. The fuzz test keeps leaving them out.
+- Extra check before pushing: a separate random test with its own plain-torch reference (values,
+  indices, parameter and input gradients, streams and their mid-input results). 15,000 cases on
+  the CPU, 1,200 on a GPU, 2,400 on 2-4 gloo ranks and 600 on two GPUs all matched; four faults
+  put in on purpose were all found. Two-GPU float32 training (15 steps) matched one GPU to 7e-6.
 - Not done: 4-GPU benchmark; FSDP bodies are documented as unsupported, not detected.
-- Next: that decision, then release 0.3.0. Score-based selection was passed over for now.
+- Next: release 0.3.0. Score-based selection was passed over for now.
 
 ## Before (2026-12-22): hardening, then a documentation site
 

@@ -441,9 +441,25 @@ class TilePlan:
         return n
 
     def __iter__(self) -> Iterator[Tile]:
+        for band in range(self.grid[0]):
+            yield from self.band(band)
+
+    def band_start(self, band: int) -> int:
+        """
+        Input position along the first dim where the tiles of `band` start.
+        """
+        rest = self.geometry.ndim - 1
+        start = band * self.outputs_per_tile[0]
+        return input_slice(self.geometry, (start, *[0] * rest), (start + 1, *[1] * rest))[0][0]
+
+    def band(self, band: int) -> Iterator[Tile]:
+        """
+        The tiles with index `band` along the first dim, in raster order. They
+        all read the same input rows.
+        """
         num_outputs = self.num_outputs
         per = self.outputs_per_tile
-        for index in itertools.product(*(range(g) for g in self.grid)):
+        for index in itertools.product((band,), *(range(g) for g in self.grid[1:])):
             out_start = tuple(i * t for i, t in zip(index, per, strict=True))
             out_stop = tuple(
                 min(a + t, n) for a, t, n in zip(out_start, per, num_outputs, strict=True)

@@ -213,7 +213,8 @@ def reference_reduce(
         op: "sum", "mean", "logsumexp" or an `AttentionPool`.
 
     Returns:
-        (B, C_out) in the body's output dtype. Carries gradients.
+        (B, C_out), or (B, C_out, Q) for attention with `queries=Q`, in the
+        body's output dtype. Carries gradients.
     """
     values = []
     for _, _, out in _sample_outputs(body, x, lengths, pad_value, geometry):

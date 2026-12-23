@@ -184,7 +184,7 @@ def test_max_pool_with_tying_layers_matches_reference_values(
                     torch.testing.assert_close(at, v[b, c, j], rtol=0, atol=1e-12)
 
 
-_names = st.sampled_from(["sum", "mean", "logsumexp", "attention"])
+_names = st.sampled_from(["sum", "mean", "logsumexp", "attention", "gated"])
 
 
 @given(data=st.data(), ndim=st.sampled_from([1, 2]), name=_names)
@@ -196,8 +196,11 @@ def test_reduce_matches_reference(data: st.DataObject, ndim: int, name: str) -> 
     x, lengths = _inputs(data, geometry, batch=2)
     tile = tuple(data.draw(st.integers(1, 40 if ndim == 1 else 14)) for _ in range(ndim))
     op: ReduceOp = name  # ty: ignore[invalid-assignment]
-    if name == "attention":
-        op = cmpool.AttentionPool(4).double()
+    if name in ("attention", "gated"):
+        options: dict[str, Any] = (
+            {"hidden": 5, "gated": True, "queries": 3} if name == "gated" else {}
+        )
+        op = cmpool.AttentionPool(4, **options).double()
         with torch.no_grad():
             op.query.normal_()
     x.requires_grad_()

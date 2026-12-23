@@ -1,20 +1,22 @@
 """
-Streaming inference: pool a 1D input that arrives in chunks.
+Streaming inference: pool an input that arrives in chunks along its first spatial dim.
 
-The stream assembles full tiles from the chunks, runs the body on each tile as
-soon as it is complete and folds the outputs into a running state (the top-k
-winners, or a reduction partial). Only input not yet covered by a finished
-tile is carried over, so device memory is about one tile whatever the stream's
-length, and the body sees a single input shape.
+The stream collects the input rows of one row of tiles (a band), runs the body
+on each tile of the band as soon as it is complete and folds the outputs into a
+running state (the max-pool winners, or a reduction partial). Only the rows that
+the next band shares are carried over, so device memory does not depend on the
+size along the first dim, and a compiled body sees a single input shape.
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import Any
 from typing import Literal
+from typing import NamedTuple
 from typing import overload
 
 import torch
@@ -22,43 +24,75 @@ from torch import Tensor
 from torch import nn
 
 from cmpool._geometry import Geometry
-from cmpool._geometry import input_extent
-from cmpool._geometry import input_slice
-from cmpool._geometry import outputs_per_tile
+from cmpool._geometry import TilePlan
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import finish
 from cmpool._reductions import merge
 from cmpool._reductions import tile_partial
+from cmpool._tiling import Fill
+from cmpool._tiling import Staging
+from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
+from cmpool._tiling import pad_short
 from cmpool._tiling import prepare
 from cmpool._tiling import resolve_tile_size
-from cmpool._tiling import run_body
+from cmpool._tiling import run_tile
+from cmpool._tiling import valid_output_counts
+from cmpool.functional import _adaptive_bins
+from cmpool.functional import _check_topk
+from cmpool.functional import _grid
+from cmpool.functional import _merge_bin_winners
 from cmpool.functional import _merge_topk
+from cmpool.functional import _tile_bins
 from cmpool.functional import _tile_topk
+from cmpool.functional import _unravel
 
 __all__ = [
     "Stream",
 ]
 
+# Stands in for the size along the first dim while it is unknown. The outputs of
+# a complete band do not depend on it.
+_UNKNOWN = 2**40
+
+
+class _Layout(NamedTuple):
+    """
+    What running a band needs to know about the samples' sizes.
+    """
+
+    plan: TilePlan
+    valid_outputs: Tensor  # (B, ndim) on the compute device
+    fill: Fill | None
+    ends: Tensor | None  # as for `run_tile`
+    bins: list[tuple[Tensor, Tensor]] | None  # `_adaptive_bins`, for a grid
+
 
 class Stream:
     """
-    Inference over a 1D input that arrives in chunks, matching the non-streaming pool.
+    Inference over an input that arrives in chunks, matching the non-streaming pool.
 
     Create one with `cmpool.MaxPool.stream()` or `cmpool.Reduce.stream()`, feed
-    it with `update` and read the pooled result with `result`. Every sample in
-    the batch receives the same chunks' lengths, so all samples have the same
-    length; pool ragged inputs with one stream per sample. Runs under no_grad.
-    1D only; no adaptive grid. Max-pool values come
-    from the search pass, since there is no recompute.
+    it with `update` and read the pooled result with `result`. Chunks are pieces
+    of the input along its first spatial dim (positions in 1D, rows of images,
+    slices of volumes), whole in the other dims. Runs under no_grad. Max-pool
+    values come from the search pass, since there is no recompute.
     The result agrees with the pool's forward on the concatenated input,
     whatever the chunk boundaries, up to floating point rounding.
 
+    Memory: the stream keeps the input rows of one row of tiles on the compute
+    device. That does not grow with the size along the first dim, but does with
+    the sizes of the others, e.g., an image's width. A pool with fewer tile rows
+    (`tile_size=(rows, cols)`) keeps fewer, down to about the receptive field;
+    the closer to it, the more input is run twice.
+
     Args:
         body: The pool's body.
-        geometry: Its (1D) geometry.
-        op: "max" for (top-k) max pooling, else the reduction.
+        geometry: Its geometry.
+        op: "max" for max pooling, else the reduction.
         k: For "max": None for global max, or the number of winners.
+        output_size: For "max": None, or the size of the adaptive grid.
+        lengths: None, or the true size of each sample; see `cmpool.MaxPool.stream`.
         strict, traced, pad_value, tile_size, compile_options: As for the pool.
     """
 
@@ -69,17 +103,15 @@ class Stream:
         geometry: Geometry,
         op: Literal["max"] | ReduceOp,
         k: int | None,
+        output_size: int | Sequence[int] | None,
+        lengths: Tensor | None,
         strict: bool,
         traced: bool,
         pad_value: float | None,
         tile_size: int | Sequence[int] | None,
         compile_options: dict[str, Any] | bool | None,
     ) -> None:
-        if geometry.ndim != 1:
-            raise ValueError(
-                f"Streaming supports 1D bodies only, but this body has {geometry.ndim} spatial "
-                f"dims. Call the pool on the whole input instead."
-            )
+        ndim = geometry.ndim
         self.body = body
         self.geometry = geometry
         self.op = op
@@ -87,24 +119,43 @@ class Stream:
         self.strict = strict
         self.traced = traced
         self.pad_value = pad_value
-        self._per_tile = outputs_per_tile(geometry, resolve_tile_size(geometry, tile_size))
-        self._tile_extent = input_extent(geometry, self._per_tile)[0]
+        self.tile_size = resolve_tile_size(geometry, tile_size)
         self.compile_options = compile_options
+        self._grid = None if output_size is None else _grid(output_size, ndim)
+        if self._grid is not None and lengths is None:
+            raise ValueError(
+                "Streaming with output_size needs lengths, the full size of each sample: the "
+                "grid's bins depend on it. Pass lengths to stream()."
+            )
+        if lengths is not None:
+            # NOTE: a copy, so later changes to the caller's tensor have no effect.
+            lengths = torch.as_tensor(lengths).to(device="cpu", dtype=torch.int64, copy=True)
+            if lengths.dim() == 1 and ndim == 1:
+                lengths = lengths.unsqueeze(1)
+            if lengths.dim() != 2 or lengths.shape[1] != ndim:
+                raise ValueError(
+                    f"Expected lengths of shape {'(B,) or ' if ndim == 1 else ''}(B, {ndim}), "
+                    f"got {tuple(lengths.shape)}."
+                )
+            if bool((lengths < 1).any()):
+                raise ValueError("lengths must be at least 1 in every dim.")
+        self._lengths = lengths  # (B, ndim) int64 on CPU
         # The compute device: the body's, else (set by the first chunk) the input's.
         tensor = next(itertools.chain(body.parameters(), body.buffers()), None)
         self._device = None if tensor is None else tensor.device
-        self._length = 0  # input positions received
-        self._out_start = 0  # first output position of the next tile
-        # (B, C_in, tile_extent) buffer for the next tile; index 0 is input position
-        # `self._in_start(self._out_start)`.
-        self._tile: Tensor | None = None
-        self._filled = 0  # positions of the next tile received so far
-        self._state: tuple[Tensor, ...] | None = None  # running top-k or reduction partial
+        self._length = 0  # input rows received
+        # (B, C_in, rows, *other dims) buffer for the input of the next band of
+        # tiles; row 0 is input row `plan.band_start(self._next)`.
+        self._band: Tensor | None = None
+        self._layout: _Layout | None = None  # set with the buffer, by the first chunk
+        self._next = 0  # index of the next band
+        self._filled = 0  # rows of the next band received so far
+        self._state: tuple[Tensor, ...] | None = None  # running winners or reduction partial
 
     @property
     def length(self) -> int:
         """
-        Number of input positions received so far.
+        Size of the input received so far along its first spatial dim.
         """
         return self._length
 
@@ -113,71 +164,124 @@ class Stream:
         Append the next piece of input and run the body on every tile it completes.
 
         Args:
-            chunk: (B, C_in, t), any t >= 0, on any device (CPU, pinned and
-                memory-mapped included). B and C_in must match earlier chunks.
-                Only the tiles' parts are moved to the compute device.
+            chunk: (B, C_in, t, *other dims), any t >= 0, on any device (CPU,
+                pinned and memory-mapped included). All but t must match the
+                earlier chunks. Its rows are copied to the compute device
+                before `update` returns, so its memory may be reused.
+                Input past the largest of the stream's `lengths` is ignored.
+
+        Raises:
+            ValueError: If the chunk does not match the earlier ones or
+                `lengths`, or a sample is too small (known from the first chunk
+                on for the other dims, and for all dims with `lengths`).
         """
         # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
         self._update(chunk, torch.compiler.is_compiling())
 
     @torch.compiler.disable
     def _update(self, chunk: Tensor, compiling: bool) -> None:
-        if chunk.dim() != 3:
-            raise ValueError(f"Expected a chunk of shape (B, C_in, t), got {tuple(chunk.shape)}.")
-        if self._tile is None:
-            if self._device is None:
-                self._device = chunk.device
-            shape = (*chunk.shape[:2], self._tile_extent)
-            # NOTE: never an inference tensor, so a stream started under
-            # inference_mode can be updated in place outside it.
-            with torch.inference_mode(False):
-                self._tile = torch.empty(shape, dtype=chunk.dtype, device=self._device)
-        tile = self._tile
-        if chunk.shape[:2] != tile.shape[:2] or chunk.dtype != tile.dtype:
+        if self._band is None or self._layout is None:
+            self._start(chunk)
+        band, layout = self._band, self._layout
+        assert band is not None and layout is not None
+        if (
+            chunk.dim() != band.dim()
+            or chunk.shape[:2] != band.shape[:2]
+            or chunk.shape[3:] != band.shape[3:]
+            or chunk.dtype != band.dtype
+        ):
+            shape = ", ".join(map(str, (*band.shape[:2], "t", *band.shape[3:])))
             raise ValueError(
                 f"Chunk of shape {tuple(chunk.shape)} and dtype {chunk.dtype} does not match the "
-                f"stream's (B, C_in) = {tuple(tile.shape[:2])} and dtype {tile.dtype}. Start a "
-                f"new stream for a different batch."
+                f"stream's ({shape}) and dtype {band.dtype}. Start a new stream for a different "
+                f"batch."
             )
-        offset = self._length  # global input position of chunk[..., 0]
+        offset = self._length  # global input row of chunk[:, :, 0]
         self._length += chunk.shape[2]
-        runner = None  # resolved at the first tile this call completes
+        plan = layout.plan
+        runner = None  # resolved at the first band this call completes
         with torch.no_grad():
-            while True:
-                # NOTE: with stride > receptive field, the next tile can start
+            while self._next < plan.grid[0]:
+                # NOTE: with stride > receptive field, the next band can start
                 # past the received input; `need` then skips the gap.
-                need = self._in_start(self._out_start) + self._filled - offset
+                start = plan.band_start(self._next)
+                need = start + self._filled - offset
                 if need >= chunk.shape[2]:
                     break
-                n = min(chunk.shape[2] - need, self._tile_extent - self._filled)
-                # NOTE: a blocking copy, so callers may reuse a (pinned) chunk buffer.
-                tile[:, :, self._filled : self._filled + n].copy_(chunk[:, :, need : need + n])
+                n = min(chunk.shape[2] - need, band.shape[2] - self._filled)
+                _copy_rows(
+                    band[:, :, self._filled : self._filled + n], chunk[:, :, need : need + n]
+                )
                 self._filled += n
-                if self._filled == self._tile_extent:
-                    # The tile's outputs never read past its end, so they are the
-                    # same whether the input ends there or goes on.
-                    runner = runner or self._runner(tile, compiling)
-                    self._state = self._fold(
-                        self._state, runner, tile, self._out_start, None, self._tile_extent
-                    )
-                    self._filled = self._advance(tile, self._out_start, self._filled)
-                    self._out_start += self._per_tile[0]
+                if self._filled == band.shape[2]:
+                    runner = runner or self._runner(band, compiling)
+                    self._state = self._fold(self._state, runner, layout, self._next, band)
+                    # Keep the rows that the next band shares.
+                    self._next += 1
+                    shift = plan.band_start(self._next) - start
+                    self._filled = max(self._filled - shift, 0)
+                    band[:, :, : self._filled] = band[:, :, shift:].clone()
 
-    def _in_start(self, out_start: int) -> int:
+    def _start(self, chunk: Tensor) -> None:
         """
-        Input position of the start of the tile for outputs from `out_start`.
+        Check the first chunk and allocate the band buffer for its sizes.
         """
-        return input_slice(self.geometry, out_start, out_start + 1)[0][0]
+        ndim = self.geometry.ndim
+        if chunk.dim() != ndim + 2:
+            dims = "".join(f", N{d}" for d in range(1, ndim))
+            raise ValueError(
+                f"Expected a chunk of shape (B, C_in, t{dims}), got {tuple(chunk.shape)}."
+            )
+        B, rest = chunk.shape[0], tuple(chunk.shape[3:])
+        if self._lengths is None:
+            shortest = self.geometry.min_size[1:]
+            if self.pad_value is None and any(n < m for n, m in zip(rest, shortest, strict=True)):
+                raise ValueError(
+                    f"Chunk of shape {tuple(chunk.shape)} is too small: the dims after the first "
+                    f"spatial dim need at least {list(shortest)} positions to have an output "
+                    f"position. Pass pad_value to the pool to pad short inputs."
+                )
+            extents = torch.tensor([(_UNKNOWN, *rest)] * B, dtype=torch.int64).view(B, ndim)
+        else:
+            extents = self._lengths
+            if extents.shape[0] != B:
+                raise ValueError(
+                    f"Chunk of shape {tuple(chunk.shape)} has {B} samples, but the stream's "
+                    f"lengths have {extents.shape[0]}."
+                )
+            if bool((extents[:, 1:] > torch.tensor(rest, dtype=torch.int64)).any()):
+                raise ValueError(
+                    f"The stream's lengths exceed the chunk's spatial sizes {list(rest)} after "
+                    f"the first. Chunks must be whole in those dims."
+                )
+        device = chunk.device if self._device is None else self._device
+        layout = self._make_layout(extents, rest, device)
+        # NOTE: never an inference tensor, so a stream started under
+        # inference_mode can be updated in place outside it.
+        with torch.inference_mode(False):
+            shape = (*chunk.shape[:2], layout.plan.tile_input_extent[0], *rest)
+            self._band = torch.empty(shape, dtype=chunk.dtype, device=device)
+        self._layout, self._device = layout, device
 
-    def _advance(self, tile: Tensor, out_start: int, filled: int) -> int:
+    def _make_layout(self, extents: Tensor, rest: tuple[int, ...], device: torch.device) -> _Layout:
         """
-        Move `tile` (outputs from `out_start`, `filled` positions received) on to
-        the next tile in place, keeping the input they share; returns its filled count.
+        The layout for samples of true sizes `extents` (B, ndim) in an input whose
+        dims after the first have sizes `rest`. Raises if a sample is too small.
         """
-        shift = self._in_start(out_start + self._per_tile[0]) - self._in_start(out_start)
-        keep = max(filled - shift, 0)
-        tile[:, :, :keep] = tile[:, :, shift : shift + keep].clone()
-        return keep
+        geometry = self.geometry
+        rows = int(extents[:, 0].max()) if extents.shape[0] else 0
+        extents, fill = pad_short(geometry, extents, (rows, *rest), self.pad_value, device)
+        if self.op == "max":
+            _check_topk(geometry, extents, self.k)
+        size = tuple(max(n, m) for n, m in zip((rows, *rest), geometry.min_size, strict=True))
+        valid_outputs = valid_output_counts(geometry, extents, device)
+        return _Layout(
+            plan=TilePlan(geometry, size, self.tile_size),
+            valid_outputs=valid_outputs,
+            fill=fill,
+            ends=extents.to(device) if self.traced else None,
+            bins=None if self._grid is None else _adaptive_bins(valid_outputs, self._grid),
+        )
 
     @overload
     def result(self, *, return_indices: Literal[False] = False) -> Tensor: ...
@@ -190,22 +294,23 @@ class Stream:
 
     def result(self, *, return_indices: bool = False) -> Tensor | tuple[Tensor, Tensor]:
         """
-        Pool all input received so far. The stream can keep receiving input afterwards.
+        Pool the input received so far. Without `lengths`, this also works in the
+        middle of the input: the stream can keep receiving input afterwards.
 
         Args:
             return_indices: For max pooling, also return the winners' global
                 output positions.
 
         Returns:
-            As the pool's forward on the concatenated chunks (with
-            `lengths=None`): values (B, C_out) or (B, C_out, k), plus int64
-            indices (B, C_out[, k], 1) if `return_indices`; for a reduction,
-            (B, C_out) in at least float32. On the compute device.
+            As the pool's forward on the concatenated chunks, with the stream's
+            `lengths`: the values, (B, C_out, Q) for attention with `queries=Q`,
+            plus int64 indices if `return_indices`. On the compute device.
 
         Raises:
-            ValueError: If no input was received, the input is shorter than
-                `geometry.min_size` and `pad_value` is None, it has fewer than
-                `k` output positions, or `return_indices` is set for a
+            ValueError: If no input was received, or less than the stream's
+                `lengths` declare; if the input is shorter than
+                `geometry.min_size` and `pad_value` is None, or has fewer than
+                `k` output positions; or if `return_indices` is set for a
                 reduction.
         """
         return self._result(return_indices, torch.compiler.is_compiling())
@@ -214,63 +319,55 @@ class Stream:
     def _result(self, return_indices: bool, compiling: bool) -> Tensor | tuple[Tensor, Tensor]:
         if return_indices and self.op != "max":
             raise ValueError("return_indices is only available for max pooling streams.")
-        if self._tile is None:
+        band, layout = self._band, self._layout
+        if band is None or layout is None:
             raise ValueError("The stream has received no input. Call update() first.")
-        min_size = self.geometry.min_size[0]
-        if self._length < min_size and self.pad_value is None:
+        if self._lengths is None:
+            size = (self._length, *band.shape[3:])
+            extents = torch.tensor([size] * band.shape[0], dtype=torch.int64).view(-1, len(size))
+            layout = self._make_layout(extents, size[1:], band.device)
+        elif self._length < (declared := int(self._lengths[:, 0].max())):
             raise ValueError(
-                f"The stream has {self._length} input positions, fewer than {min_size}, the "
-                f"shortest input with an output position. Pass pad_value to the pool to pad "
-                f"short inputs."
-            )
-        length = max(self._length, min_size)  # padded up with pad_value
-        num_outputs = self.geometry.num_outputs(length)[0]
-        topk = 1 if self.k is None else self.k
-        if self.op == "max" and num_outputs < topk:
-            raise ValueError(
-                f"The stream has {num_outputs} output positions, but k={self.k}. Feed more "
-                f"input, or lower k."
+                f"The stream has received {self._length} of the {declared} input positions along "
+                f"the first spatial dim that its lengths declare. Feed it the rest first."
             )
 
-        state = self._state
-        # The last, partial tiles (more than one when a body pads its end by more
-        # than the stride). Input past the end is padding: it reads as pad_value
-        # (which matters only for an input shorter than min_size), and outputs
-        # past the end are masked.
-        last = self._tile.clone()
-        runner = None
-        filled, out_start = self._filled, self._out_start
-        while num_outputs > out_start:
-            last[:, :, filled:] = 0 if self.pad_value is None else self.pad_value
-            end = length - self._in_start(out_start)
-            with torch.no_grad():
-                runner = runner or self._runner(last, compiling)
-                state = self._fold(state, runner, last, out_start, num_outputs, end)
-            filled = self._advance(last, out_start, filled)
-            out_start += self._per_tile[0]
-        assert state is not None
-
-        if self.op != "max":
-            B = self._tile.shape[0]
-            counts = torch.full((B,), num_outputs, dtype=torch.int64, device=self._device)
-            with torch.no_grad():
-                return finish(self.op, state, counts)
-        values, positions = state
-        indices = positions.unsqueeze(-1)  # (B, C_out, k, 1)
-        if self.k is None:
+        state, plan = self._state, layout.plan
+        # The last, incomplete bands (more than one when a body pads its end by
+        # more than the stride). `run_tile` pads their missing rows.
+        start, runner = plan.band_start(self._next), None
+        with torch.no_grad():
+            for index in range(self._next, plan.grid[0]):
+                received = band[:, :, : self._filled]
+                runner = runner or self._runner(received, compiling)
+                rows = received[:, :, plan.band_start(index) - start :]
+                state = self._fold(state, runner, layout, index, rows)
+            assert state is not None
+            if self.op != "max":
+                return finish(self.op, state, layout.valid_outputs.prod(dim=1))
+        values, flat = state
+        indices = torch.stack(_unravel(flat, plan.num_outputs), dim=-1)  # (B, C_out, K, ndim)
+        if self._grid is not None:
+            B, C_out = values.shape[:2]
+            values = values.view(B, C_out, *self._grid)
+            indices = indices.view(B, C_out, *self._grid, -1)
+        elif self.k is None:
             values, indices = values.squeeze(2), indices.squeeze(2)
         if return_indices:
             return values, indices
         return values
 
-    def _runner(self, xt: Tensor, compiling: bool) -> tuple[nn.Module, Callable[..., Tensor]]:
+    def _runner(self, x: Tensor, compiling: bool) -> tuple[nn.Module, Callable[..., Tensor]]:
         """
         What to run on the tiles: the body or its traced graph, and the function
         that runs it (compiled or not). Resolved once per `update` or `result`
         call, as the pool does once per forward: the body may change in between.
+        `x` is received input, for the probes that `strict=False` needs.
         """
+        # NOTE: `x` may be shorter than the body needs (the stream checks the
+        # sizes itself), so any pad_value does here.
         _, _, _, _, graph = prepare(
-            self.body, xt, self.geometry, self.strict, self.traced, None, None
+            self.body, x, self.geometry, self.strict, self.traced, None, pad_value=0.0
         )
         target = self.body if graph is None else graph  # see functional._max_pool
         return target, body_runner(target, self.compile_options, compiling)
@@ -279,34 +376,55 @@ class Stream:
         self,
         state: tuple[Tensor, ...] | None,
         runner: tuple[nn.Module, Callable[..., Tensor]],
-        xt: Tensor,
-        out_start: int,
-        num_outputs: int | None,
-        end: int,
+        layout: _Layout,
+        index: int,
+        rows: Tensor,
     ) -> tuple[Tensor, ...]:
         """
-        Run the body on the full tile `xt` for the outputs from `out_start` and
-        fold them into `state`. Outputs at or past `num_outputs` (None: no
-        limit) are left out; `end` is the input's end relative to the tile.
+        Run the body on each tile of band `index` and fold the outputs into
+        `state`. `rows` is the received input from the band's first row on.
         """
         target, run = runner
-        B = xt.shape[0]
-        ends = None
-        if self.traced:
-            ends = torch.full((B, 1), end, dtype=torch.int64, device=self._device)
-        # NOTE: a copy, because the body may write to its input in place, and the
-        # next tile keeps part of this one.
-        y = run_body(run, target, xt.clone(), self.geometry, ends)
-        offset = out_start - self._in_start(out_start) // self.geometry.stride[0]
-        y = y[:, :, offset : offset + self._per_tile[0]]
-        positions = out_start + torch.arange(self._per_tile[0], device=self._device)
-        invalid = torch.zeros(B, self._per_tile[0], dtype=torch.bool, device=self._device)
-        if num_outputs is not None:
-            invalid |= positions >= num_outputs  # (B, P)
-        if self.op == "max":
-            best = None if state is None else (state[0], state[1])
-            k = 1 if self.k is None else self.k
-            found = _tile_topk(y, (out_start,), invalid, k, (1,))
-            return found if best is None else _merge_topk(best, found, k)
-        partial = tile_partial(self.op, y.flatten(2), invalid)
-        return partial if state is None else merge(self.op, [state, partial])
+        plan, valid_outputs, fill, ends, bins = layout
+        # Raster-order strides over the output grid, for tie-breaking across
+        # tiles: they do not involve the size along the first dim.
+        num_outputs = plan.num_outputs
+        raster = tuple(math.prod(num_outputs[d + 1 :]) for d in range(len(num_outputs)))
+        staging = Staging(rows.device)
+        for tile in plan.band(index):
+            box = (slice(0, tile.in_stop[0] - tile.in_start[0]),
+                   *map(slice, tile.in_start[1:], tile.in_stop[1:]))  # fmt: skip
+            # NOTE: `run_tile` copies its input before the body, which may write to
+            # it in place, sees it: neighboring tiles read parts of the same rows.
+            xt = rows[(slice(None), slice(None), *box)]
+            y = run_tile(run, target, rows, plan, tile, fill, ends, staging, xt)
+            if bins is not None:
+                found = _tile_bins(y, tile.out_start, bins, raster)
+                state = found if state is None else _merge_bin_winners(state, found)
+                continue
+            invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
+            if self.op == "max":
+                k = 1 if self.k is None else self.k
+                found = _tile_topk(y, tile.out_start, invalid, k, raster)
+                state = found if state is None else _merge_topk(state, found, k)
+            else:
+                found = tile_partial(self.op, y.flatten(2), invalid.flatten(1))
+                state = found if state is None else merge(self.op, [state, found])
+        assert state is not None
+        return state
+
+
+def _copy_rows(target: Tensor, rows: Tensor) -> None:
+    """
+    Copy `rows` (B, C_in, n, *other dims) into `target`, without returning before
+    the copy is done, so that callers may reuse a (pinned) chunk buffer.
+    """
+    if rows.is_contiguous() or rows.device == target.device or not rows.is_pinned():
+        target.copy_(rows)
+        return
+    # NOTE: a chunk cut at a band's edge is contiguous only per channel. Torch
+    # copies such a tensor to another device through a temporary, unpinned host
+    # copy, which took several times as long in 2D. From memory that is not pinned,
+    # copying per channel was no faster in 2D and slower in 1D.
+    for part, source in zip(target.flatten(0, 1), rows.flatten(0, 1), strict=True):
+        part.copy_(source)

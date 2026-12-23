@@ -95,6 +95,15 @@ def test_reduce_module_registers_attention_pool() -> None:
     assert "AttentionPool(channels=3)" in repr(pool)
 
 
+def test_reduce_module_with_several_queries() -> None:
+    pool = Reduce(_body(), op=AttentionPool(3, hidden=5, gated=True, queries=4).double())
+    op_keys = {k for k in pool.state_dict() if k.startswith("op.")}
+    assert op_keys == {
+        "op.query", "op.tanh.weight", "op.tanh.bias", "op.gate.weight", "op.gate.bias"
+    }  # fmt: skip
+    assert pool(torch.randn(2, 2, 50, dtype=torch.float64)).shape == (2, 3, 4)
+
+
 def test_reduce_module_rejects_bad_op_at_construction() -> None:
     with pytest.raises(ValueError, match="op must be one of"):
         Reduce(_body(), op="max")  # ty: ignore[invalid-argument-type]

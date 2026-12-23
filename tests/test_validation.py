@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import torch
 from torch import Tensor
@@ -67,10 +69,13 @@ def test_verify_accepts_top_k_pool() -> None:
     assert report.max_value_err < 1e-12 and report.max_grad_err < 1e-12
 
 
-@pytest.mark.parametrize("op", ["sum", "mean", "logsumexp", "attention"])
+@pytest.mark.parametrize("op", ["sum", "mean", "logsumexp", "attention", "gated"])
 def test_verify_accepts_reduce(op) -> None:
-    if op == "attention":
-        op = AttentionPool(3).double()
+    if op in ("attention", "gated"):
+        options: dict[str, Any] = (
+            {"hidden": 5, "gated": True, "queries": 3} if op == "gated" else {}
+        )
+        op = AttentionPool(3, **options).double()
         with torch.no_grad():
             op.query.normal_()
     pool = Reduce(_body(), op=op, tile_size=20, pad_value=0.0)

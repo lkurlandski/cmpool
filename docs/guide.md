@@ -83,9 +83,27 @@ number of channels the body produces.
 | `Reduce(body, op="sum")` | `(B, C)` | Sum over every position |
 | `Reduce(body, op="logsumexp")` | `(B, C)` | Logsumexp over every position, a smooth maximum |
 | `Reduce(body, op=cmpool.AttentionPool(C))` | `(B, C)` | Average weighted by learned attention |
+| `Reduce(body, op=cmpool.AttentionPool(C, queries=4))` | `(B, C, 4)` | Four such averages |
 
 By default, `cmpool.MaxPool` can use a lot of memory if the body has many channels and a large
 receptive field. If so, pass `algorithm="tiles"` to train it the way `cmpool.Reduce` does.
+
+### Attention Pooling
+
+`cmpool.AttentionPool` scores every position, turns the scores into weights with a softmax, and
+averages the body's outputs with those weights. By default, the score is a dot product with one
+learned query. Two options make it more expressive, and they can be combined:
+
+- `hidden=128` computes the scores with a small network, a tanh layer 128 wide. Add `gated=True` to
+  multiply that layer by a sigmoid gate. These are the attention and gated attention of
+  [Ilse et al.](https://arxiv.org/abs/1802.04712), often used in multiple instance learning.
+- `queries=4` learns four sets of weights and returns one average for each.
+
+```python
+attention = cmpool.AttentionPool(64, hidden=128, gated=True, queries=4)
+pool = cmpool.Reduce(body, op=attention)  # (B, 64, 4)
+model = nn.Sequential(pool, nn.Flatten(), nn.Linear(64 * 4, 2))
+```
 
 ## Options
 
@@ -101,6 +119,7 @@ create it.
 | `strict=` | `True` | `False` allows ops the analysis can't follow, checked by probes |
 | `algorithm=` | `"windows"` | `"tiles"` for bodies whose winner windows don't fit (max only) |
 | `compile_options=` | `None` | Options for compiling the body, or `False` |
+| `process_group=` | `None` | Split the tiles of each input over several GPUs |
 
 The default tile size is 2^20 input elements in 1D, 2048^2 in 2D, and 384^3 in 3D. The
 [benchmarks](benchmarks.md#tile-size) show how other sizes compare.
@@ -233,17 +252,84 @@ Pin the input (or use a `DataLoader` with `pin_memory=True`) so that `cmpool` ca
 straight from it. Otherwise, `cmpool` gathers each piece on the CPU first, which is slower, and warns
 you. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
 
+### Several GPUs for One Input
+
+`DistributedDataParallel` speeds up training by giving each GPU different samples, which doesn't
+help if you only have one huge sample. Pass a `process_group` to split the tiles of each input over
+its GPUs instead. As usual with `torch.distributed`, run one process per GPU, e.g., with `torchrun`.
+
+```py
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
+
+dist.init_process_group("nccl")
+device = dist.get_rank() % torch.cuda.device_count()
+torch.cuda.set_device(device)
+
+pool = cmpool.MaxPool(body, process_group=dist.group.WORLD)
+model = DistributedDataParallel(nn.Sequential(pool, head).to(device))
+loss = loss_fn(model(x), y)
+loss.backward()
+```
+
+Every process must pass the same whole input. Each runs only its share of the tiles, but they all
+get the full result, so the head and the loss need no changes. This saves time rather than memory.
+
+Gradients are correct once averaged over the processes. `DistributedDataParallel` does so for
+parameters. Without it, or if you need the gradient of the input itself, average them yourself.
+
+Each process that pins the input holds its own copy of it in host memory. To share one copy, load it
+from a memory-mapped file, e.g., with `torch.from_file(..., shared=True)`. This is slower, because
+memory-mapped inputs aren't pinned. `torchrun` also limits each process to one CPU thread, so
+set `OMP_NUM_THREADS` to a larger number.
+
+To also split batches over GPUs, make a group for each set of GPUs that shares a sample with
+`dist.new_group`, and let `DistributedDataParallel` use all of them.
+
 ### Streaming Inference
 
 Some inputs are too large even for host memory or arrive a piece at a time, e.g., a file read from
-disk. For 1D inputs, `pool.stream()` takes chunks of any size and produces the same result as
-pooling the whole input. Streaming is for inference only, so it does not compute gradients.
+disk. `pool.stream()` takes chunks of any size and produces the same result as pooling the whole
+input. Streaming is for inference only, so it does not compute gradients.
 
 ```python
 stream = pool.stream()
 for chunk in torch.randn(2, 4, 20_000).split(3000, dim=-1):
     stream.update(chunk)
 features = stream.result()
+```
+
+For images and volumes, the chunks are pieces of the first spatial dimension, i.e., rows of an image
+or slices of a volume, and have to be whole in the other dimensions.
+
+```python
+image_pool = cmpool.MaxPool(torch.nn.Conv2d(3, 8, 5), tile_size=(256, 2048))
+stream = image_pool.stream()
+for rows in torch.randn(1, 3, 1000, 600).split(100, dim=2):  # (B, channels, rows, width)
+    stream.update(rows)
+features = stream.result()
+```
+
+As with whole inputs, pinned chunks are faster. You can reuse a chunk's memory once `update`
+returns.
+
+The stream keeps the input for one row of tiles on the compute device. This doesn't grow with the
+number of rows, but it does grow with their width. For example, the default 2048 tile rows of a
+float32 RGB image that is 100,000 pixels wide take 2.5 GB, and 256 rows take 0.3 GB. A smaller first
+entry in `tile_size` therefore saves memory, but the closer it gets to the receptive field, the more
+input the body has to process twice.
+
+If the samples in a batch have different sizes, or the pool has an `output_size`, pass the full size
+of each sample as `lengths` when you create the stream. `stream.result()` then raises an error until
+the longest sample has arrived in full. Without `lengths`, you can call it at any time to pool the
+input so far.
+
+```python
+grid_pool = cmpool.MaxPool(torch.nn.Conv2d(3, 8, 5), output_size=2)
+stream = grid_pool.stream(lengths=torch.tensor([[1000, 600], [700, 500]]))
+for rows in torch.randn(2, 3, 1000, 600).split(100, dim=2):
+    stream.update(rows)
+features = stream.result()  # (2, 8, 2, 2)
 ```
 
 ### Compiling

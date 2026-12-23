@@ -12,6 +12,7 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   pooling, especially in lower precision.
 - `cmpool.Reduce` returns float32 even if the body outputs lower precision. This is intentional to
   avoid losing precision when combining tiles.
+- Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
 - Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and
@@ -20,6 +21,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   float16, ran at about half speed in our benchmarks.
 - A padded max pool with a kernel size of 2 and a dilation above 1 can produce NaN gradients when
   the samples in a batch have different sizes, because some of its windows hold only padding.
+- With a `process_group`, a process that crashes, runs out of memory, or skips the forward or
+  backward pass leaves the others waiting until the group's timeout. A pool with a `process_group`
+  can't be copied with `copy.deepcopy` or pickled whole, but its `state_dict` can.
 
 ## Danger Zone
 
@@ -33,6 +37,10 @@ These danger zones encompass behavior that can produce incorrect results.
   like constants to `cmpool`, but `check` catches them.
 - Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
   `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
+- Passing different inputs of the same shape, or using different parameters, on the processes of a
+  `process_group`. `cmpool` compares shapes and settings, but not values.
+- Using a `process_group` without averaging the gradients over its processes, which
+  `DistributedDataParallel` does for parameters, but not for the input.
 
 ## Unsupported Bodies
 
@@ -50,4 +58,17 @@ These danger zones encompass behavior that can produce incorrect results.
   doesn't know. If they are local, declare them with [`@cmpool.local`](guide.md#opaque-layers) or
   pass `strict=False`.
 
-Streaming works only for 1D inputs and doesn't support `output_size`.
+With a `process_group`, bodies wrapped in `FullyShardedDataParallel` aren't supported. Neither are
+second-order gradients, except for `cmpool.MaxPool` with `algorithm="windows"`.
+
+## Streaming
+
+- Chunks are pieces of the first spatial dimension, e.g., rows of an image. Streaming along another
+  dimension, or tiles in any order, isn't supported.
+- The memory of a stream grows with the other dimensions, e.g., the width of an image. Use fewer tile
+  rows, e.g., `tile_size=(256, 2048)`, to reduce it. The limit is about the receptive field.
+- Batches of samples of different sizes and pools with an `output_size` need every sample's full size
+  up front, as `pool.stream(lengths=...)`.
+- Without `lengths`, `cmpool` can't tell whether the input is complete, so `result` pools whatever has
+  arrived.
+- A pool with a `process_group` can't stream.

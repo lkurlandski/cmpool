@@ -23,6 +23,7 @@ from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
 
+from cmpool import MaxPool
 from cmpool import Reduce
 from cmpool._analysis import analyze
 from cmpool._geometry import Geometry
@@ -295,8 +296,9 @@ class _Program:
         p = self.number(0, k // 2) if self.padded else 0
         ceil = self.padded and self.draw(st.booleans())
         if self.draw(st.booleans()):
-            # Not with k = 2: a window can then hold only padding (NaN gradients, documented).
-            d = self.pick([1, 1, 2]) if k == 3 else 1
+            # Not with k = 2 or ceil_mode: a window can then hold only padding, and torch's own
+            # backward on the CPU writes out of bounds for it (wrong gradients or a crash).
+            d = self.pick([1, 1, 2]) if k == 3 and not ceil else 1
             self.add(f"F.max_pool{n}d({h}, {k}, {s}, {p}, {d}, ceil_mode={ceil})", axes)
         else:
             include = self.draw(st.booleans())
@@ -466,13 +468,16 @@ def test_random_body_is_rejected_or_matches_reference(
     _assert_same(got, want_sum)
     for a, b in itertools.zip_longest(_grads(body, x, got), sum_grads):
         _assert_same(a, b)
-    if ndim == 1 and tile[0] < x.shape[2]:
-        whole = x.detach()
-        pool = Reduce(body, op="sum", tile_size=tile, traced=traced, geometry=g)
-        stream = pool.stream()
-        for chunk in whole.split(data.draw(st.integers(1, 12)), dim=-1):
-            stream.update(chunk)
-        _assert_same(stream.result(), reference_reduce(body, whole.clone(), op="sum", geometry=g))
+    chunk = data.draw(st.integers(1, 12))
+    note(f"stream chunks of {chunk}")
+    for pool, want in (
+        (Reduce(body, op="sum", tile_size=tile, traced=traced, geometry=g), want_sum),
+        (MaxPool(body, tile_size=tile, traced=traced, geometry=g), want_max),
+    ):
+        stream = pool.stream(lengths=lengths)
+        for rows in x.detach().clone().split(chunk, dim=2):
+            stream.update(rows)
+        _assert_same(stream.result(), want)
     for algorithm in ("windows", "tiles"):
         got = max_pool(body, x * 1, algorithm=algorithm, **options)
         _assert_same(got, want_max)

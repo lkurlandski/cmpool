@@ -501,3 +501,7 @@ review.
   blobhoard (Sphinx, MyST, furo, GitHub Pages) with a guide, how it works, limitations,
   benchmarks and the API reference; the README keeps the pitch, a short performance table,
   install, quick start and links. *Why:* the README had become the manual.
+- **D90** (Accepted, the maintainer, 2026-12-23): releases are made by a short shell script that
+  checks out `main` in place, `release/publish.sh`, instead of blobhoard's `publish.py` with a
+  second worktree. *Why:* no extra directory next to the project, and far less code; the guard runs
+  first, so the working tree leaves `dev` only for about a second.

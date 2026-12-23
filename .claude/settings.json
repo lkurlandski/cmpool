@@ -19,7 +19,7 @@
       "Bash(git log:*)"
     ],
     "ask": [
-      "Bash(uv run python release/publish.py:*)",
+      "Bash(release/publish.sh:*)",
       "Bash(git push:*)"
     ]
   },

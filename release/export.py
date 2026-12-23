@@ -111,7 +111,7 @@ def export(dest: Path, *, force: bool = False, repo: Path = REPO) -> list[str]:
     dest = dest.resolve()
     if dest == repo or repo in dest.parents:
         raise SystemExit(
-            "export destination must be outside the repository (e.g. a sibling worktree)"
+            "export destination must be outside the repository"
         )
     if dest.exists() and any(p.name != ".git" for p in dest.iterdir()):
         if not force:

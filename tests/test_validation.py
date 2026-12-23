@@ -256,3 +256,28 @@ def test_non_strict_accepts_reshape_that_uses_the_size() -> None:
     with pytest.warns(UserWarning, match="reshapes") as record:
         MaxPool(_SplitChannels(), geometry=_GEOMETRY, strict=False)
     assert "strict=False and geometry=" not in str(record[0].message)
+
+
+def test_checks_leave_the_input_alone():
+    """Also if the body writes to its input, which the pool itself allows."""
+    body = nn.Sequential(nn.ReLU(inplace=True), nn.Conv1d(4, 4, 3, dtype=torch.float64))
+    pool = MaxPool(body, tile_size=8)
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    before = x.clone()
+    pool.check(x)
+    assert verify(pool, x).ok
+    assert verify(pool, x.clone().requires_grad_()).ok
+    assert torch.equal(x, before)
+
+
+def test_probe_accepts_a_body_that_scales_its_input_in_place():
+    class Body(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv1d(4, 4, 3, dtype=torch.float64)
+
+        def forward(self, x):
+            return self.conv(x.mul_(2))
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    MaxPool(Body()).check(x)

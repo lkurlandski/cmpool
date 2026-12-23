@@ -71,10 +71,11 @@ def _sample_outputs(
         raise ValueError("pad_value requires geometry.")
     extents = normalize_lengths(lengths, x)
     ndim = extents.shape[1]
-    device = next(body.parameters(), x).device
+    device = next(itertools.chain(body.parameters(), body.buffers()), x).device
     for b in range(x.shape[0]):
         extent = extents[b].tolist()
-        xb = x[(slice(b, b + 1), slice(None), *(slice(0, n) for n in extent))].to(device)
+        xb = x[(slice(b, b + 1), slice(None), *(slice(0, n) for n in extent))]
+        xb = xb.to(device, copy=True)  # the body may write to its input
 
         if geometry is not None:
             short = [max(0, m - n) for m, n in zip(geometry.min_size, extent, strict=True)]

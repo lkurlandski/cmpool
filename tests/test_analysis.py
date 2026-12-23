@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import operator
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from torch.nn import functional as F
 import cmpool
 import cmpool.functional
 from cmpool import Geometry
+from cmpool import MaxPool
 from cmpool._analysis import analyze
 from cmpool._analysis import refresh
 from cmpool._geometry import compose
@@ -891,3 +893,87 @@ def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
     with torch.no_grad():
         functional.get_parameter("w").add_(1)  # in place: the graph sees it
     assert refresh(functional, fresh) is fresh
+
+
+################################################################################
+# Tracing: swapped parameters, inference mode, threads
+################################################################################
+
+
+class _Scaled(nn.Module):
+    """Uses a parameter of its own, not only layers that do."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(4, 4, 3, padding=1, dtype=torch.float64)
+        self.scale = nn.Parameter(torch.randn(4, 1, dtype=torch.float64))
+
+    def forward(self, x):
+        return self.conv(x) * self.scale
+
+
+def test_functional_call_uses_the_parameters_it_is_given():
+    torch.manual_seed(0)
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = _Scaled()
+    pool = MaxPool(body, traced=True, tile_size=8)
+    for _ in range(3):
+        new = {name: torch.randn_like(p) for name, p in body.named_parameters()}
+        got = torch.func.functional_call(pool, {f"body.{k}": v for k, v in new.items()}, (x,))
+        want = torch.func.functional_call(body, new, (x,)).amax(2)
+        torch.testing.assert_close(got, want)
+        torch.testing.assert_close(pool(x), body(x).amax(2))  # its own parameters again
+
+
+def test_pool_made_in_inference_mode_can_train():
+    class Body(_Scaled):
+        def forward(self, x):
+            return super().forward(x) * torch.tensor([[1.0], [2.0], [3.0], [4.0]])
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = Body()
+    with torch.inference_mode():
+        pool = MaxPool(body, traced=True, tile_size=8)
+        pool(x)
+    params = list(body.parameters())
+    got = torch.autograd.grad(pool(x).sum(), params)
+    want = torch.autograd.grad(body(x).amax(2).sum(), params)
+    for a, b in zip(got, want, strict=True):
+        torch.testing.assert_close(a, b)
+
+
+def test_pools_made_and_run_in_several_threads():
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    shared = _Scaled()
+
+    def work(_: int) -> None:
+        for body in (_Scaled(), shared):
+            pool = MaxPool(body, traced=True, tile_size=8)
+            torch.testing.assert_close(pool(x), body(x).amax(2))
+
+    call = nn.Module.__call__
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(work, range(40)))
+    assert nn.Module.__call__ is call  # tracing left nothing behind
+
+
+def test_matmul_with_the_matrix_as_a_keyword():
+    class Body(_Scaled):
+        def forward(self, x):
+            return torch.matmul(self.conv(x).mT, other=self.scale.mT * self.scale).mT
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = Body()
+    pool = MaxPool(body, traced=True, tile_size=8)
+    torch.testing.assert_close(pool(x), body(x).amax(2))
+
+
+def test_linear_with_a_vector_drops_the_last_axis():
+    class Body(_Scaled):
+        def forward(self, x):
+            return F.linear(self.conv(x).mT, self.scale[:, 0]).unsqueeze(1)
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = Body()
+    pool = MaxPool(body, traced=True, tile_size=8)
+    torch.testing.assert_close(pool(x), body(x).amax(2))

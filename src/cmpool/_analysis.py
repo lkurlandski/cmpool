@@ -25,6 +25,7 @@ import builtins
 import itertools
 import operator
 import os
+import threading
 import traceback
 import warnings
 import weakref
@@ -237,34 +238,10 @@ def analyze(
             "combined with strict=False."
         )
     cached = _ANALYSES.setdefault(body, {})
-    if ndim not in cached:
-        root = _Root(body)
-        tracer = _Tracer()
-        try:
-            with _ReadOnlyState(body):
-                graph = tracer.trace(root)
-        except _StateWrite:
-            raise
-        except Exception as error:
-            problem = f"torch.fx could not trace the body, so it cannot be analyzed: {error}"
-            cached[ndim] = _Unproven(
-                f"{problem}\nMake its forward traceable (no Python control flow on tensor values "
-                f"or shapes), or wrap the untraceable part in a module declared with "
-                f"@cmpool.local, or pass strict=False and geometry= to rely on probes.",
-                problem,
-            )
-        else:
-            inferred = _infer_ndim(root, graph) if ndim is None else ndim
-            if inferred not in cached:
-                try:
-                    with _ReadOnlyState(body):
-                        found = _Interpreter(root, inferred).run(graph)
-                except _Unproven as error:
-                    cached[inferred] = error
-                else:
-                    graph_module = _masked_graph(root, graph)
-                    cached[inferred] = replace(found, graph=graph_module, refs=tracer.refs())
-            cached[ndim] = cached[inferred]
+    # NOTE: not in inference mode: tensors that forward makes from constants become part of
+    # the graph, and inference tensors could not be used in training later.
+    with _TRACING, torch.inference_mode(False):
+        _trace_and_interpret(body, ndim, cached)
     analysis = cached[ndim]
     if isinstance(analysis, _Unproven):
         if strict:
@@ -305,13 +282,56 @@ def analyze(
             f"runs the body as its traced graph, which applies the padding at each sample's "
             f"real end. Pass traced=True to the pool (and read its rules), or use padding=0."
         )
-    if traced and body not in _CONTRACT_CHECKED:
-        _check_contract(body)
-        _CONTRACT_CHECKED.add(body)
+    if traced:
+        with _TRACING, torch.inference_mode(False):
+            if body not in _CONTRACT_CHECKED:
+                _check_contract(body)
+                _CONTRACT_CHECKED.add(body)
     return analysis
 
 
+def _trace_and_interpret(
+    body: nn.Module, ndim: int | None, cached: dict[int | None, Analysis | _Unproven]
+) -> None:
+    """
+    Fill in `cached[ndim]`, and the entry for the inferred ndim if `ndim` is None.
+    """
+    if ndim in cached:
+        return
+    root = _Root(body)
+    tracer = _Tracer()
+    try:
+        with _ReadOnlyState(body):
+            graph = tracer.trace(root)
+    except _StateWrite:
+        raise
+    except Exception as error:
+        problem = f"torch.fx could not trace the body, so it cannot be analyzed: {error}"
+        cached[ndim] = _Unproven(
+            f"{problem}\nMake its forward traceable (no Python control flow on tensor values "
+            f"or shapes), or wrap the untraceable part in a module declared with "
+            f"@cmpool.local, or pass strict=False and geometry= to rely on probes.",
+            problem,
+        )
+    else:
+        inferred = _infer_ndim(root, graph) if ndim is None else ndim
+        if inferred not in cached:
+            try:
+                with _ReadOnlyState(body):
+                    found = _Interpreter(root, inferred).run(graph)
+            except _Unproven as error:
+                cached[inferred] = error
+            else:
+                graph_module = _masked_graph(root, graph)
+                cached[inferred] = replace(found, graph=graph_module, refs=tracer.refs())
+        cached[ndim] = cached[inferred]
+
+
 _CONTRACT_CHECKED: weakref.WeakSet[nn.Module] = weakref.WeakSet()
+
+# While fx traces, it replaces nn.Module.__call__ and __getattr__ for the whole process, and
+# two traces at once would leave them replaced for good. `_Tracer` ignores other threads.
+_TRACING = threading.RLock()
 
 
 def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
@@ -577,6 +597,7 @@ class _Tracer(fx.Tracer):
         super().__init__()
         self._path = ""
         self._refs: dict[str, tuple[str, weakref.ref, Any]] = {}
+        self._thread = threading.get_ident()
 
     def refs(self) -> tuple[tuple[str, weakref.ref, Any], ...]:
         return tuple(self._refs.values())
@@ -584,7 +605,23 @@ class _Tracer(fx.Tracer):
     def is_leaf_module(self, m: nn.Module, module_qualified_name: str) -> bool:
         return _declared(m) is not None or super().is_leaf_module(m, module_qualified_name)
 
+    def getattr(self, attr: str, attr_val: Any, parameter_proxy_cache: dict[str, Any]) -> Any:
+        if threading.get_ident() != self._thread:  # a module used by another thread
+            return attr_val
+        if isinstance(attr_val, Tensor) and not isinstance(attr_val, nn.Parameter):
+            # NOTE: torch.func.functional_call puts plain tensors in place of parameters. fx
+            # would store them as constants, and later calls would go on using them.
+            for name, tensor in self.root.named_parameters():
+                if tensor is attr_val:
+                    if name not in parameter_proxy_cache:
+                        proxy = self.create_proxy("get_attr", name, (), {})
+                        parameter_proxy_cache[name] = proxy
+                    return parameter_proxy_cache[name]
+        return super().getattr(attr, attr_val, parameter_proxy_cache)
+
     def call_module(self, m: nn.Module, forward: Callable, args: Any, kwargs: Any) -> Any:
+        if threading.get_ident() != self._thread:
+            return forward(*args, **kwargs)
         outer = self._path
         self._path = self.path_of_module(m)
         self._refs[self._path] = (self._path, weakref.ref(m), _forward_of(m))
@@ -1544,19 +1581,20 @@ class _Interpreter:
         return out
 
     def _linear(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
-        x, weight = _bind(args, kwargs, ("input", "weight"))
+        matmul = node.target in (torch.matmul, operator.matmul, "matmul")
+        x, weight = _bind(args, kwargs, ("input", "other" if matmul else "weight"))
         if not isinstance(x, _Tensor) or isinstance(weight, _DERIVED):
             self._fail(node, "multiplies values derived from the input with each other along "
                        "an axis", _UNKNOWN_FIX)  # fmt: skip
         if any(isinstance(v, _DERIVED) for v in _leaves((args[2:], kwargs.get("bias")))):
             self._fail(node, "has a bias derived from the input", "Add it after the layer.")
         self._feature_axis(node, x, -1)
-        if node.target not in (torch.matmul, operator.matmul, "matmul"):
+        if isinstance(weight, Tensor) and weight.dim() == 1:
+            return _Tensor(x.axes[:-1], x.geometry)
+        if not matmul:
             return x
         if not isinstance(weight, Tensor):
             self._fail(node, "multiplies by a value cmpool could not evaluate", _UNKNOWN_FIX)
-        if weight.dim() == 1:
-            return _Tensor(x.axes[:-1], x.geometry)
         # A stack of matrices: its leading dims line up with x's axes before the last two.
         leading = weight.shape[:-2]
         if len(leading) > len(x.axes) - 2:

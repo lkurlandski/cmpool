@@ -1069,7 +1069,7 @@ def _recompute(
         windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
     windows = Staging(device).move(windows.contiguous())  # one layout for compile
     # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
-    if fill is not None and fill.needed() and (geometry.padded or fill.padded):
+    if fill is not None and (geometry.padded or fill.padded):
         limits = fill.limits.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
         windows = fill_beyond(windows, starts, limits, size, fill.value)
     if ends is not None:

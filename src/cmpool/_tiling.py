@@ -206,19 +206,18 @@ class Fill(NamedTuple):
     Input beyond each sample's true extent reads as `value`.
 
     Short samples padded up to min_size (`padded`) read pad_value there. Past
-    the end of other samples, the input feeds no valid output, so its values
-    never matter; but it is junk that may be NaN or inf, and 0 * inf in the
-    backward of a layer that reads it gives NaN gradients. So it reads as
-    `value` whenever gradients flow; without them it is left alone (cheaper).
+    the end of other samples, the input feeds no valid output, but it is junk
+    that may be NaN, inf or huge, and it would still reach valid outputs: 0 * inf
+    in the backward of a layer that reads it is NaN, and fast convolution
+    algorithms (Winograd, in cuDNN and oneDNN) mix nearby positions, so junk
+    outside an output's window makes it NaN or inaccurate. So it always reads as
+    `value`, without gradients too (1-2% slower than leaving it).
     """
 
     limits: Tensor  # (B, ndim) true extents on the compute device
     lowest: tuple[int, ...]  # smallest true extent per dim
     value: float  # pad_value, else 0
     padded: bool  # some sample is padded up to min_size
-
-    def needed(self) -> bool:
-        return self.padded or torch.is_grad_enabled()
 
     def reaches(self, start: Sequence[int], extent: Sequence[int]) -> bool:
         """
@@ -308,7 +307,7 @@ def run_tile(
     for n, e in zip(reversed(xt.shape[2:]), reversed(tile_extent), strict=True):
         pad += [0, e - n]
     xt = F.pad(xt, pad)
-    if fill is not None and fill.needed() and fill.reaches(tile.in_start, tile_extent):
+    if fill is not None and fill.reaches(tile.in_start, tile_extent):
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
     if ends is not None:
         ends = _relative(ends, tile.in_start)

@@ -108,6 +108,7 @@ def probe(
 
     def run(t: Tensor, start: Sequence[int] = (0,) * geometry.ndim) -> Tensor:
         """The body on `t`, which begins at position `start` of the crop."""
+        t = t.clone()  # the body may write to its input, which can be the user's tensor
         if graph is None:
             return body(t)
         rows = torch.arange(t.shape[0], device=device)

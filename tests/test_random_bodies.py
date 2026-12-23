@@ -92,7 +92,7 @@ class _Program:
         self.written: list[set[str]] = []  # per line, the values it changed in place
         self.axes: dict[str, tuple] = {}
         self.root = nn.Module()
-        size = (3, 4, *((41,) if ndim == 1 else (23, 21)))
+        size = (3, 4, *{1: (41,), 2: (23, 21), 3: (15, 14, 13)}[ndim])
         self.env: dict[str, Any] = {**_GLOBALS, "self": self.root, "h0": torch.randn(size).double()}
         self.axes["h0"] = ("B", _F, *range(ndim))
 
@@ -448,7 +448,7 @@ def _programs(draw: st.DrawFn, ndim: int, padded: bool) -> nn.Module:
 
 
 def _inputs(data: st.DataObject, g: Geometry) -> tuple[Tensor, Tensor]:
-    span = 24 if g.ndim == 1 else 7
+    span = {1: 24, 2: 7, 3: 3}[g.ndim]
     size = [data.draw(st.integers(m, m + span)) for m in g.min_size]
     lengths = [
         [data.draw(st.integers(m, n)) for m, n in zip(g.min_size, size, strict=True)]

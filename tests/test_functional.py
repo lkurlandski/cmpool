@@ -25,6 +25,7 @@ from cmpool._geometry import outputs_per_tile
 from cmpool._reference import reference_max_pool
 from cmpool.functional import Algorithm
 from cmpool.functional import max_pool
+from cmpool.functional import reduce
 
 # Each layer: (kernel_size, stride, dilation).
 _layer = st.tuples(st.integers(1, 5), st.integers(1, 3), st.integers(1, 2))
@@ -905,3 +906,26 @@ def test_peak_device_memory_is_independent_of_input_size(algorithm, mode) -> Non
     small = peak(200_000)
     large = peak(1_600_000)
     assert large / small < 1.1, (small, large)
+
+
+@pytest.mark.parametrize("junk", [float("nan"), 1e30])
+@pytest.mark.parametrize("grad", [False, True])
+def test_body_never_reads_past_the_end(junk, grad):
+    """
+    Fast convolution algorithms mix nearby positions, so junk past a sample's end can
+    change valid outputs, although no window contains it.
+    """
+    seen = []
+    body = nn.Conv1d(4, 4, 3, dtype=torch.float64)
+    body.register_forward_pre_hook(lambda module, args: seen.append(args[0].abs().max().item()))
+    x = torch.randn(2, 4, 50, dtype=torch.float64)
+    lengths = torch.tensor([50, 23])
+    x[1, :, 23:] = junk
+    with torch.set_grad_enabled(grad):
+        max_pool(body, x, lengths=lengths, tile_size=8)
+        max_pool(body, x, lengths=lengths, tile_size=8, algorithm="tiles")
+        reduce(body, x, lengths=lengths, tile_size=8)
+        stream = MaxPool(body, tile_size=8).stream(lengths=lengths)
+        stream.update(x)
+        stream.result()
+    assert max(seen) < 100

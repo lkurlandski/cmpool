@@ -12,6 +12,7 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   pooling, especially in lower precision.
 - `cmpool.Reduce` returns float32 even if the body outputs lower precision. This is intentional to
   avoid losing precision when combining tiles.
+- Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
 - Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and

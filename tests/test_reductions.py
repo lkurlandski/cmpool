@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 from typing import cast
 
 import pytest
@@ -22,7 +23,17 @@ from cmpool.functional import reduce
 
 # Each layer: (kernel_size, stride, dilation).
 _layer = st.tuples(st.integers(1, 5), st.integers(1, 3), st.integers(1, 2))
-_op_name = st.sampled_from(["sum", "mean", "logsumexp", "attention"])
+
+_ATTENTION: dict[str, dict[str, Any]] = {
+    "attention": {},
+    "attention_1q": {"queries": 1},
+    "attention_3q": {"queries": 3},
+    "tanh": {"hidden": 5},
+    "tanh_3q": {"hidden": 5, "queries": 3},
+    "gated": {"hidden": 5, "gated": True},
+    "gated_3q": {"hidden": 5, "gated": True, "queries": 3},
+}
+_op_name = st.sampled_from(["sum", "mean", "logsumexp", *_ATTENTION])
 
 
 def _body(layers: list[tuple[int, int, int]], c_in: int, seed: int, ndim: int = 1) -> nn.Module:
@@ -44,19 +55,19 @@ def _geometry(layers: list[tuple[int, int, int]], ndim: int = 1) -> Geometry:
     return Geometry.chain([Geometry.conv(k, s, d, ndim=ndim) for k, s, d in layers])
 
 
-def _attention(channels: int, seed: int = 0) -> AttentionPool:
+def _attention(channels: int, seed: int = 0, name: str = "attention") -> AttentionPool:
     """
-    Double-precision AttentionPool with a random (non-zero) query.
+    Double-precision AttentionPool with random (non-zero) queries.
     """
-    op = AttentionPool(channels).double()
     torch.manual_seed(seed)
+    op = AttentionPool(channels, **_ATTENTION[name]).double()
     with torch.no_grad():
         op.query.normal_()
     return op
 
 
 def _op(name: str, channels: int, seed: int = 0) -> ReduceOp:
-    return _attention(channels, seed) if name == "attention" else cast(ReduceOp, name)
+    return _attention(channels, seed, name) if name in _ATTENTION else cast(ReduceOp, name)
 
 
 def _grads(body: nn.Module, op, x: Tensor, values: Tensor) -> list[Tensor]:
@@ -64,7 +75,7 @@ def _grads(body: nn.Module, op, x: Tensor, values: Tensor) -> list[Tensor]:
     weights = torch.randn_like(values)
     params = [x, *body.parameters()]
     if isinstance(op, AttentionPool):
-        params.append(op.query)
+        params += op.parameters()
     return list(torch.autograd.grad((values * weights).sum(), params))
 
 
@@ -155,7 +166,7 @@ def test_matches_reference_3d(layers, name, extra, tile_size, seed, data) -> Non
     )
 
 
-@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", "attention"])
+@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", "attention", "gated_3q"])
 @pytest.mark.parametrize("n", [3, 30])
 def test_pad_value_matches_reference(name, n) -> None:
     layers = [(5, 2, 1), (3, 1, 1)]
@@ -167,7 +178,7 @@ def test_pad_value_matches_reference(name, n) -> None:
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("name", ["logsumexp", "attention"])
+@pytest.mark.parametrize("name", ["logsumexp", *_ATTENTION])
 def test_tiles_without_valid_positions_give_finite_gradients(name) -> None:
     # Sample 1 is valid in the first tile only; all later tiles are masked for it.
     layers = [(5, 2, 1), (3, 1, 1)]
@@ -177,7 +188,10 @@ def test_tiles_without_valid_positions_give_finite_gradients(name) -> None:
     values = reduce(body, x, op=op, lengths=torch.tensor([400, 12]), tile_size=20)
     values.sum().backward()
     assert torch.isfinite(values).all()
-    grads = [p.grad for p in [x, *body.parameters()]]
+    params = [x, *body.parameters()]
+    if isinstance(op, AttentionPool):
+        params += op.parameters()
+    grads = [p.grad for p in params]
     assert all(g is not None and torch.isfinite(g).all() for g in grads)
 
 
@@ -194,7 +208,7 @@ def test_pad_value_matches_reference_2d(name) -> None:
 
 
 @pytest.mark.parametrize("junk", [math.nan, math.inf])
-@pytest.mark.parametrize("name", ["sum", "logsumexp", "attention"])
+@pytest.mark.parametrize("name", ["sum", "logsumexp", "attention", "gated", "gated_3q"])
 def test_non_finite_input_past_the_end_leaves_gradients_finite(junk, name) -> None:
     # Tiles run the body on the junk past sample 1's end too; their outputs are
     # masked, but 0 * inf in the backward of the layers would still give NaN.
@@ -230,7 +244,7 @@ def _special(n: int, pattern: str) -> Tensor:
 
 
 @pytest.mark.parametrize("pattern", ["all_neg_inf", "neg_inf_run", "pos_inf", "both_inf", "nan"])
-@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", "attention"])
+@pytest.mark.parametrize("name", ["sum", "mean", "logsumexp", *_ATTENTION])
 @pytest.mark.parametrize("tile_size", [1, 3, None])
 def test_special_values_match_reference(pattern, name, tile_size) -> None:
     # Values only: with non-finite outputs torch's own gradients are NaN or
@@ -245,14 +259,27 @@ def test_special_values_match_reference(pattern, name, tile_size) -> None:
     torch.testing.assert_close(v, rv, rtol=1e-12, atol=1e-12, equal_nan=True)
 
 
+@pytest.mark.parametrize("name", ["attention", "gated_3q"])
 @pytest.mark.parametrize("tile_size", [1, 7, 23, 1000, None])
-def test_tile_size_does_not_change_results(tile_size) -> None:
+def test_tile_size_does_not_change_results(tile_size, name) -> None:
     layers = [(5, 2, 1), (3, 1, 2)]
     body = _body(layers, 2, 0)
     x = torch.randn(2, 2, 300, dtype=torch.float64)
-    op = _attention(4)
+    op = _attention(4, name=name)
     full = reduce(body, x, op=op, tile_size=10_000)
     torch.testing.assert_close(reduce(body, x, op=op, tile_size=tile_size), full)
+
+
+@pytest.mark.parametrize("name", list(_ATTENTION))
+def test_very_large_scores_stay_finite(name) -> None:
+    body = _body([(5, 2, 1)], 2, 0)
+    op = _attention(3, name=name)
+    with torch.no_grad():
+        op.query.mul_(1e6)
+    x = torch.randn(2, 2, 100, dtype=torch.float64)
+    values = reduce(body, x, op=op, tile_size=20)
+    assert values.isfinite().all()
+    torch.testing.assert_close(values, reference_reduce(body, x, op=op))
 
 
 def test_without_grad_matches_with_grad() -> None:
@@ -276,9 +303,10 @@ def test_memory_mapped_input(tmp_path) -> None:
 
 
 @pytest.mark.gpu
-def test_host_input_with_gpu_body() -> None:
+@pytest.mark.parametrize("name", ["attention", "gated_3q"])
+def test_host_input_with_gpu_body(name) -> None:
     body = _body([(5, 2, 1), (3, 1, 1)], 2, 0).cuda()
-    op = _attention(4).cuda()
+    op = _attention(4, name=name).cuda()
     x = torch.randn(2, 2, 300, dtype=torch.float64).pin_memory().requires_grad_()
     values = reduce(body, x, op=op, tile_size=40)
     assert values.device.type == "cuda"
@@ -350,6 +378,18 @@ def test_attention_pool_rejects_bad_channels(channels) -> None:
         AttentionPool(channels)
 
 
+@pytest.mark.parametrize("name", ["hidden", "queries"])
+@pytest.mark.parametrize("value", [0, -1, 2.0, True])
+def test_attention_pool_rejects_bad_sizes(name, value) -> None:
+    with pytest.raises(ValueError, match=name):
+        AttentionPool(4, **{name: value})
+
+
+def test_attention_pool_rejects_a_gate_without_hidden() -> None:
+    with pytest.raises(ValueError, match="Pass hidden"):
+        AttentionPool(4, gated=True)
+
+
 def test_attention_pool_over_one_channel_is_the_mean() -> None:
     body = nn.Conv1d(2, 1, 3).double()
     x = torch.randn(2, 2, 30, dtype=torch.float64)
@@ -382,9 +422,72 @@ def test_train_mode_module_raises(module) -> None:
 ################################################################################
 
 
-def test_attention_pool_starts_as_mean() -> None:
+@pytest.mark.parametrize("name", list(_ATTENTION))
+def test_attention_pool_matches_its_formulas(name) -> None:
+    # The reference pools with the op itself, so check the op against plain loops.
+    options = _ATTENTION[name]
+    op = _attention(4, name=name)
+    y = torch.randn(2, 4, 3, 5, dtype=torch.float64)
+    values = op(y)
+    queries = op.query if "queries" in options else op.query[None]
+    weights = {k: v for k, v in op.state_dict().items() if k != "query"}
+    expected = torch.empty(2, 4, len(queries), dtype=torch.float64)
+    for b in range(2):
+        for q, query in enumerate(queries):
+            total, average = 0.0, torch.zeros(4, dtype=torch.float64)
+            for i in range(3):
+                for j in range(5):
+                    h = f = y[b, :, i, j]
+                    if "hidden" in options:
+                        f = torch.tanh(weights["tanh.weight"] @ h + weights["tanh.bias"])
+                    if "gated" in options:
+                        gate = weights["gate.weight"] @ h + weights["gate.bias"]
+                        f = f / (1 + torch.exp(-gate))
+                    weight = math.exp(float(query @ f))
+                    total += weight
+                    average += weight * h
+            expected[b, :, q] = average / total
+    if "queries" not in options:
+        expected = expected[:, :, 0]
+    assert values.shape == expected.shape
+    torch.testing.assert_close(values, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", ["attention", "tanh", "gated"])
+def test_attention_pool_starts_as_mean(name) -> None:
     y = torch.randn(2, 3, 4, 5)
-    torch.testing.assert_close(AttentionPool(3)(y), y.flatten(2).mean(dim=2))
+    torch.testing.assert_close(AttentionPool(3, **_ATTENTION[name])(y), y.flatten(2).mean(dim=2))
+
+
+def test_attention_pool_queries_start_different() -> None:
+    query = AttentionPool(3, queries=4).query
+    assert query.shape == (4, 3)
+    assert len(query.unique(dim=0)) == 4
+
+
+def test_attention_pool_hidden_layers_train_from_the_second_step() -> None:
+    torch.manual_seed(0)
+    op = AttentionPool(3, hidden=5, gated=True)
+    optimizer = torch.optim.SGD(op.parameters(), lr=0.1)
+    y = torch.randn(2, 3, 20)
+    for _ in range(2):
+        optimizer.zero_grad()
+        op(y).square().sum().backward()
+        optimizer.step()
+    assert op.tanh is not None and op.gate is not None
+    for layer in (op.tanh, op.gate):
+        assert layer.weight.grad is not None and layer.weight.grad.abs().sum() > 0
+
+
+def test_attention_pool_loads_a_state_dict_with_only_the_query() -> None:
+    op = AttentionPool(3)
+    op.load_state_dict({"query": torch.tensor([1.0, 2.0, 3.0])}, strict=True)
+    assert op.query.tolist() == [1.0, 2.0, 3.0]
+
+
+def test_attention_pool_repr_shows_its_options() -> None:
+    assert repr(AttentionPool(3, queries=2)) == "AttentionPool(channels=3, queries=2)"
+    assert "channels=3, hidden=5, gated=True" in repr(AttentionPool(3, hidden=5, gated=True))
 
 
 def test_attention_pool_follows_the_highest_score() -> None:
@@ -400,15 +503,25 @@ def test_attention_pool_follows_the_highest_score() -> None:
 ################################################################################
 
 
-def test_compile_options_dict_matches_eager_with_bounded_recompiles() -> None:
+@pytest.mark.parametrize("name", ["attention", "gated_3q"])
+def test_attention_pool_compiles_as_a_layer(name) -> None:
+    torch.compiler.reset()
+    op = _attention(4, name=name)
+    compiled = torch.compile(op, backend="aot_eager", fullgraph=True)
+    y = torch.randn(2, 4, 6, 5, dtype=torch.float64)
+    torch.testing.assert_close(compiled(y), op(y))
+
+
+@pytest.mark.parametrize("name", ["attention", "gated_3q"])
+def test_compile_options_dict_matches_eager_with_bounded_recompiles(name) -> None:
     torch.compiler.reset()
     counter = CompileCounter()
     layers = [(5, 2, 1), (3, 1, 1)]
     body = _body(layers, 2, 0).float()
-    op = AttentionPool(4)
+    op = _attention(4, name=name).float()
     for n in [20, 50, 100, 333, 1000]:
         x = torch.randn(2, 2, n)
-        params = [*body.parameters(), op.query]
+        params = [*body.parameters(), *op.parameters()]
         y = reduce(body, x, op=op, tile_size=40, compile_options={"backend": counter})
         grads = torch.autograd.grad(y.sum(), params)
         ry = reduce(body, x, op=op, tile_size=40, compile_options=False)
@@ -443,11 +556,11 @@ class _DtypeRecorder(nn.Module):
         return y
 
 
-def _check_autocast(device: str, dtype: torch.dtype, compile: bool) -> None:
+def _check_autocast(device: str, dtype: torch.dtype, compile: bool, name: str) -> None:
     torch.manual_seed(0)
     _DTYPES.clear()
     body = _DtypeRecorder().to(device)
-    op = AttentionPool(4).to(device)
+    op = _attention(4, name=name).float().to(device)
     x = torch.randn(2, 2, 300, device=device)
     options = {"backend": "inductor" if device == "cuda" else "eager"} if compile else False
     with torch.autocast(device, dtype=dtype):
@@ -456,19 +569,25 @@ def _check_autocast(device: str, dtype: torch.dtype, compile: bool) -> None:
         ref = reference_reduce(body, x, op=op)
     assert set(_DTYPES) == {dtype}  # forward and backward recompute both under autocast
     assert values.dtype == torch.float32
-    assert all(p.grad is not None and p.grad.dtype == torch.float32 for p in body.parameters())
+    assert all(
+        p.grad is not None and p.grad.dtype == torch.float32
+        for m in (body, op)
+        for p in m.parameters()
+    )
     torch.testing.assert_close(values, ref.float(), atol=2e-2, rtol=2e-2)
 
 
-def test_autocast_bf16_on_cpu() -> None:
-    _check_autocast("cpu", torch.bfloat16, compile=False)
+@pytest.mark.parametrize("name", ["attention", "gated_3q"])
+def test_autocast_bf16_on_cpu(name) -> None:
+    _check_autocast("cpu", torch.bfloat16, compile=False, name=name)
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("compile", [False, True])
-def test_autocast_on_gpu(dtype, compile) -> None:
-    _check_autocast("cuda", dtype, compile)
+@pytest.mark.parametrize("name", ["attention", "gated_3q"])
+def test_autocast_on_gpu(dtype, compile, name) -> None:
+    _check_autocast("cuda", dtype, compile, name)
 
 
 ################################################################################
@@ -477,12 +596,13 @@ def test_autocast_on_gpu(dtype, compile) -> None:
 
 
 @pytest.mark.gpu
-def test_peak_device_memory_is_independent_of_input_size() -> None:
+@pytest.mark.parametrize("options", [{}, {"hidden": 32, "gated": True, "queries": 4}])
+def test_peak_device_memory_is_independent_of_input_size(options) -> None:
     torch.manual_seed(0)
     body = nn.Sequential(
         nn.Conv1d(4, 32, 8, stride=4), nn.ReLU(), nn.Conv1d(32, 64, 4, stride=2)
     ).cuda()
-    op = AttentionPool(64).cuda()
+    op = AttentionPool(64, **options).cuda()
 
     def peak(n: int) -> int:
         x = torch.randn(2, 4, n).pin_memory()  # stays on the host

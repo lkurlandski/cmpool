@@ -412,7 +412,7 @@ def reduce(
     small partials under non-reentrant `torch.utils.checkpoint`, so autograd
     keeps no tile activations; backward recomputes the tiles one at a time
     (about 2x forward compute). Device memory is one tile's activations plus
-    a few (B, C_out) partials per tile.
+    a few (B, C_out) partials per tile, or (B, C_out, Q) for attention with Q queries.
 
     As with any activation checkpointing, NOT DETECTED: parameters changed in
     place between forward and backward (e.g. an optimizer step) give wrong
@@ -428,7 +428,7 @@ def reduce(
             `cmpool.functional.max_pool`.
         op: "sum", "mean" or "logsumexp" over each sample's valid output
             positions, per channel, or a `cmpool.AttentionPool(C_out)` (its
-            query gets gradients).
+            parameters get gradients).
         geometry: As for `cmpool.functional.max_pool`.
         strict: As for `cmpool.functional.max_pool`.
         traced: As for `cmpool.functional.max_pool`.
@@ -438,9 +438,10 @@ def reduce(
         compile_options: As for `cmpool.functional.max_pool`.
 
     Returns:
-        (B, C_out) on the compute device, in float32, or float64 if the body
-        outputs float64 (the partials never use reduced precision). Carries
-        gradients to the body's parameters, to `x` and to the op's query.
+        (B, C_out), or (B, C_out, Q) for an AttentionPool with `queries=Q`, on
+        the compute device, in float32, or float64 if the body outputs float64
+        (the partials never use reduced precision). Carries gradients to the
+        parameters of the body and the op, and to `x`.
 
     Raises:
         ValueError: On a bad `op`, an AttentionPool whose channels differ from

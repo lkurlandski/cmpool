@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -20,7 +21,7 @@ from cmpool._geometry import input_extent
 # Each layer: (kernel_size, stride, dilation). kernel 1 with stride > 1 gives
 # bodies whose stride exceeds their receptive field.
 _layer = st.tuples(st.integers(1, 5), st.integers(1, 3), st.integers(1, 2))
-_op_name = st.sampled_from(["max", "top3", "sum", "mean", "logsumexp", "attention"])
+_op_name = st.sampled_from(["max", "top3", "sum", "mean", "logsumexp", "attention", "gated"])
 
 
 def _body(layers: list[tuple[int, int, int]], c_in: int, seed: int) -> nn.Module:
@@ -42,8 +43,11 @@ def _pool(name: str, body: nn.Module, channels: int, **kwargs) -> cmpool.MaxPool
         return cmpool.MaxPool(body, **kwargs)
     if name == "top3":
         return cmpool.MaxPool(body, k=3, **kwargs)
-    if name == "attention":
-        op = AttentionPool(channels).double()
+    if name in ("attention", "gated"):
+        options: dict[str, Any] = (
+            {"hidden": 5, "gated": True, "queries": 3} if name == "gated" else {}
+        )
+        op = AttentionPool(channels, **options).double()
         with torch.no_grad():
             op.query.normal_()
         return cmpool.Reduce(body, op=op, **kwargs)
@@ -142,7 +146,7 @@ def test_short_input_with_pad_value_matches_forward(name, n) -> None:
 
 
 @pytest.mark.parametrize("pattern", ["all_neg_inf", "neg_inf_run", "pos_inf", "both_inf", "nan"])
-@pytest.mark.parametrize("name", ["max", "top3", "sum", "mean", "logsumexp", "attention"])
+@pytest.mark.parametrize("name", ["max", "top3", "sum", "mean", "logsumexp", "attention", "gated"])
 def test_special_values_match_forward(pattern, name) -> None:
     body = nn.Conv1d(2, 2, 1, groups=2, bias=False).double()
     nn.init.ones_(body.weight)
@@ -372,7 +376,7 @@ def test_default_compile_options_compile_when_caller_compiles() -> None:
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("name", ["top3", "attention"])
+@pytest.mark.parametrize("name", ["top3", "attention", "gated"])
 def test_compile_with_inductor_on_gpu_matches_eager(monkeypatch, name) -> None:
     torch.compiler.reset()
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
@@ -410,19 +414,21 @@ def _check_autocast(device: str, dtype: torch.dtype, name: str, compile: bool) -
     assert values.dtype == expected.dtype
     assert values.dtype == (dtype if name == "top3" else torch.float32)
     # The body ran in `dtype`, so compare with its tolerances (a compiled body
-    # may round differently in the stream and in the pool's forward).
+    # may round differently in the stream and in the pool's forward). An average
+    # of outputs near 1 can itself be near 0, so its error is absolute.
     rtol = {torch.float16: 1e-3, torch.bfloat16: 1.6e-2}[dtype]
-    torch.testing.assert_close(values, expected, rtol=rtol, atol=1e-5, check_dtype=False)
+    atol = 1e-5 if name == "top3" else rtol
+    torch.testing.assert_close(values, expected, rtol=rtol, atol=atol, check_dtype=False)
 
 
-@pytest.mark.parametrize("name", ["top3", "attention"])
+@pytest.mark.parametrize("name", ["top3", "attention", "gated"])
 def test_autocast_bf16_on_cpu(name) -> None:
     _check_autocast("cpu", torch.bfloat16, name, compile=False)
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("name", ["top3", "attention"])
+@pytest.mark.parametrize("name", ["top3", "attention", "gated"])
 @pytest.mark.parametrize("compile", [False, True])
 def test_autocast_on_gpu(dtype, name, compile) -> None:
     _check_autocast("cuda", dtype, name, compile)

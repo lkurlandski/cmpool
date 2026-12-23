@@ -200,7 +200,8 @@ class Stream:
             As the pool's forward on the concatenated chunks (with
             `lengths=None`): values (B, C_out) or (B, C_out, k), plus int64
             indices (B, C_out[, k], 1) if `return_indices`; for a reduction,
-            (B, C_out) in at least float32. On the compute device.
+            (B, C_out), or (B, C_out, Q) for attention with `queries=Q`, in at
+            least float32. On the compute device.
 
         Raises:
             ValueError: If no input was received, the input is shorter than

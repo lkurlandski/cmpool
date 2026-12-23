@@ -83,9 +83,27 @@ number of channels the body produces.
 | `Reduce(body, op="sum")` | `(B, C)` | Sum over every position |
 | `Reduce(body, op="logsumexp")` | `(B, C)` | Logsumexp over every position, a smooth maximum |
 | `Reduce(body, op=cmpool.AttentionPool(C))` | `(B, C)` | Average weighted by learned attention |
+| `Reduce(body, op=cmpool.AttentionPool(C, queries=4))` | `(B, C, 4)` | Four such averages |
 
 By default, `cmpool.MaxPool` can use a lot of memory if the body has many channels and a large
 receptive field. If so, pass `algorithm="tiles"` to train it the way `cmpool.Reduce` does.
+
+### Attention Pooling
+
+`cmpool.AttentionPool` scores every position, turns the scores into weights with a softmax, and
+averages the body's outputs with those weights. By default, the score is a dot product with one
+learned query. Two options make it more expressive, and they can be combined:
+
+- `hidden=128` computes the scores with a small network, a tanh layer 128 wide. Add `gated=True` to
+  multiply that layer by a sigmoid gate. These are the attention and gated attention of
+  [Ilse et al.](https://arxiv.org/abs/1802.04712), often used in multiple instance learning.
+- `queries=4` learns four sets of weights and returns one average for each.
+
+```python
+attention = cmpool.AttentionPool(64, hidden=128, gated=True, queries=4)
+pool = cmpool.Reduce(body, op=attention)  # (B, 64, 4)
+model = nn.Sequential(pool, nn.Flatten(), nn.Linear(64 * 4, 2))
+```
 
 ## Options
 

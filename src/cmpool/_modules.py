@@ -234,7 +234,8 @@ class Reduce(nn.Module):
             lengths: (B,) for 1D or (B, ndim) valid extents. None means full.
 
         Returns:
-            (B, C_out), float32 (float64 for a float64 body).
+            (B, C_out), or (B, C_out, Q) for a `cmpool.AttentionPool` with
+            `queries=Q`; float32 (float64 for a float64 body).
         """
         return functional.reduce(
             self.body,

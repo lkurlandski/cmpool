@@ -463,6 +463,9 @@ class _Proxy(fx.Proxy):
     Python would fall back to `h = h + y`, which leaves other names of h alone.
     """
 
+    def __getattr__(self, k: str) -> fx.proxy.Attribute:
+        return _Attribute(self, k)
+
     def __iadd__(self, other: Any) -> Any:
         return self.tracer.create_proxy("call_function", operator.iadd, (self, other), {})
 
@@ -474,6 +477,12 @@ class _Proxy(fx.Proxy):
 
     def __itruediv__(self, other: Any) -> Any:
         return self.tracer.create_proxy("call_function", operator.itruediv, (self, other), {})
+
+
+class _Attribute(fx.proxy.Attribute, _Proxy):
+    """
+    An attribute of a proxy, e.g. `h.mT`: a view, so `h.mT += y` changes h too.
+    """
 
 
 class _Tracer(fx.Tracer):

@@ -9,6 +9,10 @@ Updated at the end of every work chunk. Keep it short.
   (NCCL) tests pass, dropout included.
 - Fixed: in-place layers that break backward raised in plain torch, but gave silently wrong gradients
   with "tiles" and `Reduce` (present in 0.3.0). They raise now (D98, `tests/test_in_place.py`).
+- Fixed, found by the thorough random bodies before the release: `h.mT += y` (in place through an
+  attribute that is a view) was traced as out of place, so `traced=True` gave silently wrong results
+  (present in 0.3.0). Now seen, and rejected if `h` is used later.
+- Checks: thorough profile, GPU, two-GPU NCCL, guard; torch 2.14 / Python 3.10 on the wheel.
 - Next: publish 0.4.0 (`release/publish.sh`, push, PyPI, GitHub Release) once the maintainer agrees.
 
 ## Before (2026-12-23): 0.3.0, three features

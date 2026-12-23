@@ -20,6 +20,10 @@ uv run python demos/benchmarks/bench.py --case conv2d --op mean --out results/co
 uv run --with matplotlib python demos/benchmarks/plot.py demos/benchmarks/results
 ```
 
+`multi_gpu.py` measures the speedup from splitting each input's tiles over GPUs with
+`process_group`, for pinned and memory-mapped input. Its raw data, for one and two GPUs on a busy
+machine, is in `results/multi-gpu.jsonl`.
+
 ## Results (December 2026)
 
 NVIDIA L40S (45 GiB), torch 2.15.0, cmpool 0.2.0, batch 4, bf16 autocast, input in pinned host

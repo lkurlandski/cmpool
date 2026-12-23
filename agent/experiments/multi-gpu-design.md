@@ -191,3 +191,21 @@ Steps 1-4 need no GPU beyond the usual single-GPU suite.
 4. **Input**: every rank passes the full `x`, no shards? Recommended: yes.
 5. **GPUs**: allow two GPUs for step 5's checks, and up to four for one benchmark? Recommended: two
    before merging; four can wait until before the release.
+
+## 12. Results (2026-12-23)
+
+Steps 1-5 are built. `demos/benchmarks/multi_gpu.py`, batch 1, bf16, L40S GPUs 2 and 3 (one NUMA
+node), 8 CPU threads per process, median of 10 training steps. Other users kept the CPUs busy
+(load about 40), so treat these as rough. Raw data: `demos/benchmarks/results/multi-gpu.jsonl`.
+
+| Case | Pinned: 1 GPU, 2 GPUs | Memory-mapped: 1 GPU, 2 GPUs |
+|---|---|---|
+| 2D max, 16384^2 | 121, 70 ms (1.72x) | 144, 115 ms (1.26x) |
+| 2D mean, 16384^2 | 198, 99 ms (2.00x) | 319, 199 ms (1.60x) |
+| 2D max, 32768^2 | 629, 344 ms (1.83x) | 848, 499 ms (1.70x) |
+| 2D mean, 32768^2 | 1287, 656 ms (1.96x) | 1898, 939 ms (2.02x) |
+| 1D max, 2^30 | 634, 427 ms (1.48x) | 717, 451 ms (1.59x) |
+| 3D max, 1024^3 | 121, 82 ms (1.48x) | 132, 107 ms (1.22x) |
+
+Peak memory per GPU is the same with one and two GPUs, and flat from 2^20 to 2^25 positions. Host
+copies did not cap the speedup at two GPUs; four are untested, and GPUs 0-1 sit on another node.

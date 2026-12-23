@@ -206,11 +206,22 @@ cannot stream: its bins depend on the total length.
 - Agrees with the pool's forward on the concatenated input for any chunking: indices exactly,
   values up to rounding (property test over bodies, ops, tile sizes and chunkings).
 
-## 8. Data parallel
+## 8. Multi-GPU
 
 - **DDP**: works with the pool inside a DDP-wrapped model. The search pass
   produces no grads, and only the recompute (or the checkpointed dense-reduction tiles) touches
   parameter grads. A 2-process test checks it.
+- **Tile-parallel** (`process_group=`, `_distributed.py`; full note:
+  `agent/experiments/multi-gpu-design.md`): every rank passes the same whole `x` and runs a
+  contiguous share of the tiles in raster order. The per-rank winners or partials are gathered
+  and merged with the same functions as tiles, so every rank returns the full result.
+  - Gradient rule: averaging over the group's ranks gives the one-device gradient (DDP's
+    convention). "windows" recomputes all windows on every rank and needs nothing more. For
+    "tiles" and `Reduce`, the gather's backward sums the gradient over the ranks.
+  - A rank without tiles runs tile 0 with no valid position, so its parameters get zero gradients.
+  - Each call starts with one fixed-size gather after validation (`agreement`): an ok flag and
+    checksums of the settings, so an error or a mismatch raises on every rank.
+  - FSDP bodies, streams and second-order gradients through the gather are not supported.
 
 ## 9. Testing strategy
 

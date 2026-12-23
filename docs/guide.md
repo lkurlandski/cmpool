@@ -119,6 +119,7 @@ create it.
 | `strict=` | `True` | `False` allows ops the analysis can't follow, checked by probes |
 | `algorithm=` | `"windows"` | `"tiles"` for bodies whose winner windows don't fit (max only) |
 | `compile_options=` | `None` | Options for compiling the body, or `False` |
+| `process_group=` | `None` | Split the tiles of each input over several GPUs |
 
 The default tile size is 2^20 input elements in 1D, 2048^2 in 2D, and 384^3 in 3D. The
 [benchmarks](benchmarks.md#tile-size) show how other sizes compare.
@@ -250,6 +251,40 @@ features = pool(x)
 Pin the input (or use a `DataLoader` with `pin_memory=True`) so that `cmpool` can copy each piece
 straight from it. Otherwise, `cmpool` gathers each piece on the CPU first, which is slower, and warns
 you. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
+
+### Several GPUs for One Input
+
+`DistributedDataParallel` speeds up training by giving each GPU different samples, which doesn't
+help if you only have one huge sample. Pass a `process_group` to split the tiles of each input over
+its GPUs instead. As usual with `torch.distributed`, run one process per GPU, e.g., with `torchrun`.
+
+```py
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
+
+dist.init_process_group("nccl")
+device = dist.get_rank() % torch.cuda.device_count()
+torch.cuda.set_device(device)
+
+pool = cmpool.MaxPool(body, process_group=dist.group.WORLD)
+model = DistributedDataParallel(nn.Sequential(pool, head).to(device))
+loss = loss_fn(model(x), y)
+loss.backward()
+```
+
+Every process must pass the same whole input. Each runs only its share of the tiles, but they all
+get the full result, so the head and the loss need no changes. This saves time rather than memory.
+
+Gradients are correct once averaged over the processes. `DistributedDataParallel` does so for
+parameters. Without it, or if you need the gradient of the input itself, average them yourself.
+
+Each process that pins the input holds its own copy of it in host memory. To share one copy, load it
+from a memory-mapped file, e.g., with `torch.from_file(..., shared=True)`. This is slower, because
+memory-mapped inputs aren't pinned. `torchrun` also limits each process to one CPU thread, so
+set `OMP_NUM_THREADS` to a larger number.
+
+To also split batches over GPUs, make a group for each set of GPUs that shares a sample with
+`dist.new_group`, and let `DistributedDataParallel` use all of them.
 
 ### Streaming Inference
 

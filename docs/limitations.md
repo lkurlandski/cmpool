@@ -21,6 +21,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   float16, ran at about half speed in our benchmarks.
 - A padded max pool with a kernel size of 2 and a dilation above 1 can produce NaN gradients when
   the samples in a batch have different sizes, because some of its windows hold only padding.
+- With a `process_group`, a process that crashes, runs out of memory, or skips the forward or
+  backward pass leaves the others waiting until the group's timeout. A pool with a `process_group`
+  can't be copied with `copy.deepcopy` or pickled whole, but its `state_dict` can.
 
 ## Danger Zone
 
@@ -34,6 +37,10 @@ These danger zones encompass behavior that can produce incorrect results.
   like constants to `cmpool`, but `check` catches them.
 - Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
   `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
+- Passing different inputs of the same shape, or using different parameters, on the processes of a
+  `process_group`. `cmpool` compares shapes and settings, but not values.
+- Using a `process_group` without averaging the gradients over its processes, which
+  `DistributedDataParallel` does for parameters, but not for the input.
 
 ## Unsupported Bodies
 
@@ -51,4 +58,7 @@ These danger zones encompass behavior that can produce incorrect results.
   doesn't know. If they are local, declare them with [`@cmpool.local`](guide.md#opaque-layers) or
   pass `strict=False`.
 
-Streaming works only for 1D inputs and doesn't support `output_size`.
+Streaming works only for 1D inputs and doesn't support `output_size` or `process_group`.
+
+With a `process_group`, bodies wrapped in `FullyShardedDataParallel` aren't supported. Neither are
+second-order gradients, except for `cmpool.MaxPool` with `algorithm="windows"`.

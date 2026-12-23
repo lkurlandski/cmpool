@@ -512,3 +512,13 @@ review.
   before, and keeps the state_dict. No multi-head option. *Why:* the standard multiple-instance
   learning head could not be built from the existing op. Heads are a special case of queries, and
   projections belong in the body or the head. Design: `agent/experiments/attention-design.md`.
+- **D92** (Accepted, the maintainer, 2026-12-23; settles the open API of M6): one huge input's
+  tiles are split over GPUs with `process_group=` on the pools and functionals: one process per
+  GPU, the whole `x` on every rank, the full result on every rank. No `devices=[...]` for now.
+  *Why:* it fits how multi-GPU training is launched, works across nodes, and leaves the body,
+  autograd and compile paths alone; `devices` needs replicas, gradients back to the original and
+  thread-safe checkpoint reruns, and can be added later without breaking anything.
+- **D93** (Accepted, the maintainer, 2026-12-23): with a group, gradients are exact after averaging
+  over its ranks, and every rank recomputes all winner windows. *Why:* DDP averages, so the
+  alternative (exact after summing) would be silently wrong under it; the windows are a small part
+  of the work, and splitting them needs communication in backward.

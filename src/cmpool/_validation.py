@@ -12,9 +12,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
+import torch.distributed as dist
 from torch import Tensor
 from torch import nn
 
+from cmpool._distributed import resolve_group
 from cmpool._geometry import Geometry
 from cmpool._geometry import input_extent
 from cmpool._geometry import input_slice
@@ -235,7 +237,8 @@ def verify(
     the inputs it is given, and in the body's current mode. Tolerances are
     elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
     precision, loosen them and expect a few index mismatches between
-    near-equal values.
+    near-equal values. With a `process_group`, every rank must make the call; gradients
+    are averaged over the ranks first.
 
     Args:
         pool: The pool to check, a `MaxPool` or a `Reduce`.
@@ -271,6 +274,12 @@ def verify(
     generator = torch.Generator().manual_seed(0)
     weights = torch.randn(values.shape, generator=generator, dtype=torch.float64)
     grads = _grads(values, weights, inputs)
+    if resolve_group(pool.process_group) is not None:
+        size = dist.get_world_size(pool.process_group)
+        grads = [g.to(values.device, copy=True) for g in grads]
+        for g in grads:
+            dist.all_reduce(g, group=pool.process_group)
+            g /= size
     ref_grads = _grads(ref_values, weights, inputs)
 
     value_ok, max_value_err = _compare(values, ref_values, atol, rtol)

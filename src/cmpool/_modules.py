@@ -5,6 +5,7 @@ nn.Module wrappers around the functional core.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from typing import Any
 
 from torch import Tensor
@@ -20,6 +21,9 @@ from cmpool._streaming import Stream
 from cmpool._tiling import compute_device
 from cmpool._validation import probe
 from cmpool.functional import Algorithm
+
+if TYPE_CHECKING:
+    from torch.distributed import ProcessGroup
 
 __all__ = [
     "MaxPool",
@@ -68,6 +72,13 @@ class MaxPool(nn.Module):
             are small); "tiles" checkpoints each tile like `Reduce` (memory
             one tile's activations, for wide bodies with large receptive
             fields). See `cmpool.functional.max_pool`.
+        process_group: None, or a `torch.distributed` group whose ranks split
+            the tiles of each input: every rank passes the same whole input and
+            gets the full result, and gradients are exact once averaged over
+            the ranks (`DistributedDataParallel` does). See
+            `cmpool.functional.max_pool`, including what it cannot detect. A
+            pool with a group cannot be deep-copied or pickled whole (its
+            `state_dict` can) and does not stream.
     """
 
     def __init__(
@@ -83,6 +94,7 @@ class MaxPool(nn.Module):
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
         algorithm: Algorithm = "windows",
+        process_group: ProcessGroup | None = None,
     ) -> None:
         super().__init__()
         self.body = body
@@ -95,6 +107,7 @@ class MaxPool(nn.Module):
         self.tile_size = tile_size
         self.compile_options = compile_options
         self.algorithm = algorithm
+        self.process_group = process_group
 
     def forward(
         self,
@@ -128,6 +141,7 @@ class MaxPool(nn.Module):
             tile_size=self.tile_size,
             compile_options=self.compile_options,
             algorithm=self.algorithm,
+            process_group=self.process_group,
             return_indices=return_indices,
         )
 
@@ -142,8 +156,10 @@ class MaxPool(nn.Module):
 
         Raises:
             ValueError: For an adaptive grid, whose bins depend on the total
-                length, which a stream only knows at the end.
+                length, which a stream only knows at the end, and for a pool
+                with a process_group.
         """
+        _check_no_group(self.process_group)
         if self.output_size is not None:
             raise ValueError(
                 "Streaming does not support output_size: the grid bins depend on the total "
@@ -202,6 +218,7 @@ class Reduce(nn.Module):
             which is registered as a submodule.
         geometry, strict, traced, pad_value, tile_size, compile_options: As
             for `cmpool.MaxPool`.
+        process_group: As for `cmpool.MaxPool`.
     """
 
     def __init__(
@@ -215,6 +232,7 @@ class Reduce(nn.Module):
         pad_value: float | None = None,
         tile_size: int | Sequence[int] | None = None,
         compile_options: dict[str, Any] | bool | None = None,
+        process_group: ProcessGroup | None = None,
     ) -> None:
         super().__init__()
         check_op(op)
@@ -226,6 +244,7 @@ class Reduce(nn.Module):
         self.pad_value = pad_value
         self.tile_size = tile_size
         self.compile_options = compile_options
+        self.process_group = process_group
 
     def forward(self, x: Tensor, *, lengths: Tensor | None = None) -> Tensor:
         """
@@ -248,12 +267,14 @@ class Reduce(nn.Module):
             pad_value=self.pad_value,
             tile_size=self.tile_size,
             compile_options=self.compile_options,
+            process_group=self.process_group,
         )
 
     def stream(self) -> Stream:
         """
         Start streaming inference over a 1D input. See `cmpool.MaxPool.stream`.
         """
+        _check_no_group(self.process_group)
         return Stream(
             self.body,
             geometry=self.geometry,
@@ -277,6 +298,14 @@ class Reduce(nn.Module):
         return (
             f"{op}geometry={self.geometry}, pad_value={self.pad_value}, tile_size={self.tile_size}"
             + (", traced=True" if self.traced else "")
+        )
+
+
+def _check_no_group(process_group: ProcessGroup | None) -> None:
+    if process_group is not None:
+        raise ValueError(
+            "Streaming does not support process_group: a stream runs on one device. Make a pool "
+            "of the same body without process_group."
         )
 
 

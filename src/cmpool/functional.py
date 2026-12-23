@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
 from typing import overload
@@ -25,8 +26,14 @@ from typing import overload
 import torch
 from torch import Tensor
 from torch import nn
+from torch.nn.functional import pad
 from torch.utils.checkpoint import checkpoint
 
+from cmpool._distributed import agreement
+from cmpool._distributed import gather
+from cmpool._distributed import resolve_group
+from cmpool._distributed import signature
+from cmpool._distributed import tile_share
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
@@ -48,6 +55,9 @@ from cmpool._tiling import run_tile
 from cmpool._tiling import tile_plan
 from cmpool._tiling import valid_output_counts
 from cmpool._tiling import warn_if_slow_copy
+
+if TYPE_CHECKING:
+    from torch.distributed import ProcessGroup
 
 __all__ = [
     "max_pool",
@@ -75,6 +85,7 @@ def max_pool(
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     algorithm: Algorithm = "windows",
+    process_group: ProcessGroup | None = None,
     return_indices: Literal[False] = False,
 ) -> Tensor: ...
 
@@ -94,6 +105,7 @@ def max_pool(
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     algorithm: Algorithm = "windows",
+    process_group: ProcessGroup | None = None,
     return_indices: Literal[True],
 ) -> tuple[Tensor, Tensor]: ...
 
@@ -113,6 +125,7 @@ def max_pool(
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     algorithm: Algorithm = "windows",
+    process_group: ProcessGroup | None = None,
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]: ...
 
@@ -131,6 +144,7 @@ def max_pool(
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
     algorithm: Algorithm = "windows",
+    process_group: ProcessGroup | None = None,
     return_indices: bool = False,
 ) -> Tensor | tuple[Tensor, Tensor]:
     """
@@ -261,6 +275,26 @@ def max_pool(
             a near-tie when backward runs a tile again, so the gradient may
             reach a position whose value differs from the returned one by
             float noise.
+        process_group: None runs all tiles here. A `torch.distributed` group
+            splits them over its ranks (one process and device each), which
+            saves time, not memory: every rank must make the same call with
+            the same whole `x`, and gets the full result. Gradients are
+            exact once averaged over the group's ranks, as
+            `DistributedDataParallel` does: without it, average them
+            yourself. That includes the gradient of an `x` that is a leaf,
+            which DistributedDataParallel does not average. With "windows",
+            every rank recomputes all winner windows. Each call starts by
+            comparing the ranks' settings, so an invalid call or a mismatch
+            raises on all of them. NOT DETECTED:
+
+            1. Different values in `x` or in the parameters give wrong results.
+            2. A rank that never makes the call, skips the backward pass, or
+               fails after the comparison (e.g. out of memory) leaves the others
+               waiting until the group's timeout.
+
+            Not supported: a body wrapped in FSDP (it communicates in every call,
+            and ranks can run different numbers of tiles, so they can hang), and
+            with "tiles", second-order gradients (raises).
         return_indices: Also return the winners' output positions. Exact ties
             inside the body (max or avg pools, constant pads) and near-ties
             under reduced precision can pick a different winner of equal or
@@ -289,8 +323,8 @@ def max_pool(
     return _max_pool(
         body, x, geometry=geometry, strict=strict, traced=traced, k=k, output_size=output_size,
         lengths=lengths, pad_value=pad_value, tile_size=tile_size,
-        compile_options=compile_options, algorithm=algorithm, compiling=compiling,
-        return_indices=return_indices,
+        compile_options=compile_options, algorithm=algorithm, process_group=process_group,
+        compiling=compiling, return_indices=return_indices,
     )  # fmt: skip
 
 
@@ -309,47 +343,58 @@ def _max_pool(
     tile_size: int | Sequence[int] | None,
     compile_options: dict[str, Any] | bool | None,
     algorithm: Algorithm,
+    process_group: ProcessGroup | None,
     compiling: bool,
     return_indices: bool,
 ) -> Tensor | tuple[Tensor, Tensor]:
-    if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
-        raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
-    if k is not None and output_size is not None:
-        raise ValueError("Pass k or output_size, not both: top-k per grid bin is not supported.")
-    if algorithm not in _ALGORITHMS:
-        raise ValueError(
-            f"algorithm must be one of {', '.join(map(repr, _ALGORITHMS))}, got {algorithm!r}."
-        )
-    geometry, device, extents, fill, graph = prepare(
-        body, x, geometry, strict, traced, lengths, pad_value
-    )
-    warn_if_slow_copy(x, device)
-    grid = None if output_size is None else _grid(output_size, geometry.ndim)
-    topk = 1 if k is None else k
-    for b, extent in enumerate(extents.tolist()):
-        count = math.prod(geometry.num_outputs(extent))
-        if count < topk:
+    group = resolve_group(process_group)
+    with agreement(group, body, x) as settings:
+        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
+            raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
+        if k is not None and output_size is not None:
             raise ValueError(
-                f"Sample {b} (extent {extent}) has {count} output positions, but k={k}. "
-                f"Lower k, or drop or lengthen short samples."
+                "Pass k or output_size, not both: top-k per grid bin is not supported."
             )
+        if algorithm not in _ALGORITHMS:
+            raise ValueError(
+                f"algorithm must be one of {', '.join(map(repr, _ALGORITHMS))}, got {algorithm!r}."
+            )
+        geometry, device, extents, fill, graph = prepare(
+            body, x, geometry, strict, traced, lengths, pad_value
+        )
+        warn_if_slow_copy(x, device)
+        grid = None if output_size is None else _grid(output_size, geometry.ndim)
+        topk = 1 if k is None else k
+        for b, extent in enumerate(extents.tolist()):
+            count = math.prod(geometry.num_outputs(extent))
+            if count < topk:
+                raise ValueError(
+                    f"Sample {b} (extent {extent}) has {count} output positions, but k={k}. "
+                    f"Lower k, or drop or lengthen short samples."
+                )
+        # NOTE: with traced=True the pool runs the masked traced graph (analysis.py)
+        # in place of the body, passing each sample's end; otherwise `ends` is None
+        # and the body is called as usual.
+        target = body if graph is None else graph
+        ends = None if graph is None else extents.to(device)
+        run = body_runner(target, compile_options, compiling)
+        plan = tile_plan(geometry, x, tile_size)
+        if group is not None:
+            kind = ("max", algorithm, topk, grid)
+            settings.update(_settings(body, x, extents, plan, pad_value, device, kind))
 
-    # NOTE: with traced=True the pool runs the masked traced graph (analysis.py)
-    # in place of the body, passing each sample's end; otherwise `ends` is None
-    # and the body is called as usual.
-    target = body if graph is None else graph
-    ends = None if graph is None else extents.to(device)
-    run = body_runner(target, compile_options, compiling)
-    plan = tile_plan(geometry, x, tile_size)
+    tiles, idle = tile_share(plan, group)
     valid_outputs = valid_output_counts(geometry, extents, device)
+    if idle:  # no position of the tile it runs counts
+        valid_outputs = torch.zeros_like(valid_outputs)
     if algorithm == "tiles":
         values, winners = _search(
-            run, target, x, plan, valid_outputs, fill, ends, topk, grid, device
+            run, target, x, plan, tiles, valid_outputs, fill, ends, topk, grid, device, group
         )
     else:
         with torch.no_grad():
             _, winners = _search(
-                run, target, x, plan, valid_outputs, fill, ends, topk, grid, device
+                run, target, x, plan, tiles, valid_outputs, fill, ends, topk, grid, device, group
             )
         values = _recompute(run, target, x, geometry, winners, fill, ends, device)
     if grid is not None:
@@ -365,6 +410,33 @@ def _max_pool(
 Algorithm = Literal["windows", "tiles"]
 
 _ALGORITHMS = ("windows", "tiles")
+
+
+def _settings(
+    body: nn.Module,
+    x: Tensor,
+    extents: Tensor,
+    plan: TilePlan,
+    pad_value: float | None,
+    device: torch.device,
+    kind: object,
+) -> dict[str, object]:
+    """
+    One value per name in `_distributed.SETTINGS`, for the ranks to compare.
+    """
+    autocast = torch.is_autocast_enabled(device.type)
+    return {
+        "input shape": tuple(x.shape),
+        "input dtype": x.dtype,
+        "lengths": extents.tolist(),
+        "geometry": plan.geometry,
+        "kind of pool": kind,
+        "tile size": plan.outputs_per_tile,
+        "pad_value": pad_value,
+        "parameters": signature(body.parameters()),
+        "grad mode": (torch.is_grad_enabled(), x.requires_grad),
+        "autocast": torch.get_autocast_dtype(device.type) if autocast else None,
+    }
 
 
 def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
@@ -404,6 +476,7 @@ def reduce(
     pad_value: float | None = None,
     tile_size: int | Sequence[int] | None = None,
     compile_options: dict[str, Any] | bool | None = None,
+    process_group: ProcessGroup | None = None,
 ) -> Tensor:
     """
     Reduce `body(x)` over all valid output positions in near-constant memory.
@@ -436,6 +509,9 @@ def reduce(
         pad_value: As for `cmpool.functional.max_pool`.
         tile_size: As for `cmpool.functional.max_pool`.
         compile_options: As for `cmpool.functional.max_pool`.
+        process_group: As for `cmpool.functional.max_pool` with
+            `algorithm="tiles"`; the op's parameters, too, must be equal on
+            all ranks and have their gradients averaged.
 
     Returns:
         (B, C_out), or (B, C_out, Q) for an AttentionPool with `queries=Q`, on
@@ -452,7 +528,7 @@ def reduce(
     return _reduce(
         body, x, op=op, geometry=geometry, strict=strict, traced=traced, lengths=lengths,
         pad_value=pad_value, tile_size=tile_size, compile_options=compile_options,
-        compiling=compiling,
+        process_group=process_group, compiling=compiling,
     )  # fmt: skip
 
 
@@ -469,18 +545,29 @@ def _reduce(
     pad_value: float | None,
     tile_size: int | Sequence[int] | None,
     compile_options: dict[str, Any] | bool | None,
+    process_group: ProcessGroup | None,
     compiling: bool,
 ) -> Tensor:
-    check_op(op)
-    geometry, device, extents, fill, graph = prepare(
-        body, x, geometry, strict, traced, lengths, pad_value
-    )
-    warn_if_slow_copy(x, device)
-    target = body if graph is None else graph  # see _max_pool
-    ends = None if graph is None else extents.to(device)
-    run = body_runner(target, compile_options, compiling)
-    plan = tile_plan(geometry, x, tile_size)
+    group = resolve_group(process_group)
+    with agreement(group, body, x) as settings:
+        check_op(op)
+        geometry, device, extents, fill, graph = prepare(
+            body, x, geometry, strict, traced, lengths, pad_value
+        )
+        warn_if_slow_copy(x, device)
+        target = body if graph is None else graph  # see _max_pool
+        ends = None if graph is None else extents.to(device)
+        run = body_runner(target, compile_options, compiling)
+        plan = tile_plan(geometry, x, tile_size)
+        if group is not None:
+            kind = op if isinstance(op, str) else (repr(op), signature(op.parameters()))
+            settings.update(_settings(body, x, extents, plan, pad_value, device, kind))
+
+    tiles, idle = tile_share(plan, group)
     valid_outputs = valid_output_counts(geometry, extents, device)  # (B, ndim)
+    counts = valid_outputs.prod(dim=1)
+    if idle:  # no position of the tile it runs counts
+        valid_outputs = torch.zeros_like(valid_outputs)
     staging = Staging(device)
 
     def partial(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, ...]:
@@ -496,11 +583,15 @@ def _reduce(
         # compiling the body first touches the device inside the checkpoint.
         partials = [
             checkpoint(partial, x, tile, use_reentrant=False, preserve_rng_state=False)
-            for tile in plan
+            for tile in tiles
         ]
     else:
-        partials = [partial(x, tile, moved) for tile, moved in prefetch(x, plan, staging)]
-    return finish(op, merge(op, partials), valid_outputs.prod(dim=1))
+        partials = [partial(x, tile, moved) for tile, moved in prefetch(x, tiles, staging)]
+    total = merge(op, partials)
+    if group is not None:
+        ranks = [gather(part, group).unbind(0) for part in total]  # per part, one per rank
+        total = merge(op, list(zip(*ranks, strict=True)))
+    return finish(op, total, counts)
 
 
 ################################################################################
@@ -513,15 +604,20 @@ def _search(
     body: nn.Module,
     x: Tensor,
     plan: TilePlan,
+    tiles: Sequence[Tile],
     valid_outputs: Tensor,
     fill: Fill | None,
     ends: Tensor | None,
     k: int,
     grid: tuple[int, ...] | None,
     device: torch.device,
+    group: ProcessGroup | None,
 ) -> tuple[Tensor, Tensor]:
     """
     Run `body` tile by tile and return the winners per channel.
+
+    `tiles` are the tiles of `plan` to run here. With a `group`, the winners
+    are then those over the tiles of all its ranks.
 
     With grad enabled, each tile runs under non-reentrant checkpointing and
     returns only its candidates (whose values carry gradients), so autograd
@@ -562,7 +658,7 @@ def _search(
         # NOTE: no prefetch and no RNG replay, as in `_reduce`.
         kept: list[Tensor] = []
         offset = 0
-        for tile in plan:
+        for tile in tiles:
             values, flat = checkpoint(
                 candidates, x, tile, use_reentrant=False, preserve_rng_state=False
             )
@@ -573,11 +669,28 @@ def _search(
         assert best is not None
         values = torch.cat(kept, dim=2).gather(2, best[2])
     else:
-        for tile, moved in prefetch(x, plan, staging):
+        for tile, moved in prefetch(x, tiles, staging):
             best = merge(best, candidates(x, tile, moved))
         assert best is not None
         values = best[0]
-    return values, torch.stack(_unravel(best[1], num_outputs), dim=-1)
+    flat = best[1]
+    if group is not None:
+        # Every position belongs to one tile, so the order by value and position is
+        # total and the winners do not depend on how the tiles are split.
+        if bins is None:  # few tiles can hold fewer than k positions
+            missing = k - values.shape[2]
+            values = pad(values, (0, missing), value=-math.inf)
+            flat = pad(flat, (0, missing), value=_INVALID)
+        ranks, flats = gather(values, group), gather(flat, group)  # (T, B, C_out, K)
+        K = values.shape[2]
+        best = None
+        for r in range(ranks.shape[0]):
+            source = (r * K + torch.arange(K, device=device)).expand_as(flat)
+            best = merge(best, (ranks[r].detach(), flats[r], source))
+        assert best is not None
+        values = torch.cat(ranks.unbind(0), dim=2).gather(2, best[2])
+        flat = best[1]
+    return values, torch.stack(_unravel(flat, num_outputs), dim=-1)
 
 
 def _unravel(flat: Tensor, shape: Sequence[int]) -> list[Tensor]:

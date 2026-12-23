@@ -18,6 +18,7 @@ import types
 import warnings
 import weakref
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
 from typing import Any
@@ -348,9 +349,11 @@ def run_body(
 ################################################################################
 
 
-def prefetch(x: Tensor, plan: TilePlan, staging: Staging) -> Iterator[tuple[Tile, Tensor | None]]:
+def prefetch(
+    x: Tensor, tiles: Iterable[Tile], staging: Staging
+) -> Iterator[tuple[Tile, Tensor | None]]:
     """
-    Yield each tile of `plan` with its input already on the staging device, or
+    Yield each of `tiles` with its input already on the staging device, or
     with None when `x` is not on the host or the device is not a CUDA device.
 
     The next tile's input is copied on a side stream while the caller runs the
@@ -358,7 +361,7 @@ def prefetch(x: Tensor, plan: TilePlan, staging: Staging) -> Iterator[tuple[Tile
     """
     device = staging.device
     if device.type != "cuda" or x.device.type != "cpu":
-        for tile in plan:
+        for tile in tiles:
             yield tile, None
         return
     compute = torch.cuda.current_stream(device)
@@ -368,7 +371,7 @@ def prefetch(x: Tensor, plan: TilePlan, staging: Staging) -> Iterator[tuple[Tile
         with torch.cuda.stream(side):
             return staging.move(_tile_input(x, tile))
 
-    tiles = list(plan)
+    tiles = list(tiles)
     pending = start(tiles[0])
     for i, tile in enumerate(tiles):
         compute.wait_stream(side)  # the copy of tile i, enqueued before that of i + 1

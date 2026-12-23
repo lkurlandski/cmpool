@@ -2,10 +2,10 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-23): three features on `dev`, not released
+## Now (2026-12-23): 0.3.0, three features
 
-All three merged on `dev`; no version bump yet. 864 tests pass (thorough profile, GPU,
-two-GPU NCCL, slow).
+Checks before the release: 864 tests pass on Python 3.13 / torch 2.15 and on 3.10 / 2.14
+(thorough profile, GPU, two-GPU NCCL, slow).
 
 - **Attention** (D91): `AttentionPool(C, hidden=, gated=, queries=)`.
 - **Multi-GPU for one input** (D92, D93): `process_group=` on the pools and functionals. 1 to 2
@@ -19,7 +19,7 @@ two-GPU NCCL, slow).
   the CPU, 1,200 on a GPU, 2,400 on 2-4 gloo ranks and 600 on two GPUs all matched; four faults
   put in on purpose were all found. Two-GPU float32 training (15 steps) matched one GPU to 7e-6.
 - Not done: 4-GPU benchmark; FSDP bodies are documented as unsupported, not detected.
-- Next: release 0.3.0. Score-based selection was passed over for now.
+- Next: nothing decided. Score-based selection was passed over for now.
 
 ## Before (2026-12-22): hardening, then a documentation site
 

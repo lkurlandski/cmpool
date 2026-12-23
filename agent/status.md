@@ -24,7 +24,10 @@ features after that (score-based selection first, then gated attention).
 - Release tooling from blobhoard: `release/` (export, guard, publish), `.claude/` and
   `release-guard.yml`. The guard checks `main` only after f4491da, and runs the tests in the
   current environment instead of installing torch again.
-- Next: push `dev` and watch the first CI runs, then a 0.2.1 release with the fuzzing fixes.
+- `dev` pushed 2026-12-23; first CI, docs and guard runs green on every Python (3.10-3.14).
+- 0.2.1 (2026-12-23): the fuzzing fixes and the documentation site. Checks before it: 560 CPU
+  tests with the thorough profile, 61 GPU and slow tests.
+- Next: score-based selection, then gated attention (0.3.0).
 - Known, documented: a padded max pool with kernel 2 and dilation > 1 can give NaN gradients on
   ragged batches (a window can hold only padding; the traced graph would need the slice start).
 - Known, not fixed: `h + torch.arange(h.shape[1])` (a channel count lined up with a spatial axis)

@@ -461,3 +461,27 @@ def test_geometry_does_not_import_torch() -> None:
         else:
             continue
         assert not any(n.split(".")[0] in {"torch", "numpy"} for n in names), names
+
+
+@given(data=st.data(), ndim=st.integers(1, 3))
+def test_bands_partition_the_plan_and_share_their_input_rows(data: st.DataObject, ndim) -> None:
+    """Rows of a band, and full bands, do not depend on the input's size along the first dim."""
+
+    def ints(low: int, high: int) -> tuple[int, ...]:
+        return tuple(data.draw(st.integers(low, high)) for _ in range(ndim))
+
+    receptive_field = ints(1, 6)
+    padding = tuple((data.draw(st.integers(0, r)), data.draw(st.integers(0, r)))
+                    for r in receptive_field)  # fmt: skip
+    g = Geometry(receptive_field, ints(1, 8), padding)
+    size = tuple(max(n, m) for n, m in zip(ints(1, 40), g.min_size, strict=True))
+    tile_size = ints(1, 12)
+    plan = TilePlan(g, size, tile_size)
+    longer = TilePlan(g, (2**40, *size[1:]), tile_size)
+    assert list(plan) == [tile for i in range(plan.grid[0]) for tile in plan.band(i)]
+    for i in range(plan.grid[0]):
+        band, stop = list(plan.band(i)), plan.band_start(i) + plan.tile_input_extent[0]
+        assert {tile.in_start[0] for tile in band} == {plan.band_start(i)}
+        assert all(tile.in_stop[0] <= stop for tile in band)
+        if stop <= size[0]:
+            assert band == list(longer.band(i))

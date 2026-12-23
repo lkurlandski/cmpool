@@ -45,6 +45,7 @@ __all__ = [
     "body_runner",
     "call_body",
     "compute_device",
+    "pad_short",
     "prefetch",
     "prepare",
     "resolve_tile_size",
@@ -117,6 +118,22 @@ def prepare(
         probe(body, geometry, x, device=device)
 
     extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
+    extents, fill = pad_short(geometry, extents, tuple(x.shape[2:]), pad_value, device)
+    return geometry, device, extents, fill, (analysis.graph if traced else None)
+
+
+def pad_short(
+    geometry: Geometry,
+    extents: Tensor,
+    spatial: tuple[int, ...],
+    pad_value: float | None,
+    device: torch.device,
+) -> tuple[Tensor, Fill | None]:
+    """
+    The extents and `Fill` that `prepare` returns, for true `extents` (B, ndim)
+    of samples in an input of size `spatial`. Raises for short samples without a
+    `pad_value`.
+    """
     min_size = torch.tensor(geometry.min_size, dtype=torch.int64)
     short = extents < min_size
     if pad_value is None and bool(short.any()):
@@ -128,12 +145,12 @@ def prepare(
         )
     fill = None
     padded = pad_value is not None and bool(short.any())
-    if padded or bool((extents < torch.tensor(x.shape[2:])).any()):
+    if padded or bool((extents < torch.tensor(spatial)).any()):
         lowest = tuple(extents.min(dim=0).values.tolist())
         fill = Fill(extents.to(device), lowest, 0.0 if pad_value is None else pad_value, padded)
     if padded:
         extents = torch.maximum(extents, min_size)
-    return geometry, device, extents, fill, (analysis.graph if traced else None)
+    return extents, fill
 
 
 def compute_device(body: nn.Module, x: Tensor) -> torch.device:
@@ -230,8 +247,8 @@ def run_tile(
         staging: Moves the tile's input to the compute device.
         ends: (B, ndim) end of each sample on the compute device for the traced
             graph, or None to call the body as usual.
-        moved: The tile's input already on the compute device (from
-            `prefetch`), or None.
+        moved: The tile's input, cut at the end of `x`, already on the compute
+            device (from `prefetch` or a stream; `x` is then not read), or None.
 
     Returns:
         (B, C_out, *outputs) body output: `plan.outputs_per_tile` for a full
@@ -245,11 +262,10 @@ def run_tile(
     if run is call_body:
         per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
     tile_extent = input_extent(plan.geometry, per_tile)
-    stop = _tile_stop(x, tile)
     xt = staging.move(_tile_input(x, tile)) if moved is None else moved
     pad = []
-    for a, b, e in zip(reversed(tile.in_start), reversed(stop), reversed(tile_extent), strict=True):
-        pad += [0, e - (b - a)]
+    for n, e in zip(reversed(xt.shape[2:]), reversed(tile_extent), strict=True):
+        pad += [0, e - n]
     xt = F.pad(xt, pad)
     if fill is not None and fill.needed() and fill.reaches(tile.in_start, tile_extent):
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)

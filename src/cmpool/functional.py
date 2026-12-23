@@ -365,13 +365,7 @@ def _max_pool(
         warn_if_slow_copy(x, device)
         grid = None if output_size is None else _grid(output_size, geometry.ndim)
         topk = 1 if k is None else k
-        for b, extent in enumerate(extents.tolist()):
-            count = math.prod(geometry.num_outputs(extent))
-            if count < topk:
-                raise ValueError(
-                    f"Sample {b} (extent {extent}) has {count} output positions, but k={k}. "
-                    f"Lower k, or drop or lengthen short samples."
-                )
+        _check_topk(geometry, extents, k)
         # NOTE: with traced=True the pool runs the masked traced graph (analysis.py)
         # in place of the body, passing each sample's end; otherwise `ends` is None
         # and the body is called as usual.
@@ -437,6 +431,19 @@ def _settings(
         "grad mode": (torch.is_grad_enabled(), x.requires_grad),
         "autocast": torch.get_autocast_dtype(device.type) if autocast else None,
     }
+
+
+def _check_topk(geometry: Geometry, extents: Tensor, k: int | None) -> None:
+    """
+    Raise if a sample of `extents` (B, ndim) has fewer than `k` (None: 1) output positions.
+    """
+    for b, extent in enumerate(extents.tolist()):
+        count = math.prod(geometry.num_outputs(extent))
+        if count < (1 if k is None else k):
+            raise ValueError(
+                f"Sample {b} (extent {extent}) has {count} output positions, but k={k}. "
+                f"Lower k, or drop or lengthen short samples."
+            )
 
 
 def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:

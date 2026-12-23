@@ -538,9 +538,18 @@ review.
   itself. First case: padded, dilated max pools whose windows can hold only padding, for which
   torch's CPU backward writes out of bounds. *Why:* the same body fails without cmpool, and
   rejecting it would also block sizes for which it works.
-- **D97** (Proposed, 2026-12-23; supersedes D16, amends D23 and D48): dropout layers may be in train mode with
-  `traced=True`. Each call draws one seed from torch's CPU generator; a mask element is a hash of
-  seed, layer call, sample, channel and position. No new option. Alternatives: turning `traced` on by
-  itself (rejected: its rough edges are opt-in for padded bodies too), replaying the RNG (fixes checkpoints, but not
-  halos or winner windows). *Why:* the result is exactly one thinned network, whatever the tiles,
-  algorithm, ranks or compilation. Design: `agent/experiments/dropout-design.md`.
+- **D97** (Accepted, the maintainer, 2026-12-23; supersedes D16, amends D23 and D48): dropout layers
+  may be in train mode with `traced=True`. Each call draws one seed from torch's CPU generator; a
+  mask element is a hash of seed, layer call, sample, channel and position. No new option.
+  Alternatives: turning `traced` on by itself (rejected: its rough edges are opt-in for padded
+  bodies too), replaying the RNG (fixes checkpoints, but not halos or winner windows). Functional
+  dropout, hooks on active layers and dropout in opaque parts stay rejected. *Why:* the result is
+  exactly one thinned network, whatever the tiles, algorithm, ranks or compilation. Design:
+  `agent/experiments/dropout-design.md`.
+- **D98** (Accepted, the maintainer, 2026-12-23; narrows D96): the checkpointed paths ("tiles" and
+  `Reduce`) raise when the body modifies in place a tensor that backward needs. *Why:* autograd
+  raises for this, but `torch.utils.checkpoint` hides it from autograd, so gradients were silently
+  wrong. It is torch's bug, but silent, and cmpool chose the checkpoint, not the user. The first tile
+  of each call compares the version counters of its saved tensors; this needs a private torch
+  function to call the checkpoint's own hooks. It raises in forward, so also for calls with grad
+  enabled that never run backward; the message says to use `no_grad`.

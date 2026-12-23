@@ -33,13 +33,6 @@ small `(values, indices)` per device, merge, recompute on one device. It also sp
 host-to-device copies. Data parallelism (DDP) already works. Open: the API, e.g. `devices=[...]`
 within a process plus a `process_group=` variant.
 
-## Dropout in max-pool bodies [enhancement]
-
-Max-pool bodies reject train-mode dropout: the search and the recompute would see different
-masks. A mask seeded per position (e.g. from a hash of the seed and the output position) would
-make them agree. Dense reductions could support dropout by letting their checkpoints replay the
-RNG state.
-
 ## Merge overlapping winner windows in the recompute [performance]
 
 When the receptive field is much larger than the stride (deep 2D bodies), neighboring winners'

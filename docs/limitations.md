@@ -18,8 +18,7 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
 - Dropout in training mode costs more than torch's: about twice as much per layer on an L40S. It
   made training a tiny 2D body with two dropout layers about 1.4 times slower, and matters less for
   larger ones. Compiling the body removes most of the difference.
-- Dropout masks are the same for any tile size, but not the ones the body alone would draw with the
-  same seed.
+- With the same seed, dropout drops different elements than the body alone would.
 - Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and
   warns. So does any host input when `cmpool` can't load the CUDA runtime library, e.g., on ROCm.
   Copies from pinned 2D input with rows longer than 32 KiB, e.g., wider than 16384 pixels in
@@ -62,6 +61,8 @@ These danger zones encompass behavior that can produce incorrect results.
   channels-first input with that many spatial dimensions.
 - The input's size or batch size used as a number.
 - A tensor modified in place while another view of its memory is used later, and `out=` arguments.
+- Layers with `inplace=True` that overwrite a tensor needed to compute gradients, e.g.,
+  `nn.Hardswish(inplace=True)` after `nn.Sigmoid()`. PyTorch raises an error for these, too.
 - `view` and `reshape`, control flow that `torch.fx` can't follow, and operations that `cmpool`
   doesn't know. If they are local, declare them with [`@cmpool.local`](guide.md#opaque-layers) or
   pass `strict=False`.

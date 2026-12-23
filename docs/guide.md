@@ -176,10 +176,9 @@ you create the pooling layer.
 
 ### Dropout
 
-A pooling layer runs parts of the body several times on the same input, and every run has to drop
-the same elements. Pass `traced=True`, and `cmpool` computes the dropout masks from the position in
-the input instead of drawing them one after the other. Without it, dropout layers in train mode
-raise an exception when the pooling layer is called.
+Bodies with dropout layers need `traced=True` for training. `cmpool` runs parts of the body several
+times on the same input, and this lets it [drop the same elements](how-it-works.md#dropout) every
+time. Without it, dropout layers in train mode raise an exception when you call the pooling layer.
 
 ```python
 dropout_body = nn.Sequential(nn.Conv1d(4, 64, 8), nn.ReLU(), nn.Dropout(0.2))
@@ -187,10 +186,13 @@ head = nn.Linear(64, 1)
 model = nn.Sequential(cmpool.MaxPool(dropout_body, traced=True), head)
 ```
 
-Every call draws new masks. `torch.manual_seed` makes them reproducible, whatever the tile size and
-the device, but they aren't the masks that `body(x)` would draw with the same seed. All of torch's
-dropout layers are supported: `nn.Dropout`, `nn.Dropout1d` to `nn.Dropout3d`, `nn.AlphaDropout`, and
-`nn.FeatureAlphaDropout`. Functional dropout isn't.
+All of torch's dropout layers are supported: `nn.Dropout`, `nn.Dropout1d`, `nn.Dropout2d`,
+`nn.Dropout3d`, `nn.AlphaDropout`, and `nn.FeatureAlphaDropout`. Functional dropout, e.g.,
+`F.dropout`, is not.
+
+Every call drops different elements, and `model.eval()` turns dropout off, as usual. You can change a
+layer's `p` at any time. Use `torch.manual_seed` for reproducible results, which don't depend on the
+tile size or the device. They do differ from those of `body(x)` with the same seed.
 
 ### Variable Length Inputs
 

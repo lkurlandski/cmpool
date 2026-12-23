@@ -65,4 +65,4 @@ and the errors.
   active layers (needs calling torch's hook machinery by hand), dropout in opaque parts (no positions).
 - Found on the way, not dropout's: a body that modifies in place a tensor that backward needs
   (`Sigmoid` then `Hardswish(inplace=True)`) raises in plain torch, but gives silently wrong gradients
-  under the per-tile checkpoints. Not fixed.
+  under the per-tile checkpoints. Fixed since: it raises (D98).

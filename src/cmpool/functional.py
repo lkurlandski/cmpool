@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
@@ -26,6 +29,7 @@ from typing import overload
 import torch
 from torch import Tensor
 from torch import nn
+from torch._C import _autograd
 from torch.nn.functional import pad
 from torch.utils.checkpoint import checkpoint
 
@@ -289,9 +293,9 @@ def max_pool(
             splits them over its ranks (one process and device each), which
             saves time, not memory: every rank must make the same call with
             the same whole `x`, and gets the full result (with the first
-            rank's dropout masks). Gradients are exact once averaged over the group's ranks, as
-            `DistributedDataParallel` does: without it, average them
-            yourself. That includes the gradient of an `x` that is a leaf,
+            rank's dropout masks). Gradients are exact once averaged over the
+            group's ranks, as `DistributedDataParallel` does: without it,
+            average them yourself. That includes the gradient of an `x` that is a leaf,
             which DistributedDataParallel does not average. With "windows",
             every rank recomputes all winner windows. Each call starts by
             comparing the ranks' settings, so an invalid call or a mismatch
@@ -327,6 +331,9 @@ def max_pool(
             without `pad_value`, a sample with fewer than `k` output
             positions, train-mode BatchNorm in `body` (or Dropout without
             `traced=True`), or body output shapes that contradict the geometry.
+        RuntimeError: With `algorithm="tiles"`, if gradients are enabled and
+            the body modifies in place a tensor that backward needs. (With
+            "windows", PyTorch raises for this in backward.)
     """
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
@@ -554,6 +561,8 @@ def reduce(
     Raises:
         ValueError: On a bad `op`, an AttentionPool whose channels differ from
             C_out, and as for `cmpool.functional.max_pool`.
+        RuntimeError: If gradients are enabled and the body modifies in place a
+            tensor that backward needs. PyTorch raises for this in backward.
     """
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
@@ -611,13 +620,7 @@ def _reduce(
     if torch.is_grad_enabled():
         # NOTE: no prefetch here: the checkpoint would save each prefetched
         # tile input for the backward, so memory would grow with the input.
-        # NOTE: bodies draw no random numbers (dropout masks depend only on
-        # `seed`), so the RNG state need not be replayed. Replaying it also fails when
-        # compiling the body first touches the device inside the checkpoint.
-        partials = [
-            checkpoint(partial, x, tile, use_reentrant=False, preserve_rng_state=False)
-            for tile in tiles
-        ]
+        partials = [_checkpoint_tile(partial, body, x, tile, tile is tiles[0]) for tile in tiles]
     else:
         partials = [partial(x, tile, moved) for tile, moved in prefetch(x, tiles, staging)]
     total = merge(op, partials)
@@ -625,6 +628,66 @@ def _reduce(
         ranks = [gather(part, group).unbind(0) for part in total]  # per part, one per rank
         total = merge(op, list(zip(*ranks, strict=True)))
     return finish(op, total, counts)
+
+
+################################################################################
+# Checkpointed tiles
+################################################################################
+
+
+def _checkpoint_tile(
+    run: Callable[..., tuple[Tensor, ...]], body: nn.Module, x: Tensor, tile: Tile, check: bool
+) -> tuple[Tensor, ...]:
+    """
+    `run(x, tile)` under activation checkpointing. With `check`, raise if the
+    body modifies in place a tensor that backward needs.
+    """
+    # NOTE: bodies draw no random numbers (dropout masks depend only on the
+    # call's seed), so the RNG state need not be replayed. Replaying it also fails
+    # when compiling the body first touches the device inside the checkpoint.
+    # NOTE: one checked tile per call is enough, as all tiles run the same
+    # operations. The check keeps the tile's activations until its forward ends.
+    context: Any = (lambda: (_check_in_place(body), nullcontext())) if check else None
+    options = {} if context is None else {"context_fn": context}
+    return checkpoint(run, x, tile, use_reentrant=False, preserve_rng_state=False, **options)
+
+
+@contextmanager
+def _check_in_place(body: nn.Module) -> Generator[None, None, None]:
+    """
+    Raise if a tensor that autograd saves in this context is modified in it.
+
+    Autograd raises for this in backward, but not under `torch.utils.checkpoint`,
+    whose hooks replace the saved tensors, and gradients would be silently wrong.
+    """
+    # NOTE: only the innermost hooks run, so these must call the checkpoint's own.
+    # torch has no public way to get those; its checkpoint uses this function too.
+    hooks = _autograd._top_saved_tensors_default_hooks(True)
+    assert hooks is not None
+    pack, unpack = hooks
+    saved: list[tuple[Tensor, int]] = []
+
+    def record(t: Tensor) -> Any:
+        saved.append((t, t._version))
+        return pack(t)
+
+    with torch.autograd.graph.saved_tensors_hooks(record, unpack):
+        yield
+    modified = any(t._version != version for t, version in saved)
+    saved.clear()  # the hooks may live until backward, but the activations must not
+    if modified:
+        layers = [
+            f"{f'body.{name}' if name else 'body'} ({type(m).__name__})"
+            for name, m in body.named_modules()
+            if getattr(m, "inplace", False)
+        ]
+        found = f" Layers with inplace=True: {', '.join(layers)}." if layers else ""
+        raise RuntimeError(
+            f"The body modifies in place a tensor that an earlier operation needs to compute "
+            f"gradients, so they would be wrong (PyTorch raises for this too).{found} Use "
+            f"inplace=False, or the out-of-place version of the operation. If you need no "
+            f"gradients, call the pool under torch.no_grad()."
+        )
 
 
 ################################################################################
@@ -689,13 +752,11 @@ def _search(
         # `kept`; the winners' values are gathered from `kept` once at the end.
         # Autograd then keeps only the candidate values of each tile (as
         # `_reduce` keeps partials), not a merge graph per tile.
-        # NOTE: no prefetch and no RNG replay, as in `_reduce`.
+        # NOTE: no prefetch, as in `_reduce`.
         kept: list[Tensor] = []
         offset = 0
         for tile in tiles:
-            values, flat = checkpoint(
-                candidates, x, tile, use_reentrant=False, preserve_rng_state=False
-            )
+            values, flat = _checkpoint_tile(candidates, body, x, tile, tile is tiles[0])
             source = offset + torch.arange(values.shape[2], device=device).expand_as(flat)
             offset += values.shape[2]
             kept.append(values)

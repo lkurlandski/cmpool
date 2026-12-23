@@ -34,7 +34,9 @@ from cmpool.functional import reduce
 _COLLECTIVE_TIMEOUT = 60
 _TIMEOUT = 400
 
-_KINDS = ["windows", "tiles", "grid", "grid-tiles", "sum", "mean", "logsumexp", "attention"]
+_KINDS = [
+    "windows", "tiles", "grid", "grid-tiles", "sum", "mean", "logsumexp", "attention", "gated"
+]  # fmt: skip
 
 
 def _body() -> nn.Module:
@@ -55,6 +57,8 @@ def _pool(kind: str, tile_size: int, group: dist.ProcessGroup | None = None) -> 
     if kind == "attention":
         op = AttentionPool(3).double()
         op.query.data = torch.tensor([0.5, -1.0, 2.0], dtype=torch.float64)
+    if kind == "gated":
+        op = AttentionPool(3, hidden=5, gated=True, queries=2).double()
     return Reduce(body, op=op, tile_size=tile_size, process_group=group)
 
 
@@ -68,7 +72,7 @@ class _Net(nn.Module):
         self.pool = _pool(kind, tile_size, group)
         torch.manual_seed(5)
         self.before: nn.Module = nn.Conv1d(2, 2, 1).double()
-        features = {"windows": 6, "tiles": 6, "grid": 9, "grid-tiles": 9}.get(kind, 3)
+        features = {"windows": 6, "tiles": 6, "grid": 9, "grid-tiles": 9, "gated": 6}.get(kind, 3)
         self.head = nn.Linear(features, 1).double()
 
     def forward(self, x: Tensor, lengths: Tensor, scale: float = 1.0) -> Tensor:
@@ -203,7 +207,7 @@ def _case_float16_candidates(group: dist.ProcessGroup) -> None:
 
 
 def _case_compiled(group: dist.ProcessGroup) -> None:
-    for kind in ("windows", "tiles", "attention"):
+    for kind in ("windows", "tiles", "attention", "gated"):
         expected = _Net(kind, 20)
         expected(*_batch()).backward()
         model = _Net(kind, 20, group)

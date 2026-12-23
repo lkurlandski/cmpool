@@ -522,3 +522,15 @@ review.
   over its ranks, and every rank recomputes all winner windows. *Why:* DDP averages, so the
   alternative (exact after summing) would be silently wrong under it; the windows are a small part
   of the work, and splitting them needs communication in backward.
+- **D94** (Accepted, the maintainer, 2026-12-23; extends D49): streams accept 2D and 3D bodies, along
+  the first spatial dim only. The input of one row of tiles is buffered on the compute device, so
+  memory is flat along that dim but grows with the cross-section; users shrink it with fewer tile
+  rows. *Why:* files are read by rows or slices, and no new API is needed. A host buffer would keep
+  device memory flat in every dim, but costs a copy and pinning rules; smaller tiles suffice.
+  Streaming along another dim or tiles in any order: not planned.
+- **D95** (Accepted, the maintainer, 2026-12-23; amends D49 and D51):
+  `stream(lengths=...)` takes each sample's full size up front, as in `forward`. Required for
+  `output_size` (which streams used to reject) and ragged batches. With it, `result` raises until
+  the longest sample has arrived (for every op, so a truncated source is an error rather than a
+  silent partial result); input past it is ignored, as in `forward`. *Why:* bins and masks depend on the sizes, and a
+  running max cannot drop a position later.

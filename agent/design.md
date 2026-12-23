@@ -126,7 +126,7 @@ depends on, not even its gradients when the junk is NaN or inf: the body reads i
   each dim, which gives earliest-raster ties), then merges elementwise with the running winners,
   comparing positions on ties. The first step holds `G_last` masked copies of the tile's body
   output, a small term next to the tile's activations. The recompute is top-k's with `k =
-  prod(G)`. Streams reject a grid, since bins depend on the total length.
+  prod(G)`. Streams need `lengths` for a grid, since bins depend on the total size.
 - **Dense reductions**, output `(B, C_out)`: mean, sum, logsumexp, attention pooling with learned
   queries (`(B, C_out, Q)` for `queries=Q`). See section 5.
 
@@ -181,23 +181,30 @@ map them to input ranges.
 
 A stateful object for inputs that arrive incrementally (generator, socket, file read in pieces),
 created by `MaxPool.stream()` or `Reduce.stream()` (`cmpool.Stream`). It runs under
-`no_grad` only and supports 1D only (streams are inherently 1D). A `MaxPool` with `output_size`
-cannot stream: its bins depend on the total length.
+`no_grad` only. Chunks are pieces along the first spatial dim, whole in the others (sequence
+pieces, image rows, volume slices). Design note: `experiments/streaming-nd-design.md`.
 
-- `update(chunk)` copies the chunk into a device buffer of one full tile (blocking copies, so the
-  caller may reuse a pinned chunk buffer). Each time the buffer is full the body runs on it, the
-  outputs fold into a running state (top-k winners via the same merge as the search pass, or a
-  reduction partial via `_reductions.merge`), and the input the next tile shares with it (`R - S`
-  elements of halo, unpadded) moves to the front. Tile starts follow `_geometry.input_slice`, as in
-  the pool. With `S > R` the next tile starts past the received input and the gap is skipped.
-  The body sees one input shape, so a compiled body compiles once.
-- `result(return_indices=False)` runs the last, partial tile (padded, outputs past the end
-  masked; several tiles when a padded body pads its end by more than its stride) on a copy of the
-  state, so it can be called mid-stream and the stream continues.
+- A **band** is one row of tiles (`TilePlan.band`); its tiles read the same input rows.
+  `update(chunk)` copies the chunk into a device buffer of one band's input, `(B, C_in, rows of a
+  full tile, *other dims)` (blocking copies, so the caller may reuse a pinned chunk buffer). Each
+  time the buffer is full the body runs on the band's tiles (`run_tile`, as in the pool), the
+  outputs fold into a running state (the search pass' merges for top-k winners and grid bins, or
+  `_reductions.merge`), and the rows the next band shares (`R - S`, unpadded) move to the front.
+  With `S > R` the next band starts past the received input and the gap is skipped. 1D is the case
+  of one tile per band. A compiled body sees one input shape, so it compiles once.
+- The size along the first dim is unknown until `result`. Nothing in a complete band depends on
+  it: raster strides (ties) only involve the dims after it, and kept outputs never read past the
+  band. A huge stand-in size is used meanwhile.
+- `result(return_indices=False)` runs the last, incomplete band (several when a padded body pads
+  its end by more than its stride) without changing the stream, so it can be called mid-stream.
   Max-pool values come from the search outputs; there is no recompute, since the input is gone.
-- All samples in a stream have the same length (no `lengths`); stream ragged inputs one per
-  stream. `pad_value` pads a stream shorter than `min_size` as in the pool.
-- Device memory is one tile plus the state, whatever the stream length (GPU test).
+- `stream(lengths=...)` declares each sample's full size up front, for ragged batches and for
+  grids (required: bins depend on it). Valid positions, bins and padded ends then come from it.
+  `result` raises until the longest sample has arrived, for every op; input past it is ignored,
+  as the forward ignores input past `lengths`. Samples too small raise at the first `update`.
+- `pad_value` pads samples shorter than `min_size` as in the pool, in any dim.
+- Device memory is the band buffer, one tile's activations and the state: flat along the first
+  dim, growing with the cross-section (GPU test). Fewer tile rows shrink the buffer.
 - `update` and `result` behave like the pool's forward under compile and autocast: dynamo skips
   them (graph break), `compile_options` applies to the body as in the pool (None compiles it only
   when the caller is compiled), and the body runs under the ambient autocast. The stream works

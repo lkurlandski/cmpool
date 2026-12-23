@@ -27,7 +27,14 @@ features after that (score-based selection first, then gated attention).
 - `dev` pushed 2026-12-23; first CI, docs and guard runs green on every Python (3.10-3.14).
 - 0.2.1 (2026-12-23): the fuzzing fixes and the documentation site. Checks before it: 560 CPU
   tests with the thorough profile, 61 GPU and slow tests.
-- Next: score-based selection, then gated attention (0.3.0).
+- Released: on PyPI, GitHub Release, site live at https://lukekurlandski.com/cmpool/.
+- Releases now use `release/publish.sh` (D90).
+- **Next: score-based selection** (0.3.0), then gated attention. Start with a short design note for
+  the maintainer to review before any code: the API (a `MaxPool` option or a new module), how the
+  score and feature channels are named, and how scores get a gradient (proposal: return them with
+  the features and let the head weight by them). See `agent/experiments/issues-draft.md`.
+- Optional, not decided: PyPI trusted publishing (retires `~/.pypi-token`), opening the drafted
+  roadmap issues, a comparison with Streaming CNN for a paper.
 - Known, documented: a padded max pool with kernel 2 and dilation > 1 can give NaN gradients on
   ragged batches (a window can hold only padding; the traced graph would need the slice start).
 - Known, not fixed: `h + torch.arange(h.shape[1])` (a channel count lined up with a spatial axis)

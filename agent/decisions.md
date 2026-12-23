@@ -538,3 +538,9 @@ review.
   itself. First case: padded, dilated max pools whose windows can hold only padding, for which
   torch's CPU backward writes out of bounds. *Why:* the same body fails without cmpool, and
   rejecting it would also block sizes for which it works.
+- **D97** (Proposed, 2026-12-23; supersedes D16, amends D23 and D48): dropout layers may be in train mode with
+  `traced=True`. Each call draws one seed from torch's CPU generator; a mask element is a hash of
+  seed, layer call, sample, channel and position. No new option. Alternatives: turning `traced` on by
+  itself (rejected: its rough edges are opt-in for padded bodies too), replaying the RNG (fixes checkpoints, but not
+  halos or winner windows). *Why:* the result is exactly one thinned network, whatever the tiles,
+  algorithm, ranks or compilation. Design: `agent/experiments/dropout-design.md`.

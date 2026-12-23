@@ -79,6 +79,7 @@ src/cmpool/
   _reference.py       # naive reference semantics (test oracle, used by verify)
   _tiling.py          # setup, tile runs, host->device transfer, body runner
   _modules.py         # MaxPool, Reduce nn.Module wrappers
+  _dropout.py         # position-seeded dropout masks
   _reductions.py      # dense reduction ops, AttentionPool
   _streaming.py       # streaming inference
   _analysis.py        # static analysis (fx), @cmpool.local

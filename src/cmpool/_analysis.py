@@ -47,6 +47,8 @@ from torch.nn.modules import module as module_hooks
 from torch.nn.modules import padding as padding_layers
 from torch.nn.modules import pooling
 
+from cmpool._dropout import CHANNELWISE
+from cmpool._dropout import SeededDropout
 from cmpool._geometry import Geometry
 from cmpool._geometry import compose
 from cmpool._geometry import crop
@@ -55,7 +57,9 @@ from cmpool._geometry import merge_branches
 
 __all__ = [
     "Analysis",
+    "Dropout",
     "analyze",
+    "hook_kinds",
     "local",
     "refresh",
 ]
@@ -86,7 +90,8 @@ def local(
     NOT DETECTED: a wrong declaration gives silently wrong results; the pool
     does not probe a body the analysis proves valid. Check it with
     `pool.check(x)` (probes) or `cmpool.verify` (reference comparison).
-    Train-mode BatchNorm and Dropout inside the module are still rejected.
+    Train-mode BatchNorm and Dropout inside the module are rejected, also with
+    `traced=True`: cmpool cannot see where the dropout masks belong.
 
     Args:
         receptive_field: Receptive field per spatial dim (an int means 1D).
@@ -117,28 +122,48 @@ def _declared(module: nn.Module) -> Geometry | None:
 
 
 @dataclass(frozen=True)
+class Dropout:
+    """
+    A dropout layer the traced graph calls.
+
+    Attributes:
+        path: Its path in the body.
+        layer: The module.
+        problem: Why the graph cannot run it in train mode, or None.
+    """
+
+    path: str
+    layer: nn.Module
+    problem: str | None
+
+
+@dataclass(frozen=True)
 class Analysis:
     """
     Result of `analyze`.
 
     Attributes:
         geometry: Receptive field and stride of the body.
-        mode_sensitive: (path, module) of every BatchNorm and Dropout the body
-            calls (all of them in the body if not `proven`). They must be in
-            eval mode whenever the body is pooled.
+        mode_sensitive: (path, module) of every BatchNorm the body calls and
+            every Dropout inside a declared module (every BatchNorm and Dropout
+            in the body if not `proven`). They must be in eval mode whenever
+            the body is pooled.
+        dropouts: The other dropout layers. In train mode they need `graph`.
         proven: Static analysis proved the body valid. If False (only with
             `strict=False`), the geometry is the user's and probes must check it.
         padding: The padded layers, as "path (type)", in graph order.
         graph: The traced graph with a mask in front of each padded op, called
-            as `graph(x, ends)` with `ends` the (B, ndim) int64 end of each
-            sample relative to the start of `x` (module docstring). Set when
-            `proven`.
+            as `graph(x, ends, masks)` with `ends` the (B, ndim) int64 end of
+            each sample relative to the start of `x` (module docstring), and
+            `masks` the `_dropout.Masks` for active dropout, else None. Set
+            when `proven`.
         refs: (path, module, forward) of every module the trace called, to tell
             when the body changed since (`refresh`). Modules are weak refs.
     """
 
     geometry: Geometry
     mode_sensitive: tuple[tuple[str, nn.Module], ...]
+    dropouts: tuple[Dropout, ...] = ()
     proven: bool = True
     padding: tuple[str, ...] = ()
     graph: fx.GraphModule | None = None
@@ -293,20 +318,13 @@ def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
         ValueError: If the body module or all modules have hooks, which the
             traced graph would not run.
     """
-    hooks = {
-        "forward": body._forward_hooks or module_hooks._global_forward_hooks,
-        "forward pre": body._forward_pre_hooks or module_hooks._global_forward_pre_hooks,
-        "backward": body._backward_hooks or module_hooks._global_backward_hooks,
-        "backward pre": body._backward_pre_hooks or module_hooks._global_backward_pre_hooks,
-    }
-    for kind, found in hooks.items():
-        if found:
-            raise ValueError(
-                f"The body module (or every module) has {kind} hooks. With traced=True cmpool "
-                f"runs the body's traced graph, which calls the body's submodules but not the "
-                f"body itself, so these hooks would not run. Register them on submodules, or "
-                f"leave traced=False if the body is unpadded."
-            )
+    for kind in hook_kinds(body):
+        raise ValueError(
+            f"The body module (or every module) has {kind} hooks. With traced=True cmpool "
+            f"runs the body's traced graph, which calls the body's submodules but not the "
+            f"body itself, so these hooks would not run. Register them on submodules, or "
+            f"leave traced=False if the body is unpadded."
+        )
     root = _Root(body)
     for path, ref, forward in analysis.refs:
         module = ref()
@@ -322,6 +340,19 @@ def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
         if node.op == "get_attr" and _fetch(graph, node.target) is not _fetch(root, node.target):
             return _reanalyze(body, analysis)
     return analysis
+
+
+def hook_kinds(module: nn.Module) -> list[str]:
+    """
+    The kinds of hooks that calling `module` runs, its own or global ones.
+    """
+    hooks = {
+        "forward": module._forward_hooks or module_hooks._global_forward_hooks,
+        "forward pre": module._forward_pre_hooks or module_hooks._global_forward_pre_hooks,
+        "backward": module._backward_hooks or module_hooks._global_backward_hooks,
+        "backward pre": module._backward_pre_hooks or module_hooks._global_backward_pre_hooks,
+    }
+    return [kind for kind, found in hooks.items() if found]
 
 
 def _reanalyze(body: nn.Module, analysis: Analysis) -> Analysis:
@@ -744,6 +775,7 @@ class _Interpreter:
         self.ndim = ndim
         self.env: dict[fx.Node, Any] = {}
         self.mode_sensitive: dict[int, tuple[str, nn.Module]] = {}
+        self.dropouts: list[Dropout] = []  # one per call
         self.padding: list[str] = []
         # Per tensor node: the memory it lives in, and which view of it.
         self.memory: dict[fx.Node, tuple[fx.Node, fx.Node]] = {}
@@ -819,7 +851,10 @@ class _Interpreter:
                 f"the channels to channels-first before returning."
             )
         return Analysis(
-            out.geometry, tuple(self.mode_sensitive.values()), padding=tuple(self.padding)
+            out.geometry,
+            tuple(self.mode_sensitive.values()),
+            tuple(self.dropouts),
+            padding=tuple(self.padding),
         )
 
     def _where(self, node: fx.Node) -> str:
@@ -1008,7 +1043,18 @@ class _Interpreter:
             self._record(node, path, module)
             return x
         if isinstance(module, dropout._DropoutNd):
-            self._record(node, path, module)
+            node.meta["cmpool_dropout"] = (len(self.dropouts), x.axes, x.geometry.stride)
+            problem = None
+            if isinstance(module, tuple(CHANNELWISE)):
+                ndim = CHANNELWISE[type(module)] or self.ndim
+                if ndim != self.ndim:
+                    problem = f"is for {ndim} spatial dims, but the body works on {self.ndim}"
+                elif x.axes != (_BATCH, _FEATURE, *range(ndim)):
+                    problem = (
+                        f"drops whole channels only of a channels-first (B, C, *spatial) input, "
+                        f"but here the axes are {_describe(x.axes)}"
+                    )
+            self.dropouts.append(Dropout(path, module, problem))
             return x
         if isinstance(module, (nn.Softmax, nn.LogSoftmax, nn.Softmin)):
             if module.dim is None:
@@ -1498,8 +1544,9 @@ class _Interpreter:
 
 def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     """
-    Copy of the traced graph, called as (x, ends), with a mask in front of each
-    padded op and a divisor fix after each padded avg pool (`Analysis.graph`).
+    Copy of the traced graph, called as (x, ends, masks), with a mask in front
+    of each padded op, a divisor fix after each padded avg pool and a
+    `SeededDropout` in place of each dropout call (`Analysis.graph`).
     A padded max pool's outputs past the sample's end are set to 0 after it: a
     window there may hold only masked -inf, and -inf would turn into NaN in
     gradients downstream, even though those outputs are dropped.
@@ -1507,6 +1554,8 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     first = next(n for n in graph.nodes if n.op == "placeholder")
     with graph.inserting_after(first):
         ends = graph.placeholder("ends")
+    with graph.inserting_after(ends):
+        masks = graph.placeholder("masks", default_value=None)
     # NOTE: all masks first, then the divisor fixes: a fix redirects the pool's
     # users, which would hide the pool from a later mask looking for its input.
     fixes = []
@@ -1527,7 +1576,16 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
             fixed = graph.call_function(fix, (node, *args))
         node.replace_all_uses_with(fixed, delete_user_cb=lambda user, f=fixed: user is not f)
     graph.lint()
-    return fx.GraphModule(root, graph)
+    module = fx.GraphModule(root, graph)
+    for node in module.graph.nodes:
+        if "cmpool_dropout" in node.meta:
+            site, axes, stride = node.meta["cmpool_dropout"]
+            layer = root.get_submodule(str(node.target))
+            node.target = f"cmpool_dropout_{site}"
+            node.args, node.kwargs = (node.all_input_nodes[0], masks), {}
+            module.add_submodule(node.target, SeededDropout(layer, site, axes, stride))
+    module.recompile()
+    return module
 
 
 def _counts(geometry: Geometry) -> tuple[tuple[int, int], ...]:

@@ -80,7 +80,7 @@ Some bodies need more care:
 - Bodies must be local: each output may depend only on a bounded window of the input. `cmpool`
   checks this and raises an error if it can't prove it, e.g., for normalization over space or
   attention.
-- Bodies that pad, e.g., with `padding=1`, need `traced=True`.
+- Bodies that pad, e.g., with `padding=1`, and bodies with active dropout need `traced=True`.
 - `cmpool` trusts what you declare with `@cmpool.local`, so a wrong declaration can silently
   produce wrong results.
 

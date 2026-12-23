@@ -34,6 +34,8 @@ from cmpool._distributed import gather
 from cmpool._distributed import resolve_group
 from cmpool._distributed import signature
 from cmpool._distributed import tile_share
+from cmpool._dropout import Masks
+from cmpool._dropout import draw_seed
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
@@ -165,8 +167,9 @@ def max_pool(
     Args:
         body: Valid body mapping (B, C_in, *n) to (B, C_out, *m): local (each
             output position depends only on a bounded input window, the same
-            way everywhere), batch-independent and deterministic. BatchNorm and
-            Dropout must be in eval mode. Rejected: plain functions (wrap them
+            way everywhere), batch-independent and deterministic, apart from
+            dropout layers. BatchNorm must be in eval mode, and Dropout in
+            train mode needs `traced=True`. Rejected: plain functions (wrap them
             in an `nn.Module`), normalization or reductions over space,
             attention, recurrent layers, adaptive pools, positional embeddings,
             resampling (transposed convs, `nn.Upsample`, `F.interpolate`),
@@ -211,8 +214,15 @@ def max_pool(
         traced: Run the body as its traced graph (torch.fx) instead of calling
             it. Required for bodies that pad (conv padding, ceil_mode pools,
             constant pads): the graph applies the padding at each sample's real
-            end. Not needed for unpadded bodies; cannot be combined with
-            `strict=False`. The graph is a snapshot, as with `torch.jit.trace`.
+            end. Also required for dropout layers in train mode: a call draws
+            one seed from torch's default CPU generator, and each mask element
+            is a hash of it, the layer, the sample, the channel and the
+            position, so the result is that of one randomly thinned network,
+            whatever the tile size. The masks are not those `body(x)` would
+            draw. Dropout inside `@cmpool.local` modules, hooks on an active
+            dropout layer, and channel-wise dropout on another layout than
+            channels-first raise. Not needed for other bodies; cannot be
+            combined with `strict=False`. The graph is a snapshot, as with `torch.jit.trace`.
             cmpool raises on train/eval branches, attribute writes during
             tracing and hooks on the body module, and traces again when a
             submodule, parameter or `forward` is replaced. NOT DETECTED:
@@ -278,8 +288,8 @@ def max_pool(
         process_group: None runs all tiles here. A `torch.distributed` group
             splits them over its ranks (one process and device each), which
             saves time, not memory: every rank must make the same call with
-            the same whole `x`, and gets the full result. Gradients are
-            exact once averaged over the group's ranks, as
+            the same whole `x`, and gets the full result (with the first
+            rank's dropout masks). Gradients are exact once averaged over the group's ranks, as
             `DistributedDataParallel` does: without it, average them
             yourself. That includes the gradient of an `x` that is a leaf,
             which DistributedDataParallel does not average. With "windows",
@@ -315,8 +325,8 @@ def max_pool(
             valid (the message names the layer and a fix) or, with
             `strict=False`, that fails a probe, a too-short sample
             without `pad_value`, a sample with fewer than `k` output
-            positions, train-mode BatchNorm or Dropout in `body`, or
-            body output shapes that contradict the geometry.
+            positions, train-mode BatchNorm in `body` (or Dropout without
+            `traced=True`), or body output shapes that contradict the geometry.
     """
     # NOTE: evaluated in the traced part: a constant True under dynamo, False in eager.
     compiling = torch.compiler.is_compiling()
@@ -359,7 +369,7 @@ def _max_pool(
             raise ValueError(
                 f"algorithm must be one of {', '.join(map(repr, _ALGORITHMS))}, got {algorithm!r}."
             )
-        geometry, device, extents, fill, graph = prepare(
+        geometry, device, extents, fill, graph, dropout = prepare(
             body, x, geometry, strict, traced, lengths, pad_value
         )
         warn_if_slow_copy(x, device)
@@ -375,22 +385,35 @@ def _max_pool(
         plan = tile_plan(geometry, x, tile_size)
         if group is not None:
             kind = ("max", algorithm, topk, grid)
-            settings.update(_settings(body, x, extents, plan, pad_value, device, kind))
+            settings.update(_settings(body, x, extents, plan, pad_value, device, dropout, kind))
 
+    seed = draw_seed(device, group) if dropout else None
     tiles, idle = tile_share(plan, group)
     valid_outputs = valid_output_counts(geometry, extents, device)
     if idle:  # no position of the tile it runs counts
         valid_outputs = torch.zeros_like(valid_outputs)
     if algorithm == "tiles":
         values, winners = _search(
-            run, target, x, plan, tiles, valid_outputs, fill, ends, topk, grid, device, group
+            run, target, x, plan, tiles, valid_outputs, fill, ends, seed, topk, grid, device, group
         )
     else:
         with torch.no_grad():
             _, winners = _search(
-                run, target, x, plan, tiles, valid_outputs, fill, ends, topk, grid, device, group
+                run,
+                target,
+                x,
+                plan,
+                tiles,
+                valid_outputs,
+                fill,
+                ends,
+                seed,
+                topk,
+                grid,
+                device,
+                group,
             )
-        values = _recompute(run, target, x, geometry, winners, fill, ends, device)
+        values = _recompute(run, target, x, geometry, winners, fill, ends, seed, device)
     if grid is not None:
         B, C_out = values.shape[:2]
         values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, -1)
@@ -413,6 +436,7 @@ def _settings(
     plan: TilePlan,
     pad_value: float | None,
     device: torch.device,
+    dropout: tuple[tuple[str, float], ...],
     kind: object,
 ) -> dict[str, object]:
     """
@@ -428,6 +452,7 @@ def _settings(
         "tile size": plan.outputs_per_tile,
         "pad_value": pad_value,
         "parameters": signature(body.parameters()),
+        "dropout": dropout,
         "grad mode": (torch.is_grad_enabled(), x.requires_grad),
         "autocast": torch.get_autocast_dtype(device.type) if autocast else None,
     }
@@ -503,7 +528,7 @@ def reduce(
 
     Args:
         body: Valid body (see `max_pool`) mapping (B, C_in, *n) to
-            (B, C_out, *m), with BatchNorm and Dropout in eval mode.
+            (B, C_out, *m).
         x: Input of shape (B, C_in, *N) on any device; see
             `cmpool.functional.max_pool`.
         op: "sum", "mean" or "logsumexp" over each sample's valid output
@@ -558,7 +583,7 @@ def _reduce(
     group = resolve_group(process_group)
     with agreement(group, body, x) as settings:
         check_op(op)
-        geometry, device, extents, fill, graph = prepare(
+        geometry, device, extents, fill, graph, dropout = prepare(
             body, x, geometry, strict, traced, lengths, pad_value
         )
         warn_if_slow_copy(x, device)
@@ -568,8 +593,9 @@ def _reduce(
         plan = tile_plan(geometry, x, tile_size)
         if group is not None:
             kind = op if isinstance(op, str) else (repr(op), signature(op.parameters()))
-            settings.update(_settings(body, x, extents, plan, pad_value, device, kind))
+            settings.update(_settings(body, x, extents, plan, pad_value, device, dropout, kind))
 
+    seed = draw_seed(device, group) if dropout else None
     tiles, idle = tile_share(plan, group)
     valid_outputs = valid_output_counts(geometry, extents, device)  # (B, ndim)
     counts = valid_outputs.prod(dim=1)
@@ -578,15 +604,15 @@ def _reduce(
     staging = Staging(device)
 
     def partial(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, ...]:
-        y = run_tile(run, target, x, plan, tile, fill, ends, staging, moved)
+        y = run_tile(run, target, x, plan, tile, fill, ends, seed, staging, moved)
         invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
         return tile_partial(op, y.flatten(2), invalid.flatten(1))
 
     if torch.is_grad_enabled():
         # NOTE: no prefetch here: the checkpoint would save each prefetched
         # tile input for the backward, so memory would grow with the input.
-        # NOTE: bodies hold no randomness (train-mode Dropout is rejected), so
-        # the RNG state need not be replayed. Replaying it also fails when
+        # NOTE: bodies draw no random numbers (dropout masks depend only on
+        # `seed`), so the RNG state need not be replayed. Replaying it also fails when
         # compiling the body first touches the device inside the checkpoint.
         partials = [
             checkpoint(partial, x, tile, use_reentrant=False, preserve_rng_state=False)
@@ -615,6 +641,7 @@ def _search(
     valid_outputs: Tensor,
     fill: Fill | None,
     ends: Tensor | None,
+    seed: Tensor | None,
     k: int,
     grid: tuple[int, ...] | None,
     device: torch.device,
@@ -645,7 +672,7 @@ def _search(
     staging = Staging(device)
 
     def candidates(x: Tensor, tile: Tile, moved: Tensor | None = None) -> tuple[Tensor, Tensor]:
-        y = run_tile(run, body, x, plan, tile, fill, ends, staging, moved)
+        y = run_tile(run, body, x, plan, tile, fill, ends, seed, staging, moved)
         if bins is not None:
             return _tile_bins(y, tile.out_start, bins, raster)
         invalid = beyond(tile.out_start, valid_outputs, y.shape[2:])  # (B, *outputs)
@@ -935,6 +962,7 @@ def _recompute(
     winners: Tensor,
     fill: Fill | None,
     ends: Tensor | None,
+    seed: Tensor | None,
     device: torch.device,
 ) -> Tensor:
     """
@@ -942,7 +970,7 @@ def _recompute(
 
     Args:
         winners: (B, C_out, k, ndim) output positions on `device`.
-        ends: As for `run_tile`.
+        ends, seed: As for `run_tile`.
 
     Returns:
         (B, C_out, k) values on `device`.
@@ -986,7 +1014,10 @@ def _recompute(
     if ends is not None:
         ends = ends.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim) - starts
 
-    y = run_body(run, body, windows, geometry, ends)  # (U, C_out, *outputs per window)
+    masks = None
+    if seed is not None:  # the masks of the search pass
+        masks = Masks(seed, batch.to(device), starts)
+    y = run_body(run, body, windows, geometry, ends, masks)  # (U, C_out, *outputs per window)
     # Window (b, c, j) contributes channel c at the winner's place in the window.
     channel = torch.arange(C_out, device=device).view(1, C_out, 1).expand(B, C_out, K)
     place = (winners - first).reshape(U, ndim)

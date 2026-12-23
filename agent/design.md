@@ -158,8 +158,8 @@ though, so each tile can be reduced to a small partial and the partials combined
   Details: `agent/experiments/attention-design.md` (D91).
 
 There's no custom `autograd.Function`, so AMP, DDP and compile work as for any checkpointed model.
-The checkpoints don't replay the RNG state, since bodies hold no randomness; dropout could be
-supported here later by turning that back on. Cost: about 2x forward
+The checkpoints don't replay the RNG state: bodies draw no random numbers, and dropout masks are
+hashes of a seed and the position (`_dropout.py`, D97). Cost: about 2x forward
 compute. Memory: one tile's activations plus `O(num_tiles * B * C_out)` partials. That's
 near-constant, not strictly constant, but the partials are negligible next to one tile's
 activations.

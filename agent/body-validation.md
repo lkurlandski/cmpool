@@ -17,7 +17,7 @@ This implies four properties:
 1. **Local**: output depends only on a bounded window.
 2. **Position-independent**: same `g` everywhere (no positional encodings or coordinate channels).
 3. **Batch-independent**: samples don't interact (no train-mode BatchNorm).
-4. **Deterministic**: repeated calls agree (no active dropout or other randomness).
+4. **Deterministic**: repeated calls agree (no randomness; active dropout only as in section 7).
 
 Testable consequence (what the library relies on): **crop commutation**. Running `f` on a tile plus
 halo equals the interior of running `f` on the full input.
@@ -85,8 +85,8 @@ padded ResNet block (`3x3 p1 -> 3x3 p1` plus identity, or with a strided `1x1` s
 - **Position-dependent** (Reject): code that uses the input's spatial size (e.g. `arange` over
   it, size-dependent slicing), constants that vary along a spatial axis (positional embeddings)
 - **Stochastic** (Reject): random ops; functional `F.dropout`/`F.batch_norm` (their mode
-  can't be checked; use the modules). `Dropout*`/`BatchNorm*` modules are recorded and must be in
-  eval mode at every forward (section 5)
+  can't be checked; use the modules). `BatchNorm*` modules are recorded and must be in
+  eval mode at every forward (section 5); so must `Dropout*`, unless `traced=True` (section 7)
 - **Padded without `traced=True`** (Reject): any of the padded ops above; the error names the flag
 - **Padded, out of scope** (Reject): circular padding and size-dependent "SAME" padding (P1);
   reflect and replicate padding (local, but not built: no surveyed classifier uses them); padding
@@ -167,7 +167,8 @@ moderate-size input. It's meant for user test suites and returns a report rather
   - It also records the **mode-sensitive** submodules (BatchNorm, Dropout).
   - `traced=True`: also the train/eval trace comparison and the attribute-write check (section 6).
 - **Every forward**: check only the train/eval flags of the recorded mode-sensitive
-  submodules. Train-mode BatchNorm or Dropout -> `ValueError`, naming the module. This catches
+  submodules. Train-mode BatchNorm (or Dropout, unless section 7 allows it) -> `ValueError`, naming
+  the module. This catches
   `.train()` called after construction while allowing frozen (eval-mode) BatchNorm during training.
   Under `torch.compile` the flags become graph guards, so the check costs nothing. With
   `traced=True` also the hook check and the replaced-module check (section 6).
@@ -195,3 +196,11 @@ one guards and recompiles). cmpool checks what it can:
 
 **Rough edges**: what cmpool cannot detect (settings and side effects in `forward`, and others
 that apply with or without `traced=True`) is listed in the README ("Limitations").
+
+## 7. Active dropout
+
+With `traced=True`, the graph runs each dropout call as a `_dropout.SeededDropout`, whose mask depends
+on the call's seed and the position, so overlapping tiles agree. The layer's mode, `p` and `inplace`
+are read on every call. Rejected while active (train mode, `p > 0`): dropout without `traced=True`, in
+opaque parts (P2), with hooks on the layer (they would not run), and channel-wise dropout on a layout
+or number of spatial dims it is not for.

@@ -15,6 +15,10 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
 - Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
+- Dropout in training mode costs more than torch's: about 5 times as much per layer on an L40S. That
+  doubled the training time of a tiny 2D body, and matters less for larger ones.
+- Dropout masks are the same for any tile size, but not the ones the body alone would draw with the
+  same seed.
 - Host input that isn't pinned is gathered on the CPU one piece at a time, which is slower and
   warns. So does any host input when `cmpool` can't load the CUDA runtime library, e.g., on ROCm.
   Copies from pinned 2D input with rows longer than 32 KiB, e.g., wider than 16384 pixels in
@@ -50,8 +54,11 @@ These danger zones encompass behavior that can produce incorrect results.
   attention, recurrent layers, adaptive and global pools, and positional embeddings.
 - Layers that resample their input, e.g., transposed convolutions and `nn.Upsample`.
 - Circular, reflect, and replicate padding, and negative padding in `F.pad`.
-- Batch normalization and dropout in training mode, functional dropout and batch normalization, and
-  random operations on the input, e.g., `torch.randn_like(x)`.
+- Batch normalization in training mode, functional dropout and batch normalization, and random
+  operations on the input, e.g., `torch.randn_like(x)`.
+- Dropout in training mode without `traced=True`, inside a `@cmpool.local` module, or with hooks on
+  the dropout layer itself. `nn.Dropout1d`, `nn.Dropout2d`, and `nn.Dropout3d` also need a
+  channels-first input with that many spatial dimensions.
 - The input's size or batch size used as a number.
 - A tensor modified in place while another view of its memory is used later, and `out=` arguments.
 - `view` and `reshape`, control flow that `torch.fx` can't follow, and operations that `cmpool`

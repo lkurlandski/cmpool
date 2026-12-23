@@ -380,8 +380,9 @@ def test_valid_body_pooled_in_tiles_matches_reference(body, geometry, channels, 
 
 def test_mode_sensitive_modules_are_recorded_with_paths() -> None:
     body = nn.Sequential(nn.Conv1d(3, 3, 3), nn.BatchNorm1d(3), _Opaque(), nn.Dropout(0.5))
-    paths = [path for path, _ in analyze(body).mode_sensitive]
-    assert sorted(paths) == ["body.1", "body.2.drop", "body.3"]
+    analysis = analyze(body)
+    assert sorted(path for path, _ in analysis.mode_sensitive) == ["body.1", "body.2.drop"]
+    assert [d.path for d in analysis.dropouts] == ["body.3"]
 
 
 def test_in_place_op_updates_every_name_of_its_target() -> None:

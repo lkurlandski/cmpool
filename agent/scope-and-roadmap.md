@@ -123,8 +123,7 @@ value:
    through `AttentionPool`.
 4. **Tile-parallel multi-GPU** (formerly M6): one huge input's tiles split across devices; also
    splits host-to-device copies. API open (design section 8).
-5. **Dropout in max-pool bodies** with a mask seeded per position, so search and recompute
-   agree (D16, design open question 3).
+5. Done (D97): **dropout in bodies** with a mask seeded per position.
 
 On request only:
 

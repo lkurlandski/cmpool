@@ -2,7 +2,15 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-23): 0.3.0, three features
+## Now (2026-12-23): dropout in bodies, on `dev`, not released
+
+- Train-mode dropout works with `traced=True` (D97, Proposed: awaiting the maintainer's review).
+  Code in `src/cmpool/_dropout.py`, tests in `tests/test_dropout.py`, design and costs in
+  `agent/experiments/dropout-design.md`. Not tried on two GPUs (NCCL), only with gloo.
+- Open: in-place layers that break backward in plain torch give silently wrong gradients under the
+  per-tile checkpoints (same file, last bullet); present in 0.3.0.
+
+## Before (2026-12-23): 0.3.0, three features
 
 Checks before the release: 864 tests pass on Python 3.13 / torch 2.15 and on 3.10 / 2.14
 (thorough profile, GPU, two-GPU NCCL, slow).

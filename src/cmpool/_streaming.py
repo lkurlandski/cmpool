@@ -23,6 +23,7 @@ import torch
 from torch import Tensor
 from torch import nn
 
+from cmpool._dropout import draw_seed
 from cmpool._geometry import Geometry
 from cmpool._geometry import TilePlan
 from cmpool._reductions import ReduceOp
@@ -79,6 +80,7 @@ class Stream:
     values come from the search pass, since there is no recompute.
     The result agrees with the pool's forward on the concatenated input,
     whatever the chunk boundaries, up to floating point rounding.
+    Active dropout uses one seed per stream, drawn with the first tile.
 
     Memory: the stream keeps the input rows of one row of tiles on the compute
     device. That does not grow with the size along the first dim, but does with
@@ -150,6 +152,7 @@ class Stream:
         self._layout: _Layout | None = None  # set with the buffer, by the first chunk
         self._next = 0  # index of the next band
         self._filled = 0  # rows of the next band received so far
+        self._seed: Tensor | None = None  # of active dropout's masks, once needed
         self._state: tuple[Tensor, ...] | None = None  # running winners or reduction partial
 
     @property
@@ -366,9 +369,11 @@ class Stream:
         """
         # NOTE: `x` may be shorter than the body needs (the stream checks the
         # sizes itself), so any pad_value does here.
-        _, _, _, _, graph = prepare(
+        _, device, _, _, graph, dropout = prepare(
             self.body, x, self.geometry, self.strict, self.traced, None, pad_value=0.0
         )
+        if dropout and self._seed is None:
+            self._seed = draw_seed(device)
         target = self.body if graph is None else graph  # see functional._max_pool
         return target, body_runner(target, self.compile_options, compiling)
 
@@ -397,7 +402,7 @@ class Stream:
             # NOTE: `run_tile` copies its input before the body, which may write to
             # it in place, sees it: neighboring tiles read parts of the same rows.
             xt = rows[(slice(None), slice(None), *box)]
-            y = run_tile(run, target, rows, plan, tile, fill, ends, staging, xt)
+            y = run_tile(run, target, rows, plan, tile, fill, ends, self._seed, staging, xt)
             if bins is not None:
                 found = _tile_bins(y, tile.out_start, bins, raster)
                 state = found if state is None else _merge_bin_winners(state, found)

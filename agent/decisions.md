@@ -505,3 +505,10 @@ review.
   checks out `main` in place, `release/publish.sh`, instead of blobhoard's `publish.py` with a
   second worktree. *Why:* no extra directory next to the project, and far less code; the guard runs
   first, so the working tree leaves `dev` only for about a second.
+- **D91** (Accepted, the maintainer, 2026-12-23; extends D47): `AttentionPool(channels, *,
+  hidden=None, gated=False, queries=None)`. `hidden` and `gated` score positions with the tanh and
+  gated attention of Ilse et al. 2018, always with biases; the pooled values stay the raw features.
+  `queries=Q` gives `(B, C, Q)`, like `MaxPool(k=...)`, and starts random; None starts at zero, as
+  before, and keeps the state_dict. No multi-head option. *Why:* the standard multiple-instance
+  learning head could not be built from the existing op. Heads are a special case of queries, and
+  projections belong in the body or the head. Design: `agent/experiments/attention-design.md`.

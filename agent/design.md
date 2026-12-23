@@ -127,8 +127,8 @@ depends on, not even its gradients when the junk is NaN or inf: the body reads i
   comparing positions on ties. The first step holds `G_last` masked copies of the tile's body
   output, a small term next to the tile's activations. The recompute is top-k's with `k =
   prod(G)`. Streams reject a grid, since bins depend on the total length.
-- **Dense reductions**, output `(B, C_out)`: mean, sum, logsumexp, attention pooling with a learned
-  query. See section 5.
+- **Dense reductions**, output `(B, C_out)`: mean, sum, logsumexp, attention pooling with learned
+  queries (`(B, C_out, Q)` for `queries=Q`). See section 5.
 
 Top-k combined with adaptive grids is not supported (passing both raises).
 
@@ -151,7 +151,11 @@ though, so each tile can be reduced to a small partial and the partials combined
   is float32 (float64 for a float64 body). Summing millions of positions in bf16 loses too much.
 - **Attention pooling** (`cmpool.AttentionPool(C)`): one learned query `q` of size C; position
   `p` scores `q . h_p`, and the output is the softmax-weighted sum of `h_p` over the sample's valid
-  positions. `q` starts at zero, so the pool starts as mean pooling.
+  positions. `q` starts at zero, so the pool starts as mean pooling. `hidden=L` scores `q . f(h_p)`
+  with a tanh layer `f`, `gated=True` multiplies it by a sigmoid gate (Ilse et al. 2018), and
+  `queries=Q` gives `(B, C, Q)`; several queries start random, since equal ones can stay equal.
+  Partials always have a query dim. One query avoids matrix products, whose bmm cost host time.
+  Details: `agent/experiments/attention-design.md` (D91).
 
 There's no custom `autograd.Function`, so AMP, DDP and compile work as for any checkpointed model.
 The checkpoints don't replay the RNG state, since bodies hold no randomness; dropout could be

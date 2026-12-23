@@ -29,7 +29,13 @@ features after that (score-based selection first, then gated attention).
   tests with the thorough profile, 61 GPU and slow tests.
 - Released: on PyPI, GitHub Release, site live at https://lukekurlandski.com/cmpool/.
 - Releases now use `release/publish.sh` (D90).
-- **Next: score-based selection** (0.3.0), then gated attention. Start with a short design note for
+- **Attention pooling extended** (D91, 2026-12-23): `AttentionPool(C, hidden=, gated=, queries=)`,
+  for 0.3.0 (version not bumped). One query costs the same as before (L40S). 1D at 16M positions,
+  `hidden=128, gated=True`: training 1.6x slower, peak memory 1.5x, since that body is tiny; 2D
+  8192^2: about 10% slower.
+- Being built next to it: 2D/3D streaming and one input over several GPUs (`process_group`). They
+  come before score-based selection, which the maintainer put off.
+- **Later: score-based selection** (formerly planned for 0.3.0). Start with a short design note for
   the maintainer to review before any code: the API (a `MaxPool` option or a new module), how the
   score and feature channels are named, and how scores get a gradient (proposal: return them with
   the features and let the head weight by them). See `agent/experiments/issues-draft.md`.

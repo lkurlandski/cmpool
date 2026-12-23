@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two supported torch releases; the older one runs on the oldest Python.
+        include:
+          - { python: "3.10", torch: "2.14" }
+          - { python: "3.11", torch: "2.15" }
+          - { python: "3.12", torch: "2.15" }
+          - { python: "3.13", torch: "2.15" }
+          - { python: "3.14", torch: "2.15" }
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The locked tools, but torch from its CPU-only index: the locked torch is a CUDA build,
+      # which would download several GB of GPU libraries.
+      - run: |
+          uv venv
+          uv export --frozen --quiet --no-emit-project --no-hashes --prune torch -o /tmp/locked.txt
+          uv pip install --torch-backend cpu -r /tmp/locked.txt -e . "torch==${{ matrix.torch }}.*"
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync ty check src tests
+      - run: uv run --no-sync pytest
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv build
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: dist
+          path: dist/

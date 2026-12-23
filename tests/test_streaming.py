@@ -103,6 +103,21 @@ def test_matches_forward_for_any_chunking(
     _assert_stream_matches_forward(pool, stream, x)
 
 
+def test_body_that_writes_to_its_input_matches_forward() -> None:
+    """The next tile reuses part of this tile's input, which must be unchanged."""
+
+    class Body(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            x *= 2
+            return x[..., 4:] - x[..., :-4]
+
+    pool = _pool("sum", Body(), 2, tile_size=9, geometry=cmpool.Geometry(5))
+    x = torch.randn(2, 2, 60, dtype=torch.float64)
+    stream = pool.stream()
+    _feed(stream, x.clone(), [7, 20])
+    _assert_stream_matches_forward(pool, stream, x)
+
+
 @pytest.mark.parametrize("name", ["max", "top3", "mean", "attention"])
 def test_result_mid_stream_matches_forward_on_the_prefix(name) -> None:
     body = _body([(5, 2, 1), (3, 1, 1)], 2, 0)

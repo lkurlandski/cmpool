@@ -1,6 +1,6 @@
 [project]
 name = "cmpool"
-version = "0.2.0"
+version = "0.2.1"
 description = "Constant-memory pooling over convolutional feature extractors for PyTorch."
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -20,6 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Typing :: Typed",
 ]
@@ -33,6 +34,12 @@ Issues = "https://github.com/lkurlandski/cmpool/issues"
 demos = [
     "pydicom>=3.0.2",
     "torchvision>=0.29.2",
+]
+# The documentation site in docs/; not installed by default.
+docs = [
+    "furo>=2025.12.19; python_version >= '3.12'",
+    "myst-parser>=5.2.1; python_version >= '3.12'",
+    "sphinx>=9.1.1; python_version >= '3.12'",
 ]
 dev = [
     "pytest>=8",
@@ -54,6 +61,7 @@ packages = ["src/cmpool"]
 include = [
     "/src/cmpool",
     "/tests",
+    "/docs/guide.md",
     "/README.md",
     "/LICENSE",
     "/CITATION.cff",

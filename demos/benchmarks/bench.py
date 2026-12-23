@@ -344,7 +344,7 @@ def main() -> None:
         print(f"warning: GPU not free at the end ({busy_after}); results may be skewed")
     if args.out:
         meta = {
-            "args": vars(args),
+            "args": {k: v for k, v in vars(args).items() if k != "out"},
             "gpu": torch.cuda.get_device_name(device),
             "device": str(device),
             "torch": torch.__version__,

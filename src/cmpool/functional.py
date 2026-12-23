@@ -144,8 +144,8 @@ def max_pool(
     The window recompute (the default) is the method of Raff et al., AAAI 2021,
     generalized to N-d tiles, top-k and grids, ragged batches and padded bodies.
 
-    Limits and rough edges are listed under the argument they concern; the README
-    ("Limitations") has the main ones. Check a pool with `cmpool.verify` in your
+    Limits and rough edges are listed under the argument they concern; the
+    documentation ("Limitations") has the main ones. Check a pool with `cmpool.verify` in your
     tests: it catches wrong results on its inputs.
 
     Args:
@@ -157,9 +157,12 @@ def max_pool(
             attention, recurrent layers, adaptive pools, positional embeddings,
             resampling (transposed convs, `nn.Upsample`, `F.interpolate`),
             reflect, replicate and circular padding, negative `F.pad`,
-            functional `F.dropout` and `F.batch_norm`, and random operations;
+            functional `F.dropout` and `F.batch_norm`, random operations, the input's
+            size or batch size used as a number, `out=` arguments, and a tensor
+            modified in place while another view of its memory is used later;
             also, unless `strict=False`, `view`, `reshape`, untraceable control
             flow and unknown operations. NOT DETECTED:
+
             1. Static analysis runs once per body and is cached: a layer
                replaced or a Python attribute `forward` branches on changed
                afterwards is not re-checked (`traced=True` notices replaced
@@ -199,13 +202,16 @@ def max_pool(
             cmpool raises on train/eval branches, attribute writes during
             tracing and hooks on the body module, and traces again when a
             submodule, parameter or `forward` is replaced. NOT DETECTED:
+
             1. A Python setting `forward` branches on, changed after the pool
                was made, is ignored: the traced branch keeps running. Make a
                new pool (`cmpool.verify` catches it on its inputs).
             2. Python side effects in `forward` (print, logging, counters) run
                only while tracing, not on each call.
+
             A padded max pool window holding only padding (dilation) gives
-            -inf, as torch does.
+            -inf, as torch does. With kernel size 2, dilation and samples of
+            different sizes, such windows can also make gradients NaN.
         k: None for global max pooling. An int keeps the `k` largest values
             per channel, sorted descending; the window recompute then runs
             B * C_out * k windows.
@@ -238,7 +244,7 @@ def max_pool(
             supported, and CUDA graphs are split at it. Do not wrap the pool
             in activation checkpointing: it would re-run the search in backward.
         algorithm: How the pool saves memory when gradients are needed
-            (README, "How It Works"). Both first find the
+            (documentation, "How It Works"). Both first find the
             winners tile by tile. "windows": find them under no_grad, then run
             the body again with grad on each winner's receptive field:
             B * C_out * K windows (K = 1, k or prod(output_size)); fast when
@@ -423,8 +429,13 @@ def reduce(
         op: "sum", "mean" or "logsumexp" over each sample's valid output
             positions, per channel, or a `cmpool.AttentionPool(C_out)` (its
             query gets gradients).
-        geometry, strict, traced, lengths, pad_value, tile_size,
-            compile_options: As for `cmpool.functional.max_pool`.
+        geometry: As for `cmpool.functional.max_pool`.
+        strict: As for `cmpool.functional.max_pool`.
+        traced: As for `cmpool.functional.max_pool`.
+        lengths: As for `cmpool.functional.max_pool`.
+        pad_value: As for `cmpool.functional.max_pool`.
+        tile_size: As for `cmpool.functional.max_pool`.
+        compile_options: As for `cmpool.functional.max_pool`.
 
     Returns:
         (B, C_out) on the compute device, in float32, or float64 if the body

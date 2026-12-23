@@ -25,7 +25,7 @@
       "repeats": 5,
       "gpu": 3,
       "skip_free_check": false,
-      "out": "/tmp/claude-1005/s/752068830595/scratchpad/rerun2/conv2d-max.json"
+      "out": "demos/benchmarks/results/conv2d-max.json"
     },
     "gpu": "NVIDIA L40S",
     "device": "cuda:3",

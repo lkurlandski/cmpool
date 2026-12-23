@@ -15,8 +15,20 @@ Updated at the end of every work chunk. Keep it short.
   sample's end (`docs/limitations.md`); also for padded bodies on equal sizes, where plain torch is
   finite. Filling with real input values instead of zeros might fix it. The in-place check (D98) also
   raises if no gradient passes through the overwritten tensor.
-- Not fuzzed yet: compiled bodies, GPU, float16/bf16 autocast, `process_group`, `k`/`output_size`,
-  opaque layers, 3D.
+- Checks at `21c82be`: CPU tests on torch 2.15 and 2.14 / Python 3.10, single-GPU and slow tests,
+  guard, docs; 130k random bodies (seeds 308-320) clean. Two-GPU tests not rerun since 0.4.0. Not
+  pushed.
+- **Next (maintainer): a more extensive round of fuzzing, then the release.** The release is 0.5.0,
+  not 0.4.1, because behavior changes (bodies that write to buffers or reduce over an empty dim now
+  raise). Ask before pushing or publishing.
+- Not fuzzed yet, in the suggested order: compiled bodies; autocast (bf16/float16) and float32;
+  GPU against CPU; `k` > 1, `output_size`, `return_indices`, attention and the other `Reduce` ops on
+  random bodies; `@cmpool.local` layers, nested and reused submodules, hooks, frozen parameters;
+  bodies changed between calls (`refresh`); 3D; `process_group` (gloo on the CPU; two GPUs need
+  permission).
+- Tools in `agent/experiments/fuzzing/`: `deep.sh` (many seeds in parallel), `triage.py` (minimized
+  failures from the logs), `undo.py` (takes back each fix in a copy, to see that the tests notice).
+- For the maintainer to decide: D99 and D100 are Proposed; whether to fix the NaN gradients.
 
 ## Before (2026-12-23): 0.4.0 released (PyPI, GitHub, documentation site)
 

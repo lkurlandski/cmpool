@@ -296,8 +296,9 @@ class _Program:
         p = self.number(0, k // 2) if self.padded else 0
         ceil = self.padded and self.draw(st.booleans())
         if self.draw(st.booleans()):
-            # Not with k = 2: a window can then hold only padding (NaN gradients, documented).
-            d = self.pick([1, 1, 2]) if k == 3 else 1
+            # Not with k = 2 or ceil_mode: a window can then hold only padding, and torch's own
+            # backward on the CPU writes out of bounds for it (wrong gradients or a crash).
+            d = self.pick([1, 1, 2]) if k == 3 and not ceil else 1
             self.add(f"F.max_pool{n}d({h}, {k}, {s}, {p}, {d}, ceil_mode={ceil})", axes)
         else:
             include = self.draw(st.booleans())

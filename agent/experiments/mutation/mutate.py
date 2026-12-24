@@ -2,7 +2,7 @@
 Put single faults into cmpool and count those the CPU tests miss.
 
     mutate.py COVERAGE OUT_DIR [--per-file N] [--workers N] [--seed N] [--only FILE]
-              [--skip RESULTS] [--list]
+              [--skip RESULTS] [--gpu N --beyond COVERAGE --missed RESULTS] [--list]
 
 COVERAGE is a coverage data file recorded with `--cov-context=test`: a fault runs only against the
 tests that reach its line, in a copy of the tests, and stops at the first failure. Results are
@@ -156,7 +156,10 @@ def child(copy, tests):
     import cmpool
 
     assert Path(cmpool.__file__).is_relative_to(copy), cmpool.__file__
-    return pytest.main(["-x", "-q", "-p", "no:cacheprovider", "-p", "no:cov", *tests])
+    markers = "gpu and not slow" if os.environ["CUDA_VISIBLE_DEVICES"] else "not gpu and not slow"
+    return pytest.main(
+        ["-x", "-q", "-m", markers, "-p", "no:cacheprovider", "-p", "no:cov", *tests]
+    )
 
 
 def start(out, i, fault, tests):
@@ -199,9 +202,15 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--only", help="faults in this file only, e.g. _tiling.py")
     parser.add_argument("--skip", type=Path, nargs="*", default=[], help="results of earlier runs")
+    parser.add_argument("--gpu", help="run the GPU tests instead, on this GPU")
+    parser.add_argument("--beyond", help="only lines that this coverage does not reach ...")
+    parser.add_argument("--missed", type=Path, nargs="*", default=[], help="... and these missed")
+    parser.add_argument("--none", nargs="*", help="lines that none of these coverages reaches")
     parser.add_argument("--list", action="store_true", help="only count the faults")
     args = parser.parse_args()
-    os.environ.update(OMP_NUM_THREADS="1", CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1")
+    os.environ.update(
+        OMP_NUM_THREADS="1", CUDA_VISIBLE_DEVICES=args.gpu or "", PYTHONDONTWRITEBYTECODE="1"
+    )
     rng = random.Random(args.seed)
 
     # Faults alike on one line cannot be told apart in the results, so those run again.
@@ -210,11 +219,25 @@ def main():
         rows = [json.loads(line) for line in file.read_text().splitlines()]
         done.update({tuple(r[k] for k in KEY) for r in rows if "file" in r})
 
+    again = set()
+    for file in args.missed:
+        rows = [json.loads(line) for line in file.read_text().splitlines()]
+        again |= {
+            tuple(r[k] for k in KEY) for r in rows if r["outcome"] == "missed" and "file" in r
+        }
+
     jobs = []
     for path in sorted(PACKAGE.glob(args.only or "*.py")):
         lines = tests_by_line(args.coverage, path)
         all_faults = faults(path)
         reached = [f for f in all_faults if lines.get(f[0])]
+        if args.none:  # maybe the processes started by the distributed tests do
+            seen = [tests_by_line(file, path) for file in args.none]
+            reached = [f for f in all_faults if not any(s.get(f[0]) for s in seen)]
+            lines = {f[0]: set() for f in reached}
+        if args.beyond:
+            others = tests_by_line(args.beyond, path)
+            reached = [f for f in reached if not others.get(f[0]) or key(path, f) in again]
         keys = Counter(key(path, f) for f in reached)
         reached = [f for f in reached if key(path, f) not in done or keys[key(path, f)] > 1]
         n = args.per_file * (4 if path.name == "_analysis.py" else 1)
@@ -226,20 +249,19 @@ def main():
     if args.list:
         return
     rng.shuffle(jobs)
-    # These tests start processes, which coverage does not see, so it cannot select among them.
-    jobs = [
-        (fault, sorted(tests | {"tests/test_distributed.py"}, key=rank)) for fault, tests in jobs
-    ]
+    names = {t.split("::")[0] for _, tests in jobs for t in tests}
+    if args.gpu is None:
+        names = {f"tests/{f.name}" for f in ROOT.glob("tests/test_*.py")}
+        for _, tests in jobs:
+            # This file starts processes, which coverage does not see: run all of it.
+            tests.add("tests/test_distributed.py")
+    jobs = [(fault, sorted(tests, key=rank)) for fault, tests in jobs]
     for fault, tests in jobs:
-        if fault[0] == "_distributed.py":
+        if fault[0] == "_distributed.py" and args.gpu is None:
             tests.remove("tests/test_distributed.py")
             tests.insert(0, "tests/test_distributed.py")
     # Without a fault every test must pass; one job per file, slowest first.
-    files = sorted(
-        (f"tests/{f.name}" for f in ROOT.glob("tests/test_*.py")), key=rank, reverse=True
-    )
-    controls = [(None, [f]) for f in files]
-    jobs = controls + jobs
+    jobs = [(None, [f]) for f in sorted(names, key=rank, reverse=True)] + jobs
 
     import torch  # noqa: F401  (loaded once, shared by the forked runs)
 

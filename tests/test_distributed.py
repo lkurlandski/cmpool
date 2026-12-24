@@ -232,6 +232,13 @@ def _case_mismatches_raise_everywhere(group: dist.ProcessGroup) -> None:
     def call(body: nn.Module = body, x: Tensor = x, **options: Any) -> Tensor:
         return max_pool(body, x, process_group=group, **options)
 
+    def attend(op: AttentionPool) -> Tensor:
+        return reduce(body, x, op=op.double(), process_group=group)
+
+    def cast(enabled: bool, dtype: torch.dtype) -> Tensor:
+        with torch.autocast("cpu", dtype, enabled=enabled):
+            return call()
+
     calls: dict[str, Callable[[], Tensor]] = {
         "input shape": lambda: call(x=x[..., :90] if first else x),
         "input dtype": lambda: call(x=x.float() if first else x),
@@ -244,6 +251,10 @@ def _case_mismatches_raise_everywhere(group: dist.ProcessGroup) -> None:
         "kind of pool ": lambda: (
             reduce(body, x, process_group=group) if first else call(algorithm="tiles")
         ),
+        "kind of pool  ": lambda: attend(AttentionPool(3, queries=2 if first else 3)),
+        "kind of pool   ": lambda: attend(AttentionPool(3).requires_grad_(first)),
+        "autocast": lambda: cast(first, torch.bfloat16),
+        "autocast ": lambda: cast(True, torch.bfloat16 if first else torch.float16),
     }
     for name, mismatched in calls.items():
         with pytest.raises(ValueError, match=f"disagree on: .*{name.strip()}"):

@@ -12,6 +12,7 @@ from torch import nn
 import cmpool
 from cmpool import Geometry
 from cmpool._tiling import Staging
+from cmpool._tiling import _copy_box
 from cmpool._tiling import _cudart
 from cmpool._tiling import compute_device
 from cmpool._tiling import resolve_tile_size
@@ -170,3 +171,47 @@ def test_a_body_without_tensors_runs_on_the_device_of_the_attention() -> None:
         assert got.is_cuda
         torch.testing.assert_close(got.cpu(), want)
     assert cmpool.verify(pool, x).ok
+
+
+@pytest.mark.gpu
+def test_staging_with_several_dtypes() -> None:
+    staging = Staging(torch.device("cuda"))
+    for dtype in (torch.float64, torch.float32, torch.int64, torch.float16):
+        x = (torch.randn(2, 3, 40) * 50).to(dtype)[..., 3:30]  # pageable: uses the buffers
+        for _ in range(2):
+            moved = staging.move(x)
+            assert moved.dtype == dtype and torch.equal(moved.cpu(), x)
+
+
+@pytest.mark.gpu
+def test_input_freed_right_after_a_copy_is_not_overwritten() -> None:
+    """The copy is asynchronous, so the memory must not be reused before it is done."""
+    staging = Staging(torch.device("cuda"))
+    staging.move(torch.zeros(2, 2, 64).pin_memory()[..., 1:9])  # makes the side stream
+    assert staging._side is not None
+    busy = torch.randn(4096, 4096, device="cuda")
+    for _ in range(3):
+        x = torch.randn(4, 4, 100_003).pin_memory()
+        want = x[..., 5:90_000].clone()
+        with torch.cuda.stream(staging._side):
+            for _ in range(40):  # so that the copy below waits
+                busy = (busy @ busy).clamp(-1, 1)
+        moved = staging.move(x[..., 5:90_000])
+        shape = x.shape
+        del x
+        others = [torch.empty(shape, pin_memory=True).fill_(-7.0) for _ in range(3)]
+        assert torch.equal(moved.cpu(), want)
+        del others
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("shape", [(2, 2, 40), (2, 2, 30, 40)])
+def test_a_failed_copy_raises(shape: tuple[int, ...]) -> None:
+    class Failing:
+        cudaMemcpy2DAsync = cudaMemcpy3DAsync = staticmethod(lambda *_: 1)
+        cudaGetErrorString = staticmethod(lambda _: b"no such thing")
+
+    src = torch.zeros(shape).pin_memory()[..., 1:9]
+    dst = torch.empty(src.shape, device="cuda")
+    with pytest.raises(RuntimeError, match="copying a tile to the device failed: no such thing"):
+        _copy_box(Failing(), dst, src, 0)  # ty: ignore[invalid-argument-type]

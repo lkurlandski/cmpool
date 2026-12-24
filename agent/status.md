@@ -2,19 +2,24 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-24): 0.5.0 on hold; next, rethink how we test
+## Now (2026-12-24): tests checked with faults; next, what cmpool promises
 
-- **The maintainer holds the 0.5.0 release**: every round still finds bugs, so something in the
-  testing and fuzzing procedure itself is probably wrong. The next session decides what to do about
-  that, before any more fuzzing or features.
-- State: `dev`, not pushed. All findings of the second round are fixed
-  (`agent/experiments/fuzzing/findings.md`); D99-D107 are accepted.
-- The release checks passed on the code of `312c8e0`: two-GPU tests; guard and release tests; on torch
-  2.14 / Python 3.10 the CPU (thorough), GPU, two-GPU and slow tests. On torch 2.15 the thorough
-  profile was not run. Repeat them after any change to the code.
-- 0.4.0 on PyPI has the silent bugs of findings.md (section B), so the hold has a cost, too.
+- **0.5.0 is still on hold.** The maintainer agreed on the bar for it: no fault put into the code may
+  give silently wrong results without a test noticing. Done for the CPU, GPU and distributed code, by
+  running every fault and reading those missed (`agent/experiments/mutation/findings.md`). No bug in
+  cmpool was found; about 800 tests were added, most of them generated (`tests/test_rejections.py`).
+- **Next, for the maintainer:** the list of what cmpool promises, and which promises to drop. First
+  candidate: noticing bodies that were changed after the pool was made. Faults cannot find missing checks.
+- The testing method is not to be emphasized publicly: not in the README, docs or release notes. `agent/`
+  on `dev` is public, though, once pushed.
+- Resources for this work: at most 8 CPUs (`taskset`), one GPU.
+- State: `dev`, not pushed. `src/` has not changed since `312c8e0`. With the new tests, the CPU, GPU and
+  slow tests pass on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10. Not rerun: two-GPU tests
+  (need permission), the thorough profile, the guard.
+- 0.4.0 on PyPI has the silent bugs of `agent/experiments/fuzzing/findings.md` (section B), so the hold
+  has a cost, too.
 
-Evidence for the next session (observations, nothing decided):
+What led to this:
 
 - The fuzzers compare a valid body on valid input with plain torch, and draw only what we thought of.
   D100 fixed that for operations, by generating from the analysis' tables. Nothing does so for the rest:
@@ -29,15 +34,6 @@ Evidence for the next session (observations, nothing decided):
   back known fixes only; faults put in on purpose were tried once, for 0.3.0.
 - Several bugs came from promises cmpool makes about hostile use (noticing changed bodies, hooks,
   replaced forwards). A smaller promise may be worth more than more tests.
-
-Measured since (`agent/experiments/mutation/findings.md`): of 400 random faults put into the code, the
-CPU tests missed 66. Ten were confirmed as gaps, nine of them silent, including `verify` not comparing
-gradients. No bug in cmpool itself; all ten have tests now. The sample suggests dozens more.
-
-**Proposed, waiting for the maintainer:** run all 2,694 faults (about an hour), read each missed one,
-and add tests until none that gives silently wrong results is left; then the same for the GPU code.
-That would be the bar for 0.5.0, instead of clean fuzzing seeds. It finds blind tests, not missing
-checks, so the list of promises below is still needed.
 
 Questions to start from: what does cmpool promise, as a list that tests can be generated from? Which of
 those promises could be dropped or simplified? How do we measure what the tests miss (e.g. mutation

@@ -559,16 +559,16 @@ review.
   (silently wrong), the analysis itself changed the module, and values computed from buffers while
   tracing would go stale. Cost: a body that only counts its calls in a buffer is rejected, and Python
   control flow on a buffer's value cannot be traced (as for parameters).
-- **D100** (Proposed, 2026-12-23): the operation tests are generated from the analysis' own tables
+- **D100** (Accepted, the maintainer, 2026-12-24): the operation tests are generated from the analysis' own tables
   (`tests/test_operations.py`), and the random bodies draw from the same templates. *Why:* the old
   random bodies used 17 of the 113 elementwise operations, and every bug found since 0.3.0 was in
   something they never generated. A new table entry without a template fails the test.
-- **D101** (Proposed, 2026-12-23): input past a sample's end is always replaced by zeros, also without
+- **D101** (Accepted, the maintainer, 2026-12-24): input past a sample's end is always replaced by zeros, also without
   gradients and for bodies without padding. *Why:* fast convolution kernels mix nearby positions, so
   NaN or huge values there changed valid results. Cost on one GPU, ragged batches: 0-2% time for
   bodies of 3 or 8 convs in 1D and 2D, 2% for one 2D or 3D conv, 4-5% for one 1D conv; no memory; nothing if
   all samples have the same size. Training with "tiles" and `Reduce` always paid it.
-- **D102** (Proposed, 2026-12-23): tracing and the contract check hold one process-wide lock and run
+- **D102** (Accepted, the maintainer, 2026-12-24): tracing and the contract check hold one process-wide lock and run
   with inference mode off. *Why:* `torch.fx` patches `nn.Module.__call__` globally, so two threads
   making pools broke each other and the process.
 - **D103** (Accepted, the maintainer, 2026-12-23): bodies whose modules have forward hooks are probed on
@@ -584,3 +584,11 @@ review.
   `Reduce` raises if a parameter was replaced or modified since the forward. *Why:* it reruns the
   body, so gradients were silently wrong with `functional_call` or an early optimizer step. Buffers
   are compared by identity only, because DistributedDataParallel rewrites equal values. Under 1% slower.
+- **D106** (Accepted, the maintainer, 2026-12-24): what the analysis finds out about a body is stored
+  in an attribute of the body (`_cmpool_cache`), not in a global dict with weak keys. *Why:* the traced
+  graph refers to a body that is a single layer or `@cmpool.local` module, so the dict kept both alive
+  forever. Copies and pickles get an empty dict in its place, so files don't need cmpool to load.
+- **D107** (Accepted, the maintainer, 2026-12-24): stricter arguments. `pad_value` must fit the input's
+  dtype; `lengths` must be integers (whole floats raise, too); sizes take NumPy ints but not bools.
+  An empty batch gives an empty result with zero gradients, as in torch. Integer body output raises
+  for max pooling, while `Reduce` still accepts it. The slow-copy warning appears once per body.

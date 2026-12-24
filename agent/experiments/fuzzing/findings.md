@@ -1,25 +1,12 @@
 # Findings of the fuzzing round of 2026-12-23
 
-`open_findings.py` reproduces the open ones that have a line there (marked *). "Silent" means wrong
-results without an error.
+`open_findings.py` shows what happens now for those that were open at first (A1-A14). "Silent" means
+wrong results without an error.
 
-## A. Open, for the maintainer, most serious first
+## A. Open
 
-| # | What happens | Kind | Recommendation |
-|---|---|---|---|
-| A4* | `pad_value=0.5` with integer input is truncated to 0 (5.6% off in the example); `pad_value=-1.5` with uint8 raises a raw overflow error. | silent / raw error | Raise a ValueError if the input's dtype can't hold `pad_value`. |
-| A5* | If the body itself is one leaf layer or a `@cmpool.local` module, the analysis cache keeps it alive forever. `Sequential` bodies are freed. | memory leak | Fix; the cached graph must not hold the body. No API change, but it touches the cache, so left for review. |
-| A6* | Empty batches raise raw errors ("not enough values to unpack", "Dimension out of range"); torch returns `(0, C)`. | raw error | Return `(0, C)`, or a clear ValueError. |
-| A7* | A body with integer output crashes in `MaxPool` with a raw overflow error. | raw error | Clear error. |
-| A8* | `verify` says `ok=False` when results contain inf or NaN, even if they are equal. | false alarm | Compare with `equal_nan` and equal infinities. |
-| A9* | Float `lengths` are truncated silently; bool `lengths`, `tile_size=True` and `Geometry(True)` are accepted. | lax | Reject float and bool. |
-| A10* | `tile_size=np.int64(8)` gives "object is not iterable". | unclear error | Accept through `operator.index`. |
-| A11 | The slow-copy warning appears at every call and points into `functional.py`. | annoyance | Warn once per pool, with the right `stacklevel`. |
-| A12 | A parametrized custom module as body part is taken for a leaf: "Cannot tell how many spatial dims". Old-style `weight_norm` or pruning on a custom module's own parameter is rejected with `traced=True`. | misleading error | Better message. |
-| A13 | A body without parameters plus an `AttentionPool` on the GPU, with CPU input: raw device mismatch. | raw error | Take the device from the op, too. |
-| A14* | `torch.func.grad` over "tiles" or `Reduce` raises, and so does `set_checkpoint_debug_enabled(True)`. | torch limit | The first is documented now. |
-
-A1-A3 were decided and fixed: B9-B11.
+None. A1-A3 are B9-B11, and A4-A13 are B12-B21. A14 (`torch.func.grad` over "tiles" or `Reduce`, and
+`set_checkpoint_debug_enabled(True)`) is a limit of torch and only documented.
 
 ## B. Fixed on `dev`, with tests
 
@@ -40,6 +27,22 @@ A1-A3 were decided and fixed: B9-B11.
 10. **Silent** (was A2, D104). `spectral_norm` in train mode: 1-38% off after a large weight change.
 11. **Silent** (was A3, D105). `functional_call` with "tiles" or `Reduce`: wrong gradients. An optimizer
     step before backward, documented until now, raises too.
+
+12. **Silent** (was A4, D107). `pad_value=0.5` with integer input was truncated to 0, and 1e10 with
+    float16 input became infinite.
+13. Memory leak (was A5, D106): single-layer and `@cmpool.local` bodies were never freed.
+14. Empty batches raised raw errors (was A6); they give empty results now.
+15. Integer body output crashed in `MaxPool` with a raw overflow error (was A7).
+16. `verify` said `ok=False` for equal infinities or NaNs (was A8).
+17. Float and bool `lengths` and bool sizes were accepted (was A9).
+18. NumPy ints as sizes gave an unclear error (was A10).
+19. The slow-copy warning came at every call and pointed into cmpool (was A11).
+20. Unclear errors for custom modules with a parametrization, old `weight_norm` or pruning (was A12).
+21. A body without tensors with an `AttentionPool` on the GPU and CPU input: device mismatch (was A13).
+22. **Silent**, found while fixing A12. With `traced=True`, a layer whose `forward` was replaced a second
+    time went on running the old one in 180 of 300 tries: they were compared by `id`, which Python
+    reuses.
+23. The check that `forward` changes no attribute missed some changes, for the same reason.
 
 ## C. Torch's own (D96), nothing to do
 
@@ -72,3 +75,6 @@ and `fuzz_loose` on the GPU.
 
 After the fixes of A1-A3: `fuzz_options` seeds 81-83 and 91-93 (dropout), `fuzz_structure` 84-88,
 `fuzz_distributed` 87, `fuzz_second_order` 88 and `fuzz_loose` 89 are clean.
+
+After the fixes of A4-A14: `fuzz_options` 111-114 and 121-122 (dropout), `fuzz_structure` 131-133,
+`fuzz_distributed` 141, `fuzz_second_order` 151, `fuzz_loose` and `fuzz_ties` 101-102 are clean.

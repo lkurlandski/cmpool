@@ -60,7 +60,7 @@ class MaxPool(nn.Module):
         output_size: None for global pooling, or the adaptive grid size, an
             int or one int per spatial dim. Cannot be combined with `k`.
         pad_value: Pad samples too short to have an output position with this
-            value. If None, such samples raise.
+            value, which the input's dtype must be able to hold. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
             default.
         compile_options: None (compile the body when the caller is
@@ -301,7 +301,8 @@ class Reduce(nn.Module):
         """
         Run the empirical probes on `x` now. See `cmpool.MaxPool.check`.
         """
-        _check(self.body, self.geometry, x, self.traced)
+        op = self.op if isinstance(self.op, nn.Module) else None
+        _check(self.body, self.geometry, x, self.traced, op)
 
     def extra_repr(self) -> str:
         op = f"op={self.op!r}, " if isinstance(self.op, str) else ""  # else a listed submodule
@@ -319,13 +320,15 @@ def _check_no_group(process_group: ProcessGroup | None) -> None:
         )
 
 
-def _check(body: nn.Module, geometry: Geometry, x: Tensor, traced: bool) -> None:
-    device = compute_device(body, x)
+def _check(
+    body: nn.Module, geometry: Geometry, x: Tensor, traced: bool, op: nn.Module | None = None
+) -> None:
+    device = compute_device(body, x, op)
     graph = None
     if traced:  # probe what the pool runs: the traced graph, refreshed as in a forward
         graph = refresh(body, analyze(body, ndim=geometry.ndim, traced=True)).graph
     if not probe(body, geometry, x, device=device, graph=graph):
         raise ValueError(
-            f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least "
-            f"{list(geometry.min_size)} positions per spatial dim."
+            f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least one "
+            f"sample and {list(geometry.min_size)} positions per spatial dim."
         )

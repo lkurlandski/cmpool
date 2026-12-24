@@ -1,5 +1,5 @@
 """
-Reproduces each open finding of findings.md and prints what happens now:
+Prints what happens now for the findings that were open at first (findings.md):
 
     CUDA_VISIBLE_DEVICES= uv run python agent/experiments/fuzzing/open_findings.py
 """

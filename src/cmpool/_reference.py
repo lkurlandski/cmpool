@@ -20,10 +20,25 @@ from cmpool._reductions import AttentionPool
 from cmpool._reductions import ReduceOp
 
 __all__ = [
+    "as_lengths",
     "normalize_lengths",
     "reference_max_pool",
     "reference_reduce",
 ]
+
+
+def as_lengths(lengths: Tensor) -> Tensor:
+    """
+    `lengths` as an int64 CPU tensor (a copy). Raises for fractions and bools.
+    """
+    # NOTE: the device is spelled out in case of `torch.set_default_device`.
+    lengths = torch.as_tensor(lengths, device="cpu")
+    # An empty list becomes a float tensor.
+    if lengths.numel() and (
+        lengths.dtype == torch.bool or lengths.is_floating_point() or lengths.is_complex()
+    ):
+        raise ValueError(f"lengths must be integers, got dtype {lengths.dtype}.")
+    return lengths.to(torch.int64, copy=True)
 
 
 def normalize_lengths(lengths: Tensor | None, x: Tensor) -> Tensor:
@@ -45,7 +60,7 @@ def normalize_lengths(lengths: Tensor | None, x: Tensor) -> Tensor:
     if lengths is None:
         return full.expand(B, ndim).clone()
 
-    lengths = torch.as_tensor(lengths, device="cpu").to(torch.int64)
+    lengths = as_lengths(lengths)
     if lengths.dim() == 1 and ndim == 1:
         lengths = lengths.unsqueeze(1)
     if tuple(lengths.shape) != (B, ndim):
@@ -63,6 +78,7 @@ def _sample_outputs(
     lengths: Tensor | None,
     pad_value: float | None,
     geometry: Geometry | None,
+    op: ReduceOp | None = None,
 ) -> Iterator[tuple[int, list[int], Tensor]]:
     """
     Yield (b, extent, body output (1, C_out, *m)) for each sample, cropped to
@@ -72,7 +88,8 @@ def _sample_outputs(
         raise ValueError("pad_value requires geometry.")
     extents = normalize_lengths(lengths, x)
     ndim = extents.shape[1]
-    device = next(itertools.chain(body.parameters(), body.buffers()), x).device
+    modules = [body, op] if isinstance(op, nn.Module) else [body]
+    device = next((t for m in modules for t in (*m.parameters(), *m.buffers())), x).device
     for b in range(x.shape[0]):
         extent = extents[b].tolist()
         xb = x[(slice(b, b + 1), slice(None), *(slice(0, n) for n in extent))]
@@ -220,7 +237,7 @@ def reference_reduce(
         body's output dtype. Carries gradients.
     """
     values = []
-    for _, _, out in _sample_outputs(body, x, lengths, pad_value, geometry):
+    for _, _, out in _sample_outputs(body, x, lengths, pad_value, geometry, op):
         flat = out[0].flatten(1)  # (C_out, P)
         if op == "sum":
             values.append(flat.sum(dim=1))

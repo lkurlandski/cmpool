@@ -92,14 +92,17 @@ def probe(
 
     Returns:
         True if the probes ran (or passed before), False if `x` is smaller
-        than `geometry.min_size` in some dim, so nothing was checked.
+        than `geometry.min_size` in some dim or has no samples, so nothing was
+        checked.
 
     Raises:
         ValueError: If a probe fails, naming the probe and what it saw.
     """
     spatial = tuple(x.shape[2:])
-    if len(spatial) != geometry.ndim or any(
-        n < m for n, m in zip(spatial, geometry.min_size, strict=True)
+    if (
+        x.shape[0] == 0
+        or len(spatial) != geometry.ndim
+        or any(n < m for n, m in zip(spatial, geometry.min_size, strict=True))
     ):
         return False
     hooks = tuple(hook for module in body.modules() for hook in forward_hooks(module))
@@ -227,7 +230,8 @@ class VerifyReport:
 
     Attributes:
         ok: Values and gradients are within tolerance and all winners agree.
-        max_value_err: Largest absolute difference of the pooled values.
+        max_value_err: Largest absolute difference of the pooled values (inf where
+            only one is NaN or infinite).
         index_mismatches: Number of winners (b, c[, j]) whose position differs
             (always 0 for a `Reduce`).
         max_grad_err: Largest absolute difference over all compared gradients.
@@ -259,7 +263,8 @@ def verify(
     the inputs it is given, and in the body's current mode. With active dropout,
     the reference uses the masks of the pool's call and runs the traced graph, so
     verify in eval mode too, where it runs the body's own `forward`. Tolerances are
-    elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
+    elementwise, `|a - b| <= atol + rtol * |b|`; equal infinities agree, and so do
+    NaNs. With TF32 or reduced
     precision, loosen them and expect a few index mismatches between
     near-equal values. With a `process_group`, every rank must make the call; gradients
     are averaged over the ranks first.
@@ -273,9 +278,14 @@ def verify(
 
     Returns:
         A `VerifyReport`. Does not touch any `.grad`.
+
+    Raises:
+        ValueError: If `x` has no samples.
     """
     from cmpool._modules import Reduce  # NOTE: local, as modules imports this module.
 
+    if x.shape[0] == 0:
+        raise ValueError(f"verify needs at least one sample, got input of shape {tuple(x.shape)}.")
     mismatches = 0
     state = torch.get_rng_state()
     if isinstance(pool, Reduce):
@@ -370,6 +380,8 @@ def _grads(values: Tensor, weights: Tensor, inputs: list[Tensor]) -> list[Tensor
 def _compare(a: Tensor, b: Tensor, atol: float, rtol: float) -> tuple[bool, float]:
     a = a.detach().double().cpu()
     b = b.detach().double().cpu()
-    diff = (a - b).abs()
-    ok = bool((diff <= atol + rtol * b.abs()).all())
+    same = (a == b) | (a.isnan() & b.isnan())  # inf - inf is NaN
+    diff = (a - b).abs().masked_fill(same, 0.0).nan_to_num(nan=torch.inf, posinf=torch.inf)
+    # NOTE: not `diff <= atol + rtol * |b|`, which any finite `a` passes where b is infinite.
+    ok = bool(torch.isclose(a, b, rtol=rtol, atol=atol, equal_nan=True).all())
     return ok, float(diff.max()) if diff.numel() else 0.0

@@ -13,6 +13,8 @@ grid and its outputs next to artificial edges are dropped (`input_slice`).
 from __future__ import annotations
 
 import itertools
+import operator
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ __all__ = [
     "Geometry",
     "Tile",
     "TilePlan",
+    "as_int",
     "compose",
     "crop",
     "identity",
@@ -32,14 +35,30 @@ __all__ = [
 ]
 
 
+def as_int(value: object) -> int | None:
+    """
+    `value` as an int if it is one (NumPy's included, bool not), else None.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        return operator.index(value)  # ty: ignore[invalid-argument-type]
+    except TypeError:
+        return None
+
+
 def _as_tuple(value: int | Sequence[int], ndim: int | None, name: str) -> tuple[int, ...]:
-    if isinstance(value, int):
-        return (value,) * (1 if ndim is None else ndim)
-    out = tuple(value)
-    if ndim is not None and len(out) != ndim:
-        raise ValueError(f"{name} has {len(out)} dims, expected {ndim}.")
-    if not all(isinstance(v, int) and not isinstance(v, bool) for v in out):
-        raise TypeError(f"{name} must contain ints, got {out!r}.")
+    one = as_int(value)
+    if one is not None:
+        return (one,) * (1 if ndim is None else ndim)
+    if not isinstance(value, Iterable):
+        raise TypeError(f"{name} must be an int or a sequence of ints, got {value!r}.")
+    entries = tuple(value)
+    if ndim is not None and len(entries) != ndim:
+        raise ValueError(f"{name} has {len(entries)} dims, expected {ndim}.")
+    out = tuple(n for n in map(as_int, entries) if n is not None)
+    if len(out) != len(entries):
+        raise TypeError(f"{name} must contain ints, got {entries!r}.")
     return out
 
 
@@ -343,13 +362,17 @@ def _check_ndim(a: Geometry, b: Geometry) -> None:
 def _as_pairs(
     value: int | Sequence[int | tuple[int, int]], ndim: int
 ) -> tuple[tuple[int, int], ...]:
-    entries = [value] * ndim if isinstance(value, int) else list(value)
+    if not isinstance(value, Iterable) or as_int(value) is not None:
+        entries = [value] * ndim
+    else:
+        entries = list(value)
     if len(entries) != ndim:
         raise ValueError(f"padding has {len(entries)} dims, expected {ndim}.")
     pairs = []
     for e in entries:
-        pair = (e, e) if isinstance(e, int) else tuple(e)
-        if len(pair) != 2 or not all(isinstance(v, int) and not isinstance(v, bool) for v in pair):
+        both = tuple(e) if isinstance(e, Iterable) and as_int(e) is None else (e, e)
+        pair = tuple(n for n in map(as_int, both) if n is not None)
+        if len(both) != 2 or len(pair) != 2:
             raise TypeError(f"padding entries must be ints or (left, right) pairs, got {e!r}.")
         if min(pair) < 0:
             raise ValueError(f"padding must be >= 0, got {e!r}.")

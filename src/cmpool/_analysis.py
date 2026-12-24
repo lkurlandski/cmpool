@@ -49,7 +49,10 @@ from torch.nn.modules import module as module_hooks
 from torch.nn.modules import padding as padding_layers
 from torch.nn.modules import pooling
 from torch.nn.utils import parametrizations
+from torch.nn.utils import parametrize
+from torch.nn.utils import prune
 from torch.nn.utils.spectral_norm import SpectralNorm
+from torch.nn.utils.weight_norm import WeightNorm
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from cmpool._dropout import CHANNELWISE
@@ -175,10 +178,33 @@ class Analysis:
     refs: tuple[tuple[str, weakref.ref, Any], ...] = ()
 
 
-# body -> requested ndim (None: inferred) -> analysis. Weak keys: an entry dies with its body.
-_ANALYSES: weakref.WeakKeyDictionary[nn.Module, dict[int | None, Analysis | _Unproven]] = (
-    weakref.WeakKeyDictionary()
-)
+_CACHE = "_cmpool_cache"  # the attribute of a body that holds its `_Cache`
+
+
+class _Cache:
+    """
+    What the analysis found out about one body.
+
+    NOTE: an attribute of the body, not a dict with weak keys: the traced graph
+    refers to the body if that is a single layer, so a global dict would keep
+    both alive forever. Copies and pickles of the body get an empty dict instead.
+    """
+
+    def __init__(self, body: nn.Module) -> None:
+        self.body = weakref.ref(body)
+        self.analyses: dict[int | None, Analysis | _Unproven] = {}  # by requested ndim
+        self.contract_checked = False
+
+    def __reduce__(self) -> tuple[type[dict], tuple[()]]:
+        return dict, ()
+
+
+def _cache(body: nn.Module) -> _Cache:
+    cache = vars(body).get(_CACHE)
+    # `copy.copy` shares the attributes of the original.
+    if not isinstance(cache, _Cache) or cache.body() is not body:
+        cache = vars(body)[_CACHE] = _Cache(body)
+    return cache
 
 
 class _Unproven(ValueError):
@@ -239,7 +265,8 @@ def analyze(
             "traced=True needs a body that static analysis can follow, so it cannot be "
             "combined with strict=False."
         )
-    cached = _ANALYSES.setdefault(body, {})
+    cache = _cache(body)
+    cached = cache.analyses
     # NOTE: not in inference mode: tensors that forward makes from constants become part of
     # the graph, and inference tensors could not be used in training later.
     with _TRACING, torch.inference_mode(False):
@@ -286,9 +313,9 @@ def analyze(
         )
     if traced:
         with _TRACING, torch.inference_mode(False):
-            if body not in _CONTRACT_CHECKED:
+            if not cache.contract_checked:
                 _check_contract(body)
-                _CONTRACT_CHECKED.add(body)
+                cache.contract_checked = True
     return analysis
 
 
@@ -331,8 +358,6 @@ def _trace_and_interpret(
                 )
         cached[ndim] = cached[inferred]
 
-
-_CONTRACT_CHECKED: weakref.WeakSet[nn.Module] = weakref.WeakSet()
 
 # While fx traces, it replaces nn.Module.__call__ and __getattr__ for the whole process, and
 # two traces at once would leave them replaced for good. `_Tracer` ignores other threads.
@@ -409,17 +434,17 @@ def _spectral_norms(body: nn.Module) -> tuple[tuple[str, nn.Module], ...]:
 
 
 def _reanalyze(body: nn.Module, analysis: Analysis) -> Analysis:
-    _ANALYSES.pop(body, None)
-    _CONTRACT_CHECKED.discard(body)
+    vars(body).pop(_CACHE, None)
     return analyze(body, ndim=analysis.geometry.ndim, traced=True)
 
 
 def _forward_of(module: nn.Module) -> Any:
     """
-    What `module(x)` runs: an instance-level forward (by id) or the class's.
+    What `module(x)` runs: an instance-level forward or the class's.
     """
+    # NOTE: not its id, which Python can give to another function once this one is freed.
     own = vars(module).get("forward")
-    return ("instance", id(own)) if own is not None else type(module).forward
+    return own if own is not None else type(module).forward
 
 
 def _check_contract(body: nn.Module) -> None:
@@ -429,7 +454,10 @@ def _check_contract(body: nn.Module) -> None:
     activations), which running the graph would not do.
     """
     modules = dict(body.named_modules())
-    before = {name: _attributes(m) for name, m in modules.items()}
+    # NOTE: `kept` holds the old values: Python can give a freed object's id to a new one,
+    # which would hide the change.
+    kept: list[Any] = []
+    before = {name: _attributes(m, kept) for name, m in modules.items()}
     training = {name: m.training for name, m in modules.items()}
     graphs = []
     try:
@@ -447,11 +475,20 @@ def _check_contract(body: nn.Module) -> None:
             "a module static analysis knows, or remove it."
         )
     for name, m in modules.items():
-        after = _attributes(m)
+        after = _attributes(m, kept)
         changed = sorted(k for k in before[name].keys() | after.keys()
                          if before[name].get(k) != after.get(k))  # fmt: skip
         if changed:
             path = f"body.{name}" if name else "body"
+            for hook in m._forward_pre_hooks.values():
+                if isinstance(hook, (WeightNorm, prune.BasePruningMethod)):
+                    raise ValueError(
+                        f"{path} ({type(m).__name__}) is not a torch layer, but has the older "
+                        f"torch.nn.utils.weight_norm or pruning, which sets its "
+                        f"{changed[0]!r} in a hook at every call. The traced graph that "
+                        f"traced=True runs would not do that. Apply it to a torch layer, e.g. "
+                        f"nn.Conv1d, or make pruning permanent (torch.nn.utils.prune.remove)."
+                    )
             raise ValueError(
                 f"{path} ({type(m).__name__}) changes its attribute {changed[0]!r} in forward. "
                 f"With traced=True cmpool runs the body's traced graph, so this would happen "
@@ -459,15 +496,19 @@ def _check_contract(body: nn.Module) -> None:
             )
 
 
-def _attributes(module: nn.Module) -> dict[str, Any]:
+def _attributes(module: nn.Module, kept: list[Any]) -> dict[str, Any]:
     """
-    Identity of each attribute (and of the items of mutable containers).
+    Identity of each attribute (and of the items of mutable containers), which
+    are valid as long as the caller keeps `kept`.
     """
     out = {}
     for key, value in vars(module).items():
-        if key == "training":
+        if key in ("training", _CACHE):
             continue
         items = None
+        kept.append(value)
+        if isinstance(value, (list, tuple, set, dict)):
+            kept.append(list(value.values() if isinstance(value, dict) else value))
         if isinstance(value, (list, tuple, set)):
             items = tuple(id(v) for v in value)
         elif isinstance(value, dict):
@@ -687,6 +728,11 @@ def _infer_ndim(root: nn.Module, graph: fx.Graph) -> int:
             declared = _declared(module)
             if declared is not None:
                 return declared.ndim
+            if _is_parametrized_custom(module):
+                raise ValueError(
+                    f"{node.target} ({type(module).__name__}) {_PARAMETRIZED_REASON}. "
+                    f"{_PARAMETRIZED_FIX}"
+                )
             if isinstance(module, _SPATIAL_LAYERS):
                 return _layer_ndim(module)
         elif node.op == "call_function" and node.target in _FUNCTIONAL_NDIM:
@@ -694,6 +740,27 @@ def _infer_ndim(root: nn.Module, graph: fx.Graph) -> int:
     raise ValueError(
         "Cannot tell how many spatial dims the body has: it has no conv or pooling layer. "
         "Pass geometry=cmpool.Geometry(...) explicitly."
+    )
+
+
+_PARAMETRIZED_REASON = (
+    "is not a torch layer, but has a parametrization (torch.nn.utils.parametrize), and torch.fx "
+    "does not look into such modules"
+)
+_PARAMETRIZED_FIX = (
+    "Parametrize a torch layer instead, e.g. nn.Conv1d, or wrap the module in one declared with "
+    "@cmpool.local(receptive_field=..., stride=...), or pass strict=False and geometry= to rely "
+    "on empirical probes instead."
+)
+
+
+def _is_parametrized_custom(module: nn.Module) -> bool:
+    """
+    Whether `module` is not torch's own and `register_parametrization` changed its class.
+    """
+    # The new class is a subclass of the original one.
+    return parametrize.is_parametrized(module) and not (
+        type(module).__mro__[1].__module__.startswith("torch.nn")
     )
 
 
@@ -1039,7 +1106,7 @@ class _Interpreter:
         if node.op != "call_module" and "cmpool_source" in node.meta:
             at = f"\n  at {node.meta['cmpool_source']}"
         message = f"{self._where(node)} {reason}. {fix}{at}"
-        if fix in (_UNKNOWN_FIX, _RESHAPE_FIX):
+        if fix in (_UNKNOWN_FIX, _RESHAPE_FIX, _PARAMETRIZED_FIX):
             raise _Unproven(message, f"{self._where(node)} {reason}.{at}", self.padding)
         raise ValueError(message)
 
@@ -1254,6 +1321,8 @@ class _Interpreter:
             return self._flatten(node, (x, module.start_dim, module.end_dim), {})
         if isinstance(module, nn.Unflatten):
             return self._unflatten(node, (x, module.dim, module.unflattened_size), {})
+        if _is_parametrized_custom(module):
+            self._fail(node, _PARAMETRIZED_REASON, _PARAMETRIZED_FIX)
         self._fail(node, "is not on the static-analysis allowlist", _UNKNOWN_FIX)
 
     def _record(self, node: fx.Node, path: str, module: nn.Module) -> None:

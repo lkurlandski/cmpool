@@ -42,6 +42,7 @@ def test_compute_device_is_the_body_tensors_else_the_input() -> None:
     assert compute_device(nn.Conv1d(1, 1, 1), x) == torch.device("cpu")  # a parameter
     assert compute_device(_WithBuffer("cpu"), x) == torch.device("cpu")  # a buffer
     assert compute_device(nn.ReLU(), x) == torch.device("meta")  # no tensors: the input's
+    assert compute_device(nn.ReLU(), x, nn.Linear(1, 1)) == torch.device("cpu")  # the op's
 
 
 @pytest.mark.gpu
@@ -117,13 +118,15 @@ def test_host_input_off_the_fast_path_warns_unless_silenced(
 ) -> None:
     pool = cmpool.MaxPool(nn.Conv1d(2, 4, 4, stride=4)).cuda()
     x = torch.randn(2, 2, 400)
-    with pytest.warns(UserWarning, match="not in pinned memory"):
+    with pytest.warns(UserWarning, match="not in pinned memory") as caught:
         pool(x)
+    assert [w.filename for w in caught] == [__file__]  # it points at the call above
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        pool(x)  # only once per body
         pool(x.pin_memory())
         monkeypatch.setenv("CMPOOL_NO_SLOW_COPY_WARNING", "1")
-        pool(x)
+        cmpool.MaxPool(nn.Conv1d(2, 4, 4, stride=4)).cuda()(x)
 
 
 @pytest.mark.gpu
@@ -151,3 +154,19 @@ def test_staging_copies_any_layout() -> None:
         if i % 11 == 0:
             view = view[:, :1].expand(-1, 4, *view.shape[2:])
         assert torch.equal(staging.move(view).cpu(), view), (view.shape, view.stride())
+
+
+@pytest.mark.gpu
+def test_a_body_without_tensors_runs_on_the_device_of_the_attention() -> None:
+    op = cmpool.AttentionPool(2, queries=2)
+    x = torch.randn(3, 2, 50)
+    want = cmpool.Reduce(nn.MaxPool1d(3, 1), op=op, tile_size=9)(x)
+    pool = cmpool.Reduce(nn.MaxPool1d(3, 1), op=op, tile_size=9).cuda()
+    x = x.pin_memory()
+    pool.check(x)
+    stream = pool.stream()
+    stream.update(x)
+    for got in (pool(x), stream.result()):
+        assert got.is_cuda
+        torch.testing.assert_close(got.cpu(), want)
+    assert cmpool.verify(pool, x).ok

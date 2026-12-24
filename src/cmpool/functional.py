@@ -44,6 +44,7 @@ from cmpool._dropout import draw_seed
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
+from cmpool._geometry import as_int
 from cmpool._geometry import input_extent
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import check_op
@@ -170,7 +171,7 @@ def max_pool(
     tests: it catches wrong results on its inputs.
 
     Args:
-        body: Valid body mapping (B, C_in, *n) to (B, C_out, *m): local (each
+        body: Valid body mapping (B, C_in, *n) to floating-point (B, C_out, *m): local (each
             output position depends only on a bounded input window, the same
             way everywhere), batch-independent and deterministic, apart from
             dropout layers. BatchNorm must be in eval mode, and Dropout in
@@ -198,12 +199,14 @@ def max_pool(
         x: Input of shape (B, C_in, *N) on any device (CPU, pinned and
             memory-mapped tensors included). Tiles and winner windows are
             moved to the compute device, that of the body's first parameter
-            or buffer (else that of `x`); `x` itself is never copied whole.
+            or buffer (if it has none, that of the `AttentionPool`, else that
+            of `x`); `x` itself is never copied whole.
             An `x` already on the GPU still takes up its own size there.
             Tiles of a pinned, row-major host `x` are copied straight from
             it to a CUDA device; any other host `x` has each tile gathered
-            on the CPU first, which is slower and warns (set
-            CMPOOL_NO_SLOW_COPY_WARNING=1 to silence it).
+            on the CPU first, which is slower and warns once per body (set
+            CMPOOL_NO_SLOW_COPY_WARNING=1 to silence it). An empty batch (B = 0)
+            gives an empty result, if the body can run on one.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis; if given, they must match the
             inferred ones. The analysis runs once per body and is cached.
@@ -251,12 +254,13 @@ def max_pool(
             grid of that size: bins follow `torch.nn.AdaptiveMaxPool*d` over
             each sample's valid output positions. The window recompute then
             runs B * C_out * prod(output_size) windows. Cannot be combined with `k`.
-        lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
-            the full extent. Output positions whose window crosses a sample's
+        lengths: Valid extent per sample, integers, (B,) for 1D or (B, ndim).
+            None means the full extent. Output positions whose window crosses a sample's
             extent are ignored.
         pad_value: Pad samples too short to have an output position (shorter
             than `geometry.min_size`, the receptive field for an unpadded body)
-            up to that size with this value. If None, such samples raise.
+            up to that size with this value, which the dtype of `x` must be able to
+            hold. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim (an int is
             broadcast), rounded down to whole output positions. Larger tiles
             can be faster but use more memory. None picks a default, which
@@ -369,8 +373,7 @@ def _max_pool(
 ) -> Tensor | tuple[Tensor, Tensor]:
     group = resolve_group(process_group)
     with agreement(group, body, x) as settings:
-        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
-            raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
+        k = _check_k(k)
         if k is not None and output_size is not None:
             raise ValueError(
                 "Pass k or output_size, not both: top-k per grid bin is not supported."
@@ -382,7 +385,7 @@ def _max_pool(
         geometry, device, extents, fill, graph, dropout = prepare(
             body, x, geometry, strict, traced, lengths, pad_value
         )
-        warn_if_slow_copy(x, device)
+        warn_if_slow_copy(body, x, device)
         grid = None if output_size is None else _grid(output_size, geometry.ndim)
         topk = 1 if k is None else k
         _check_topk(geometry, extents, k)
@@ -426,7 +429,7 @@ def _max_pool(
         values = _recompute(run, target, x, geometry, winners, fill, ends, seed, device)
     if grid is not None:
         B, C_out = values.shape[:2]
-        values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, -1)
+        values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, geometry.ndim)
     elif k is None:
         values, winners = values.squeeze(2), winners.squeeze(2)
     if return_indices:
@@ -468,6 +471,16 @@ def _settings(
     }
 
 
+def _check_k(k: int | None) -> int | None:
+    """
+    Validate `k` and return it as an int or None.
+    """
+    count = None if k is None else as_int(k)
+    if k is not None and (count is None or count < 1):
+        raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
+    return count
+
+
 def _check_topk(geometry: Geometry, extents: Tensor, k: int | None) -> None:
     """
     Raise if a sample of `extents` (B, ndim) has fewer than `k` (None: 1) output positions.
@@ -485,15 +498,13 @@ def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
     """
     Validate `output_size` and return it as one int per spatial dim.
     """
-    if isinstance(output_size, int):
-        grid = (output_size,) * ndim
-    elif isinstance(output_size, Sequence):
-        grid = tuple(output_size)
+    one = as_int(output_size)
+    if one is not None:
+        sizes = [one] * ndim
     else:
-        grid = ()
-    if len(grid) != ndim or any(
-        isinstance(g, bool) or not isinstance(g, int) or g < 1 for g in grid
-    ):
+        sizes = list(map(as_int, output_size)) if isinstance(output_size, Sequence) else []
+    grid = tuple(g for g in sizes if g is not None and g >= 1)
+    if len(sizes) != ndim or len(grid) != ndim:
         raise ValueError(
             f"output_size must be an int >= 1 or {ndim} such ints (one per spatial dim), got "
             f"{output_size!r}."
@@ -594,12 +605,13 @@ def _reduce(
     compiling: bool,
 ) -> Tensor:
     group = resolve_group(process_group)
-    with agreement(group, body, x) as settings:
+    scorer = op if isinstance(op, nn.Module) else None
+    with agreement(group, body, x, scorer) as settings:
         check_op(op)
         geometry, device, extents, fill, graph, dropout = prepare(
-            body, x, geometry, strict, traced, lengths, pad_value
+            body, x, geometry, strict, traced, lengths, pad_value, scorer
         )
-        warn_if_slow_copy(x, device)
+        warn_if_slow_copy(body, x, device)
         target = body if graph is None else graph  # see _max_pool
         ends = None if graph is None else extents.to(device)
         run = body_runner(target, compile_options, compiling)
@@ -886,6 +898,14 @@ def _gather_clamped(x: Tensor, batch: Tensor, starts: Tensor, size: Sequence[int
 _INVALID = 2**62
 
 
+def _check_floating(y: Tensor) -> None:
+    if not y.is_floating_point():
+        raise ValueError(
+            f"Max pooling needs a body with floating-point output, but it outputs {y.dtype}. "
+            f"Convert it at the end of the body, e.g. with `h.float()`."
+        )
+
+
 def _first_max(values: Tensor, valid: Tensor, dim: int) -> tuple[Tensor, Tensor, Tensor]:
     """
     Max over `dim` among valid positions; ties go to the first one.
@@ -927,6 +947,7 @@ def _tile_topk(
         k: Number of winners to keep.
         raster: Raster-order strides over the global output grid, ndim ints.
     """
+    _check_floating(y)
     per_tile = tuple(y.shape[2:])
     # NOTE: within a tile, local raster order agrees with global raster
     # order, so the first maximum and a stable sort break ties correctly.
@@ -1018,6 +1039,7 @@ def _tile_bins(
         over the grid. A bin this tile misses holds -inf at a position offset
         by `_INVALID`.
     """
+    _check_floating(y)
     B = y.shape[0]
     ndim = len(bins)
     # Bins are boxes, so the max over a bin is a max over one dim at a time.

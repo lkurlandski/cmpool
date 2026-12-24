@@ -14,6 +14,7 @@ import functools
 import itertools
 import math
 import os
+import sys
 import types
 import warnings
 import weakref
@@ -50,6 +51,7 @@ __all__ = [
     "beyond",
     "body_runner",
     "call_body",
+    "check_pad_value",
     "compute_device",
     "pad_short",
     "prefetch",
@@ -81,11 +83,13 @@ def prepare(
     traced: bool,
     lengths: Tensor | None,
     pad_value: float | None,
+    op: nn.Module | None = None,
 ) -> tuple[
     Geometry, torch.device, Tensor, Fill | None, nn.Module | None, tuple[tuple[str, float], ...]
 ]:
     """
-    Validate the arguments common to all pools and resolve them.
+    Validate the arguments common to all pools and resolve them. `op` is a
+    reduction with parameters, if the pool has one.
 
     Returns:
         geometry: The body's (inferred or checked) geometry.
@@ -105,6 +109,7 @@ def prepare(
             f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
             f"{tuple(x.shape)}."
         )
+    check_pad_value(pad_value, x.dtype)
     ndim = x.dim() - 2
     if traced:  # the body may have changed since the cached analysis: refresh, then compare
         analysis = refresh(body, analyze(body, ndim=ndim, strict=strict, traced=True))
@@ -161,7 +166,7 @@ def prepare(
                 f"the dropout itself. Register them on the layer before or after it."
             )
         dropout.append((path, float(layer.p)))  # ty: ignore[invalid-argument-type]
-    device = compute_device(body, x)
+    device = compute_device(body, x, op)
     graph = analysis.graph if traced else None
     hooked = [path for path, module in body.named_modules() if forward_hooks(module)]
     if hooked:  # static analysis does not see what hooks on layers do
@@ -212,13 +217,36 @@ def pad_short(
     return extents, fill
 
 
-def compute_device(body: nn.Module, x: Tensor) -> torch.device:
+def check_pad_value(pad_value: float | None, dtype: torch.dtype) -> None:
     """
-    The device a pool runs `body` on: that of its first parameter or buffer,
-    else that of `x` (a body without tensors).
+    Raise if input of `dtype` cannot hold `pad_value`: torch would truncate
+    it, make it infinite or fail. Rounding to a floating-point dtype is fine.
     """
-    tensor = next(itertools.chain(body.parameters(), body.buffers()), None)
-    return x.device if tensor is None else tensor.device
+    if pad_value is None:
+        return
+    try:
+        held = torch.tensor(pad_value, dtype=dtype, device="cpu").item()
+        rounds = dtype.is_floating_point and not (math.isfinite(pad_value) and math.isinf(held))
+        fits = rounds or dtype.is_complex or held == pad_value
+    except (RuntimeError, OverflowError, ValueError):
+        fits = False
+    if not fits:
+        raise ValueError(
+            f"pad_value={pad_value} does not fit the input's dtype, {dtype}. Pass a value that "
+            f"the input can hold, or convert the input."
+        )
+
+
+def compute_device(body: nn.Module, x: Tensor, op: nn.Module | None = None) -> torch.device:
+    """
+    The device a pool runs `body` on: that of the first parameter or buffer of
+    the body, else of `op`, else that of `x`.
+    """
+    for module in (body, op):
+        if module is not None:
+            for tensor in itertools.chain(module.parameters(), module.buffers()):
+                return tensor.device
+    return x.device
 
 
 class Fill(NamedTuple):
@@ -276,7 +304,7 @@ def valid_output_counts(geometry: Geometry, extents: Tensor, device: torch.devic
     (B, ndim) int64 number of valid output positions per sample and dim, on `device`.
     """
     counts = [geometry.num_outputs(e) for e in extents.tolist()]
-    return torch.tensor(counts, dtype=torch.int64, device="cpu").to(device)
+    return torch.tensor(counts, dtype=torch.int64, device="cpu").view(extents.shape).to(device)
 
 
 ################################################################################
@@ -546,9 +574,14 @@ class Staging:
 _QUIET_ENV = "CMPOOL_NO_SLOW_COPY_WARNING"
 
 
-def warn_if_slow_copy(x: Tensor, device: torch.device) -> None:
+# body -> reasons it has warned about. Weak keys: an entry dies with its body.
+_WARNED: weakref.WeakKeyDictionary[nn.Module, set[str]] = weakref.WeakKeyDictionary()
+
+
+def warn_if_slow_copy(body: nn.Module, x: Tensor, device: torch.device) -> None:
     """
-    Warn when tiles of host input `x` cannot be copied straight to a CUDA `device`.
+    Warn when tiles of host input `x` cannot be copied straight to a CUDA
+    `device`, once per body and reason.
     """
     if device.type != "cuda" or x.device.type != "cpu":
         return
@@ -565,12 +598,30 @@ def warn_if_slow_copy(x: Tensor, device: torch.device) -> None:
         reason = "The input's last dim is not contiguous. Pass x.contiguous().pin_memory()."
     else:
         return
+    warned = _WARNED.setdefault(body, set())
+    if reason in warned:
+        return
+    warned.add(reason)
     warnings.warn(
         f"cmpool copies tiles of this host input to the device through a slower path: each "
         f"tile is first gathered on the CPU. {reason} Set {_QUIET_ENV}=1 to silence this "
         f"warning.",
-        stacklevel=4,
+        stacklevel=_user_stacklevel(),
     )
+
+
+_INTERNAL_DIRS = tuple(os.path.dirname(f) + os.sep for f in (__file__, torch.__file__))
+
+
+def _user_stacklevel() -> int:
+    """
+    The `stacklevel` with which the caller's warning points at the innermost
+    frame outside cmpool and torch, i.e., the user's code.
+    """
+    level, frame = 1, sys._getframe(1)
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(_INTERNAL_DIRS):
+        level, frame = level + 1, frame.f_back
+    return level
 
 
 class _Pos(ctypes.Structure):

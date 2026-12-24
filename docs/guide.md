@@ -271,7 +271,7 @@ features = pool(x)
 
 Pin the input (or use a `DataLoader` with `pin_memory=True`) so that `cmpool` can copy each piece
 straight from it. Otherwise, `cmpool` gathers each piece on the CPU first, which is slower, and warns
-you. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
+you once. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
 
 ### Several GPUs for One Input
 

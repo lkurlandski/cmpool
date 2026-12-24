@@ -2,13 +2,12 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-23): second fuzzing round done, on `dev`, not pushed
+## Now (2026-12-24): all findings of the second fuzzing round fixed, on `dev`, not pushed
 
-- **Start with `agent/experiments/fuzzing/findings.md`**: 11 open findings with recommendations
-  (A4 is partly silent), 11 fixed ones, torch's own, and what was covered.
-- A1-A3 are fixed (D103-D105).
-- For the maintainer to decide: A4-A14; D100, D101 and D102 are Proposed.
-- Not done: two-GPU tests, torch 2.14 / Python 3.10, guard. Do them before releasing 0.5.0.
+- `agent/experiments/fuzzing/findings.md`: 23 fixed, none open, torch's own, and what was covered.
+- Decisions D99-D107 are accepted. Nothing waits for the maintainer except the release.
+- **Next: release 0.5.0** (behavior changes, so not 0.4.1). Not done yet: two-GPU tests (need
+  permission), torch 2.14 / Python 3.10, guard. Ask before pushing or publishing.
 
 ## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 

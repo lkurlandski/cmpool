@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+import cmpool
 from cmpool import Geometry
 from cmpool._reference import normalize_lengths
 from cmpool._reference import reference_max_pool
@@ -125,3 +126,13 @@ def test_normalize_lengths() -> None:
         normalize_lengths(torch.tensor([[6, 1], [1, 1]]), x)
     x1 = torch.zeros(2, 1, 5)
     assert normalize_lengths(torch.tensor([2, 5]), x1).tolist() == [[2], [5]]
+
+
+@pytest.mark.parametrize("lengths", [[20.9, 30.2], [20.0, 30.0], [True, True]])
+def test_lengths_must_be_integers(lengths: list) -> None:
+    pool = cmpool.MaxPool(nn.Conv1d(2, 3, 3))
+    given = torch.tensor(lengths)
+    with pytest.raises(ValueError, match="lengths must be integers"):
+        pool(torch.randn(2, 2, 40), lengths=given)
+    with pytest.raises(ValueError, match="lengths must be integers"):
+        pool.stream(lengths=given)

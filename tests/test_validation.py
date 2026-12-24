@@ -16,6 +16,7 @@ from cmpool import MaxPool
 from cmpool import Reduce
 from cmpool import verify
 from cmpool._reference import reference_max_pool
+from cmpool._validation import _compare
 from cmpool._validation import probe
 from cmpool.functional import max_pool
 
@@ -374,3 +375,19 @@ def test_spectral_norm_updated_once_trains_like_torch() -> None:
             optimizer.zero_grad()
             y.square().sum().backward()
             optimizer.step()
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_verify_takes_equal_infinities_and_nans_as_equal(value: float) -> None:
+    x = torch.randn(2, 3, 30, dtype=torch.float64)
+    x[0, 0] = value
+    report = verify(MaxPool(nn.MaxPool1d(3, 1), tile_size=8), x)
+    assert report.ok and report.max_value_err == 0
+
+
+def test_compare_finds_infinities_and_nans_on_one_side() -> None:
+    inf, nan = float("inf"), float("nan")
+    for a, b in [(inf, 1.0), (1.0, inf), (inf, -inf), (nan, 1.0), (1.0, nan), (nan, inf)]:
+        assert _compare(torch.tensor([a]), torch.tensor([b]), 1e-5, 1e-4) == (False, inf)
+    same = torch.tensor([inf, -inf, nan, 1.0])
+    assert _compare(same, same.clone(), 1e-5, 1e-4) == (True, 0.0)

@@ -7,6 +7,7 @@ import copy
 import math
 import subprocess
 import sys
+from typing import Any
 
 import numpy as np
 import pytest
@@ -984,3 +985,94 @@ def test_functional_call_works_with_windows() -> None:
     for a, b in zip(*(torch.autograd.grad(y.sum(), [*new.values()]) for y in (got, want)),
                     strict=True):  # fmt: skip
         torch.testing.assert_close(a, b)
+
+
+@pytest.mark.parametrize(
+    ("value", "dtype", "fits"),
+    [
+        (0.5, torch.int64, False),
+        (-1.0, torch.uint8, False),
+        (-1.5, torch.uint8, False),
+        (math.nan, torch.int64, False),
+        (0.5, torch.bool, False),
+        (1e10, torch.float16, False),
+        (7.0, torch.uint8, True),
+        (0.1, torch.float16, True),
+        (-math.inf, torch.float32, True),
+    ],
+)
+def test_pad_value_must_fit_the_input(value: float, dtype: torch.dtype, fits: bool) -> None:
+    class Convert(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x.double()
+
+    pool = MaxPool(Convert(), geometry=Geometry(1), pad_value=value)
+    x = torch.ones(2, 3, 5, dtype=dtype)
+    if fits:
+        assert torch.equal(pool(x), torch.ones(2, 3, dtype=torch.float64))
+        pool.stream().update(x)
+        return
+    with pytest.raises(ValueError, match="does not fit the input's dtype"):
+        pool(x)
+    with pytest.raises(ValueError, match="does not fit the input's dtype"):
+        pool.stream().update(x)
+
+
+_EMPTY_POOLS = {
+    "max": (lambda b: MaxPool(b, tile_size=9), ()),
+    "tiles": (lambda b: MaxPool(b, tile_size=9, algorithm="tiles"), ()),
+    "topk": (lambda b: MaxPool(b, k=2), (2,)),
+    "grid": (lambda b: MaxPool(b, output_size=4), (4,)),
+    "traced": (lambda b: MaxPool(b, traced=True, pad_value=0.0), ()),
+    "sum": (lambda b: Reduce(b, op="sum", tile_size=9), ()),
+    "mean": (lambda b: Reduce(b), ()),
+    "attention": (lambda b: Reduce(b, op=AttentionPool(4, queries=2).double()), (2,)),
+}
+
+
+@pytest.mark.parametrize("name", _EMPTY_POOLS)
+def test_empty_batch(name: str) -> None:
+    make, rest = _EMPTY_POOLS[name]
+    body = _body([(3, 1, 1), (2, 2, 1)], 2, seed=0)
+    pool = make(body)
+    x = torch.randn(0, 2, 40, dtype=torch.float64)
+    lengths = torch.zeros(0, dtype=torch.int64)
+    y = pool(x)
+    assert y.shape == pool(x, lengths=lengths).shape == (0, 4, *rest)
+    y.sum().backward()  # zeros, not None, which DistributedDataParallel would wait for
+    for p in body.parameters():
+        assert p.grad is not None and not p.grad.any()
+    if isinstance(pool, MaxPool):
+        assert pool(x, return_indices=True)[1].shape == (0, 4, *rest, 1)
+    stream = pool.stream(lengths=lengths)
+    stream.update(x)
+    assert stream.result().shape == y.shape
+    with pytest.raises(ValueError, match="at least one sample"):
+        cmpool.verify(pool, x)
+
+
+def test_integer_body_output_raises_for_max_but_reduces() -> None:
+    class Integers(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return (x * 9).long()
+
+    x = torch.randn(2, 3, 20)
+    modes: list[dict[str, Any]] = [{}, {"k": 2}, {"output_size": 2}, {"algorithm": "tiles"}]
+    for options in modes:
+        pool = MaxPool(Integers(), geometry=Geometry(1), **options)
+        with pytest.raises(ValueError, match=r"outputs torch.int64\. .*h.float\(\)"):
+            pool(x)
+    total = Reduce(Integers(), op="sum", geometry=Geometry(1))(x)
+    assert torch.equal(total, (x * 9).long().sum(2).float())
+
+
+def test_sizes_accept_numpy_ints() -> None:
+    body = _body([(3, 1, 1)], 2, seed=0)
+    x = torch.randn(2, 2, 40, dtype=torch.float64)
+    n: Any = np.int64(4)
+    assert torch.equal(MaxPool(body, tile_size=n, k=n)(x), MaxPool(body, tile_size=4, k=4)(x))
+    assert torch.equal(MaxPool(body, output_size=n)(x), MaxPool(body, output_size=4)(x))
+    with pytest.raises(TypeError, match="tile_size must"):
+        MaxPool(body, tile_size=True)(x)
+    with pytest.raises(ValueError, match="output_size must"):
+        MaxPool(body, output_size=True)(x)

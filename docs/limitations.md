@@ -21,7 +21,8 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   `algorithm="tiles"`, because it has put the original parameters back by then. The default
   `algorithm="windows"` works.
 - `torch.func.grad` and similar transforms raise an error for `cmpool.Reduce` and
-  `algorithm="tiles"`, because PyTorch doesn't support them with activation checkpointing.
+  `algorithm="tiles"`, because PyTorch doesn't support them with activation checkpointing. So does
+  `torch.utils.checkpoint.set_checkpoint_debug_enabled(True)`.
 - Dropout in training mode costs more than torch's: about twice as much per layer on an L40S. It
   made training a tiny 2D body with two dropout layers about 1.4 times slower, and matters less for
   larger ones. Compiling the body removes most of the difference.
@@ -73,6 +74,10 @@ These danger zones encompass behavior that can produce incorrect results.
   would see different weights. With `torch.nn.utils.parametrizations.spectral_norm`, read
   `layer.weight` once per step in training mode, which updates the estimate, then call
   `layer.eval()`. The layer still trains.
+- Your own modules with a parametrization from `torch.nn.utils.parametrize`, which `torch.fx` doesn't
+  look into, or, with `traced=True`, with the older `torch.nn.utils.weight_norm` or pruning. On
+  PyTorch's layers, all of these work.
+- Bodies with integer output, for `cmpool.MaxPool`.
 - PyTorch layers with a replaced `forward`, and forward hooks that mix positions, e.g., subtract the
   mean over space.
 - Dropout in training mode without `traced=True`, inside a `@cmpool.local` module, or with hooks on

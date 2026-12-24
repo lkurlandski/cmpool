@@ -2,12 +2,37 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-24): all findings of the second fuzzing round fixed, on `dev`, not pushed
+## Now (2026-12-24): 0.5.0 on hold; next, rethink how we test
 
-- `agent/experiments/fuzzing/findings.md`: 23 fixed, none open, torch's own, and what was covered.
-- Decisions D99-D107 are accepted. Nothing waits for the maintainer except the release.
-- **Next: release 0.5.0** (behavior changes, so not 0.4.1). Not done yet: two-GPU tests (need
-  permission), torch 2.14 / Python 3.10, guard. Ask before pushing or publishing.
+- **The maintainer holds the 0.5.0 release**: every round still finds bugs, so something in the
+  testing and fuzzing procedure itself is probably wrong. The next session decides what to do about
+  that, before any more fuzzing or features.
+- State: `dev`, not pushed. All findings of the second round are fixed
+  (`agent/experiments/fuzzing/findings.md`); D99-D107 are accepted.
+- The release checks passed on the code of `312c8e0`: two-GPU tests; guard and release tests; on torch
+  2.14 / Python 3.10 the CPU (thorough), GPU, two-GPU and slow tests. On torch 2.15 the thorough
+  profile was not run. Repeat them after any change to the code.
+- 0.4.0 on PyPI has the silent bugs of findings.md (section B), so the hold has a cost, too.
+
+Evidence for the next session (observations, nothing decided):
+
+- The fuzzers compare a valid body on valid input with plain torch, and draw only what we thought of.
+  D100 fixed that for operations, by generating from the analysis' tables. Nothing does so for the rest:
+  arguments, dtypes, what users do to a body or pool between calls, and the state of the process
+  (threads, default device, inference mode, functional_call).
+- Many findings of the second round lie in that rest: B2-B5, B7, B9-B12, B14, B17, B18, B22.
+- B22 (a replaced `forward` ignored, silent, in 0.4.0) was found by luck: a new test of an error
+  message failed once in several runs. `fuzz_structure.py` changes bodies between calls, but never
+  assigns a `forward`.
+- That bug needed a coincidence (a reused `id`), so one passing run says little; it failed in 180 of 300.
+- Clean seeds were counted as evidence, but nobody measured what the fuzzers can miss. `undo.py` takes
+  back known fixes only; faults put in on purpose were tried once, for 0.3.0.
+- Several bugs came from promises cmpool makes about hostile use (noticing changed bodies, hooks,
+  replaced forwards). A smaller promise may be worth more than more tests.
+
+Questions to start from: what does cmpool promise, as a list that tests can be generated from? Which of
+those promises could be dropped or simplified? How do we measure what the tests miss (e.g. mutation
+testing)? What result would be enough to release?
 
 ## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 

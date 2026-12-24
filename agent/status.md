@@ -8,8 +8,12 @@ Updated at the end of every work chunk. Keep it short.
   give silently wrong results without a test noticing. Done for the CPU, GPU and distributed code, by
   running every fault and reading those missed (`agent/experiments/mutation/findings.md`). No bug in
   cmpool was found; about 800 tests were added, most of them generated (`tests/test_rejections.py`).
-- **Next, for the maintainer:** the list of what cmpool promises, and which promises to drop. First
-  candidate: noticing bodies that were changed after the pool was made. Faults cannot find missing checks.
+- **Next: write the list of what cmpool promises, as a proposal for the maintainer to review.** Asked at
+  the end of the last session, not answered yet: confirm before starting. Faults cannot find missing
+  checks, so this list is what remains of the rethink. See "The proposal" below.
+- Also unanswered: whether to reword the messages of the unpushed commits that mention faults (40fdb0f,
+  93f3036, 5a6604c) before pushing `dev`. That rewrites local history, so only with an OK.
+- After that: the checks not rerun (below), then the release of 0.5.0. Ask before pushing or publishing.
 - The testing method is not to be emphasized publicly: not in the README, docs or release notes. `agent/`
   on `dev` is public, though, once pushed.
 - Resources for this work: at most 8 CPUs (`taskset`), one GPU.
@@ -35,9 +39,20 @@ What led to this:
 - Several bugs came from promises cmpool makes about hostile use (noticing changed bodies, hooks,
   replaced forwards). A smaller promise may be worth more than more tests.
 
-Questions to start from: what does cmpool promise, as a list that tests can be generated from? Which of
-those promises could be dropped or simplified? How do we measure what the tests miss (e.g. mutation
-testing)? What result would be enough to release?
+### The proposal (recommended by Claude, nothing decided)
+
+- One rule: **the body is fixed once the pool exists.** Parameter and buffer values may change
+  (training, `load_state_dict`); replacing layers or `forward`, or changing flags, is unsupported.
+- Why: several silent bugs (B22, B23) came from trying to notice such changes, and the promise is already
+  uneven: `traced=False` documents them as not detected, `traced=True` notices some and traces again.
+- Cost: with `traced=True`, a replaced layer is no longer picked up. It is a change of behavior, so it
+  needs a decision entry, `docs/limitations.md` and the docstrings.
+- Code concerned: `refresh`, `_reanalyze`, `_forward_of` and `Analysis.refs` in `_analysis.py`. Look first
+  at what else relies on `refresh`: it also rejects hooks on the body, and traces again when a parameter
+  or buffer object is replaced (`functional_call`, pruning, parametrizations), which must keep working.
+- For the rest of the list, go through the public arguments, docstrings and `docs/limitations.md`: for each
+  promise, say how it is tested, or propose to drop it. The areas that fuzzing did not draw from are
+  arguments, dtypes, changes between calls, and the state of the process.
 
 ## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 
@@ -55,7 +70,7 @@ testing)? What result would be enough to release?
 - Checks at `21c82be`: CPU tests on torch 2.15 and 2.14 / Python 3.10, single-GPU and slow tests,
   guard, docs; 130k random bodies (seeds 308-320) clean. Two-GPU tests not rerun since 0.4.0. Not
   pushed.
-- **Next (maintainer): a more extensive round of fuzzing, then the release.** The release is 0.5.0,
+- (Done since: a more extensive round of fuzzing.) The release is 0.5.0,
   not 0.4.1, because behavior changes (bodies that write to buffers or reduce over an empty dim now
   raise). Ask before pushing or publishing.
 - Not fuzzed yet, in the suggested order: compiled bodies; autocast (bf16/float16) and float32;

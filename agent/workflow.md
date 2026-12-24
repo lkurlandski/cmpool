@@ -28,6 +28,17 @@ How work on this repo is organized across sessions.
 - The maintainer reviews at milestone ends. Ask for review earlier only for very large chunks or
   chunks that deviated from the plan.
 
+## Running the tests quickly
+
+`scripts/check.sh` runs the test files one after another (2.5 minutes). Side by side they take about
+40 s on 8 cores, with the same tests:
+
+    ls -S tests/test_*.py | OMP_NUM_THREADS=1 CUDA_VISIBLE_DEVICES= taskset -c 0-7 xargs -P 8 -I{} \
+      .venv/bin/python -m pytest -q -p no:cacheprovider {}
+
+Pick idle cores for `taskset`. Lint and types: `ruff check .`, `ruff format --check .`,
+`ty check src tests`.
+
 ## Changing plans
 
 - Internal choices that don't touch the specs: decide, and mention in the commit message.

@@ -7,6 +7,10 @@ import copy
 import math
 import subprocess
 import sys
+from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -17,6 +21,7 @@ from hypothesis import strategies as st
 from torch import Tensor
 from torch import nn
 from torch._dynamo.testing import CompileCounter
+from torch.utils.checkpoint import set_checkpoint_debug_enabled
 
 import cmpool
 from cmpool import AttentionPool
@@ -1107,3 +1112,124 @@ def test_random_state_is_left_alone_without_dropout() -> None:
         stream.update(x)
         stream.result()
     assert torch.equal(torch.get_rng_state(), before)
+
+
+################################################################################
+# Around a call: input, transforms and process-wide settings
+################################################################################
+
+
+_POOLS: dict[str, Callable[..., Tensor]] = {
+    "windows": max_pool,
+    "tiles": partial(max_pool, algorithm="tiles"),
+    "mean": reduce,
+}
+
+
+def _smooth_body() -> nn.Sequential:
+    torch.manual_seed(0)
+    return nn.Sequential(nn.Conv1d(4, 6, 3), nn.Tanh(), nn.Conv1d(6, 5, 3)).double()
+
+
+def _naive(kind: str, y: Tensor) -> Tensor:
+    return y.mean(2) if kind == "mean" else y.amax(2)
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+def test_second_order_gradients_match_plain_torch(kind: str) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64, requires_grad=True)
+    results = []
+    for out in (_POOLS[kind](body, x, tile_size=12), _naive(kind, body(x))):
+        (first,) = torch.autograd.grad(out.square().sum(), x, create_graph=True)
+        results.append(torch.autograd.grad(first.square().sum(), list(body.parameters())[:3]))
+    for got, want in zip(*results, strict=True):
+        torch.testing.assert_close(got, want)
+
+
+@pytest.mark.parametrize("kind", ["tiles", "mean"])
+def test_function_transforms_and_checkpoint_debugging_raise(kind: str) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    with pytest.raises(RuntimeError):
+        torch.func.grad(lambda x: _POOLS[kind](body, x, tile_size=12).sum())(x)
+    with set_checkpoint_debug_enabled(True), pytest.raises(ValueError, match="debug=True"):
+        _POOLS[kind](body, x, tile_size=12).sum().backward()
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+def test_input_and_lengths_overwritten_before_backward(kind: str) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    lengths = torch.tensor([40, 23])
+    want = torch.autograd.grad(
+        _POOLS[kind](body, x, lengths=lengths, tile_size=12).sum(), list(body.parameters())
+    )
+    out = _POOLS[kind](body, x, lengths=lengths, tile_size=12).sum()
+    lengths.fill_(9)
+    for a, b in zip(
+        torch.autograd.grad(out, list(body.parameters()), retain_graph=True), want, strict=True
+    ):
+        assert torch.equal(a, b)
+    x.fill_(1)
+    if kind == "windows":  # the windows are copies
+        for a, b in zip(torch.autograd.grad(out, list(body.parameters())), want, strict=True):
+            assert torch.equal(a, b)
+    else:
+        with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+            out.backward()
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+@pytest.mark.parametrize(
+    "view",
+    [
+        lambda x: x.repeat_interleave(2, 2)[..., ::2],
+        lambda x: x.mT.contiguous().mT,
+        lambda x: x[:1].expand(3, -1, -1),
+        torch._neg_view,
+    ],
+    ids=["strided", "transposed", "expanded", "negative"],
+)
+def test_input_of_any_memory_layout(kind: str, view: Callable[[Tensor], Tensor]) -> None:
+    body = _smooth_body()
+    x = view(torch.randn(2, 4, 40, dtype=torch.float64))
+    got = _POOLS[kind](body, x, tile_size=12)
+    torch.testing.assert_close(got, _naive(kind, body(x)))
+
+
+@contextmanager
+def _default_dtype(dtype: torch.dtype) -> Generator[None, None, None]:
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(old)
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+@pytest.mark.parametrize(
+    "setting",
+    [
+        lambda: _default_dtype(torch.float16),
+        torch.autograd.detect_anomaly,
+        torch.autograd.graph.save_on_cpu,
+        lambda: torch.autograd.graph.saved_tensors_hooks(torch.clone, lambda t: t),
+    ],
+    ids=["default dtype", "anomaly", "save_on_cpu", "saved_tensors_hooks"],
+)
+@pytest.mark.filterwarnings("ignore:Anomaly Detection")
+def test_process_wide_settings_do_not_matter(kind: str, setting: Callable[[], Any]) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    results = []
+    with setting():
+        for traced in (False, True):
+            out = _POOLS[kind](body, x, tile_size=12, traced=traced)
+            results.append((out, *torch.autograd.grad(out.sum(), list(body.parameters()))))
+    out = _naive(kind, body(x))
+    want = (out, *torch.autograd.grad(out.sum(), list(body.parameters())))
+    for result in results:
+        for got, expected in zip(result, want, strict=True):
+            torch.testing.assert_close(got, expected)

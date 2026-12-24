@@ -191,7 +191,7 @@ one guards and recompiles). cmpool checks what it can:
   on `self.training` would be frozen), and tracing must not write module attributes (counters or
   caches in `forward` would not be updated later). Both raise.
 - On every forward: forward hooks on the body module itself, or global module hooks, raise (they
-  would not run; hooks on submodules run as usual). A replaced submodule, parameter or buffer, or a
+  would not run; hooks on submodules run as usual, and the probes run once with them, D103). A replaced submodule, parameter or buffer, or a
   reassigned `forward`, makes cmpool trace again; if the geometry changed, the pool raises.
 
 **Rough edges**: what cmpool cannot detect (settings and side effects in `forward`, and others

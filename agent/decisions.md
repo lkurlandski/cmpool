@@ -553,7 +553,7 @@ review.
   of each call compares the version counters of its saved tensors; this needs a private torch
   function to call the checkpoint's own hooks. It raises in forward, so also for calls with grad
   enabled that never run backward; the message says to use `no_grad`.
-- **D99** (Proposed, 2026-12-23): bodies that write to a buffer or parameter in `forward` are
+- **D99** (Accepted, the maintainer, 2026-12-23): bodies that write to a buffer or parameter in `forward` are
   rejected, with `traced=False` too, by a dispatch mode around tracing and analysis that raises before
   the write. Buffers are traced as live nodes, like parameters. *Why:* each tile saw another value
   (silently wrong), the analysis itself changed the module, and values computed from buffers while
@@ -565,7 +565,22 @@ review.
   something they never generated. A new table entry without a template fails the test.
 - **D101** (Proposed, 2026-12-23): input past a sample's end is always replaced by zeros, also without
   gradients and for bodies without padding. *Why:* fast convolution kernels mix nearby positions, so
-  NaN or huge values there changed valid results. Cost: 1-2% time, no memory.
+  NaN or huge values there changed valid results. Cost on one GPU, ragged batches: 0-2% time for
+  bodies of 3 or 8 convs in 1D and 2D, 2% for one 2D or 3D conv, 4-5% for one 1D conv; no memory; nothing if
+  all samples have the same size. Training with "tiles" and `Reduce` always paid it.
 - **D102** (Proposed, 2026-12-23): tracing and the contract check hold one process-wide lock and run
   with inference mode off. *Why:* `torch.fx` patches `nn.Module.__call__` globally, so two threads
   making pools broke each other and the process.
+- **D103** (Accepted, the maintainer, 2026-12-23): bodies whose modules have forward hooks are probed on
+  the first input, and again when hooks are added; torch layers with a replaced `forward` are not
+  proven valid (`strict=False` still takes them). *Why:* the analysis doesn't look inside torch's
+  layers, so both could mix positions silently. Rejecting all hooks would break harmless ones. The
+  probe needs input, so it cannot run when the pool is made. Cost: hooks that record activations
+  also see the probe's calls on the first input (documented).
+- **D104** (Accepted, the maintainer, 2026-12-23): `spectral_norm` in train mode raises, like BatchNorm.
+  *Why:* it writes buffers at every call (D99), up to 38% off after a large weight change. Reading
+  `layer.weight` once in train mode and then calling `.eval()` trains exactly like torch (tested).
+- **D105** (Accepted, the maintainer, 2026-12-23; narrows a documented limit): backward of "tiles" and
+  `Reduce` raises if a parameter was replaced or modified since the forward. *Why:* it reruns the
+  body, so gradients were silently wrong with `functional_call` or an early optimizer step. Buffers
+  are compared by identity only, because DistributedDataParallel rewrites equal values. Under 1% slower.

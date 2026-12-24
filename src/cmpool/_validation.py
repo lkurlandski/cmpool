@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "VerifyReport",
+    "forward_hooks",
     "probe",
     "verify",
 ]
@@ -49,8 +50,15 @@ _PROBE_TRIALS = 3
 # Differences up to this fraction of the largest output count as equal (TF32, reordering).
 _PROBE_RTOL = 1e-3
 
-# body -> (geometry, input dtype, device) combinations that passed the probes.
+# body -> (geometry, input dtype, device, traced, hooks) combinations that passed the probes.
 _PROBED: weakref.WeakKeyDictionary[nn.Module, set[tuple]] = weakref.WeakKeyDictionary()
+
+
+def forward_hooks(module: nn.Module) -> tuple[int, ...]:
+    """
+    The ids of the module's own forward and forward pre-hooks (torch never reuses one).
+    """
+    return (*module._forward_hooks, *module._forward_pre_hooks)
 
 
 def probe(
@@ -72,7 +80,7 @@ def probe(
     gives the same outputs as the full crop (tiling, shift equivariance).
     Perturbations copy values from other positions, so token inputs stay
     valid. Probes are evidence, not proof: data-dependent behavior can pass
-    them. Passing results are cached per (body, geometry, dtype, device).
+    them. Passing results are cached per (body, geometry, dtype, device, hooks).
 
     Args:
         body: The body, in the mode it will be pooled in.
@@ -94,7 +102,8 @@ def probe(
         n < m for n, m in zip(spatial, geometry.min_size, strict=True)
     ):
         return False
-    key = (geometry, x.dtype, device, graph is not None)
+    hooks = tuple(hook for module in body.modules() for hook in forward_hooks(module))
+    key = (geometry, x.dtype, device, graph is not None, hooks)
     passed = _PROBED.setdefault(body, set())
     if key in passed:
         return True

@@ -6,7 +6,9 @@
 
 These warning zones encompass behavior that might be somewhat unexpected or unintuitive.
 
-- Hooks and side effects in the body run several times per call. With `traced=True`, Python side
+- Hooks and side effects in the body run several times per call. If the body has forward hooks,
+  `cmpool` also tests it on a small part of the first input, and again when hooks are added, so hooks
+  that record activations see these extra calls. With `traced=True`, Python side
   effects, e.g., printing, run only during tracing.
 - When two values are nearly equal, rounding can make a different position win than in naive
   pooling, especially in lower precision.
@@ -15,6 +17,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
 - Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
+- `torch.func.functional_call` raises an error in the backward pass of `cmpool.Reduce` and
+  `algorithm="tiles"`, because it has put the original parameters back by then. The default
+  `algorithm="windows"` works.
 - `torch.func.grad` and similar transforms raise an error for `cmpool.Reduce` and
   `algorithm="tiles"`, because PyTorch doesn't support them with activation checkpointing.
 - Dropout in training mode costs more than torch's: about twice as much per layer on an L40S. It
@@ -44,16 +49,11 @@ These danger zones encompass behavior that can produce incorrect results.
   only tests the body on the first input.
 - Creating random tensors from constants alone in `forward`, e.g., `torch.randn(4, 1)`. They look
   like constants to `cmpool`, but `check` catches them.
-- Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
-  `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
-  `torch.func.functional_call` does this, too: it puts the original parameters back before the
-  backward pass.
-- Forward hooks that mix positions, e.g., subtract the mean over space, on a PyTorch layer such as
-  `nn.Conv1d`, or replacing such a layer's `forward`. `cmpool` doesn't look inside these layers, but
-  `check` catches this.
-- `spectral_norm` in training mode. It updates its estimate at every call of the layer, so each tile
-  sees slightly different weights, and very different ones after a large change of the weights. Put
-  that layer in evaluation mode.
+- Changing a buffer in place, or a parameter through `.data`, between the forward and backward passes
+  when using `cmpool.Reduce` or `algorithm="tiles"`. The backward pass reruns the body, so the
+  gradients will be wrong. Other changes of parameters raise an error, e.g., an optimizer step.
+- Global module hooks that change a layer's output, or a layer's `forward` replaced after making the
+  pooling layer. `cmpool` tests hooks on the body's own layers, but only on the first input.
 - Passing different inputs of the same shape, or using different parameters, on the processes of a
   `process_group`. `cmpool` compares shapes and settings, but not values.
 - Using a `process_group` without averaging the gradients over its processes, which
@@ -69,13 +69,19 @@ These danger zones encompass behavior that can produce incorrect results.
 - Circular, reflect, and replicate padding, and negative padding in `F.pad`.
 - Batch normalization in training mode, functional dropout and batch normalization, and random
   operations on the input, e.g., `torch.randn_like(x)`.
+- `spectral_norm` in training mode: it updates its estimate at every call of the layer, so each tile
+  would see different weights. With `torch.nn.utils.parametrizations.spectral_norm`, read
+  `layer.weight` once per step in training mode, which updates the estimate, then call
+  `layer.eval()`. The layer still trains.
+- PyTorch layers with a replaced `forward`, and forward hooks that mix positions, e.g., subtract the
+  mean over space.
 - Dropout in training mode without `traced=True`, inside a `@cmpool.local` module, or with hooks on
   the dropout layer itself. `nn.Dropout1d`, `nn.Dropout2d`, and `nn.Dropout3d` also need a
   channels-first input with that many spatial dimensions.
 - The input's size or batch size used as a number.
 - A tensor modified in place while another view of its memory is used later, and `out=` arguments.
 - Writing to a buffer or parameter in `forward`, e.g., `self.count.add_(1)`, except inside
-  PyTorch's own layers and their parametrizations, which `cmpool` doesn't look into.
+  PyTorch's own layers and other parametrizations, which `cmpool` doesn't look into.
 - Reductions with an empty `dim`, e.g., `h.sum(())`, which PyTorch applies to every dimension.
 - Layers with `inplace=True` that overwrite a tensor needed to compute gradients, e.g.,
   `nn.Hardswish(inplace=True)` after `nn.Sigmoid()`. PyTorch raises an error for these, too, but

@@ -130,9 +130,11 @@ _CPU = torch.device("cpu")
 def test_probes_pass_on_valid_body_and_are_cached() -> None:
     body = _body()
     x = torch.randn(2, 2, 200, dtype=torch.float64)
-    assert probe(body, _GEOMETRY, x, device=_CPU)
     calls = []
     body.register_forward_hook(lambda *_: calls.append(1))
+    assert probe(body, _GEOMETRY, x, device=_CPU)
+    assert calls
+    calls.clear()
     assert probe(body, _GEOMETRY, x, device=_CPU)
     assert not calls
 
@@ -281,3 +283,94 @@ def test_probe_accepts_a_body_that_scales_its_input_in_place():
 
     x = torch.randn(2, 4, 40, dtype=torch.float64)
     MaxPool(Body()).check(x)
+
+
+def _hooked(hook: Any, pre: bool = False) -> nn.Sequential:
+    body = nn.Sequential(nn.Conv1d(4, 4, 3, dtype=torch.float64), nn.Tanh())
+    if pre:
+        body[0].register_forward_pre_hook(hook)
+    else:
+        body[0].register_forward_hook(hook)
+    return body
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize("pre", [False, True])
+def test_hooks_that_mix_positions_raise(traced: bool, pre: bool) -> None:
+    def centered(t: Tensor) -> Tensor:
+        return t - t.mean(2, keepdim=True)
+
+    hook = (lambda m, a: (centered(a[0]),)) if pre else (lambda m, a, y: centered(y))
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    for pool in (
+        MaxPool(_hooked(hook, pre), traced=traced),
+        Reduce(_hooked(hook, pre), op="sum", traced=traced),
+    ):
+        with pytest.raises(ValueError, match=r"body\.0 has forward hooks.*Probe failed"):
+            pool(x)
+        with pytest.raises(ValueError, match="Probe failed"):
+            stream = pool.stream()
+            stream.update(x)
+            stream.result()
+
+
+@pytest.mark.parametrize("traced", [False, True])
+def test_local_hooks_are_allowed_and_later_ones_probed(traced: bool) -> None:
+    body = _hooked(lambda m, a, y: 2 * y)
+    pool = MaxPool(body, traced=traced)
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    torch.testing.assert_close(pool(x), body(x).amax(2))
+    pool.check(x)
+    handle = body[1].register_forward_hook(lambda m, a, y: y - y.mean(2, keepdim=True))
+    with pytest.raises(ValueError, match="Probe failed"):
+        pool(x)
+    with pytest.raises(ValueError, match="Probe failed"):  # not cached from the first check
+        pool.check(x)
+    handle.remove()
+    torch.testing.assert_close(pool(x), body(x).amax(2))
+
+
+def test_replaced_forward_of_a_layer_is_rejected() -> None:
+    body = nn.Sequential(nn.Conv1d(4, 4, 3, dtype=torch.float64), nn.Tanh())
+    body[1].forward = lambda x: 2 * x
+    with pytest.raises(ValueError, match=r"body\.1 \(Tanh\) has its forward replaced"):
+        MaxPool(body)
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    with pytest.warns(UserWarning, match="forward replaced"):
+        pool = MaxPool(body, geometry=Geometry(3), strict=False)
+    torch.testing.assert_close(pool(x), body(x).amax(2))
+
+
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("traced", [False, True])
+def test_spectral_norm_needs_eval_mode(old: bool, traced: bool) -> None:
+    make = nn.utils.spectral_norm if old else nn.utils.parametrizations.spectral_norm
+    body = nn.Sequential(make(nn.Conv1d(4, 4, 3, dtype=torch.float64)), nn.Tanh())
+    pool = Reduce(body, op="sum", tile_size=8, traced=traced)
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    with pytest.raises(ValueError, match=r"body\.0 has spectral_norm in train mode"):
+        pool(x)
+    body[0].eval()
+    assert verify(pool, x).ok
+
+
+def test_spectral_norm_updated_once_trains_like_torch() -> None:
+    """The way out that the error message names."""
+    make = nn.utils.parametrizations.spectral_norm
+    torch.manual_seed(0)
+    layer = make(nn.Conv1d(4, 4, 3, dtype=torch.float64))
+    plain = make(nn.Conv1d(4, 4, 3, dtype=torch.float64))
+    plain.load_state_dict(layer.state_dict())
+    pool = MaxPool(nn.Sequential(layer), tile_size=8)
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    optimizers = [torch.optim.SGD(m.parameters(), 0.5) for m in (layer, plain)]
+    for _ in range(4):
+        layer.train()
+        _ = layer.weight
+        layer.eval()
+        outputs = pool(x), plain(x).amax(2)
+        torch.testing.assert_close(*outputs)
+        for y, optimizer in zip(outputs, optimizers, strict=True):
+            optimizer.zero_grad()
+            y.square().sum().backward()
+            optimizer.step()

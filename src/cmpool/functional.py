@@ -21,6 +21,7 @@ from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
 from contextlib import nullcontext
+from itertools import zip_longest
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
@@ -214,7 +215,9 @@ def max_pool(
             dtype and device). Probes are evidence, not proof: behavior that
             depends on the data can pass them. A body the analysis proves valid
             is never probed by itself: `@cmpool.local` declarations in it are
-            trusted (NOT DETECTED if wrong; probe with `pool.check(x)`).
+            trusted (NOT DETECTED if wrong; probe with `pool.check(x)`). The
+            exception is a body with forward hooks, which the analysis does not
+            see: it is probed on the first input, and again if hooks are added.
         traced: Run the body as its traced graph (torch.fx) instead of calling
             it. Required for bodies that pad (conv padding, ceil_mode pools,
             constant pads): the graph applies the padding at each sample's real
@@ -284,8 +287,8 @@ def max_pool(
             without grad, the search alone. Pick "tiles" for wide bodies with
             large receptive fields, where the windows do not fit. With
             "tiles", the limits of `reduce`'s checkpointing
-            apply (parameters changed between forward and backward give wrong
-            gradients), and NOT DETECTED: a non-deterministic kernel can move
+            apply (parameters changed between forward and backward raise),
+            and NOT DETECTED: a non-deterministic kernel can move
             a near-tie when backward runs a tile again, so the gradient may
             reach a position whose value differs from the returned one by
             float noise.
@@ -526,9 +529,10 @@ def reduce(
     (about 2x forward compute). Device memory is one tile's activations plus
     a few (B, C_out) partials per tile, or (B, C_out, Q) for attention with Q queries.
 
-    As with any activation checkpointing, NOT DETECTED: parameters changed in
-    place between forward and backward (e.g. an optimizer step) give wrong
-    gradients, since backward recomputes the tiles with the new values. A
+    Backward runs the tiles again, so it raises if a parameter changed since the
+    forward (e.g. an optimizer step, or `torch.func.functional_call`). NOT
+    DETECTED, with wrong gradients: a buffer modified in place, or a parameter
+    modified through `.data`. A
     compiled body whose guards change in between (it mutates Python state)
     raises in backward. The limits of `cmpool.functional.max_pool`'s `body`,
     `strict` and `traced` apply too.
@@ -620,7 +624,10 @@ def _reduce(
     if torch.is_grad_enabled():
         # NOTE: no prefetch here: the checkpoint would save each prefetched
         # tile input for the backward, so memory would grow with the input.
-        partials = [_checkpoint_tile(partial, body, x, tile, tile is tiles[0]) for tile in tiles]
+        state = _State(target) if isinstance(op, str) else _State(target, op)
+        partials = [
+            _checkpoint_tile(partial, body, state, x, tile, tile is tiles[0]) for tile in tiles
+        ]
     else:
         partials = [partial(x, tile, moved) for tile, moved in prefetch(x, tiles, staging)]
     total = merge(op, partials)
@@ -635,21 +642,75 @@ def _reduce(
 ################################################################################
 
 
+class _State:
+    """
+    The parameters and buffers of `modules` during a call's forward.
+
+    Backward runs the tiles again, so gradients would be silently wrong if a
+    parameter had changed. NOT DETECTED: buffers changed in place (the same
+    values may just be written again, as DistributedDataParallel does) and
+    writes through `.data`, which autograd does not see either.
+    """
+
+    def __init__(self, *modules: nn.Module) -> None:
+        self.modules = modules
+        self.before = self._now()
+
+    def _now(self) -> list[tuple[str, Tensor, int]]:
+        out = []
+        for module in self.modules:
+            for name, p in module.named_parameters():
+                out.append((name, p, 0 if p.is_inference() else p._version))
+            out += [(name, b, 0) for name, b in module.named_buffers()]
+        return out
+
+    # A context manager to run a tile again in. Not a generator: with `retain_graph`,
+    # torch enters it once per backward.
+    def __enter__(self) -> None:
+        """
+        Raise if a tensor was replaced, or a parameter modified.
+        """
+        for old, new in zip_longest(self.before, self._now()):
+            if old is not None and new is not None and old[1] is new[1] and old[2] == new[2]:
+                continue
+            name = (old or new)[0]
+            raise RuntimeError(
+                f"A parameter or buffer of the body ({name!r}) changed between the forward and "
+                f"backward passes. Backward runs the body again, so the gradients would be wrong. "
+                f"Call backward before the optimizer step. torch.func.functional_call puts the "
+                f"original parameters back when it returns; use MaxPool with "
+                f"algorithm='windows' with it."
+            )
+
+    def __exit__(self, *error: object) -> None:
+        pass
+
+
 def _checkpoint_tile(
-    run: Callable[..., tuple[Tensor, ...]], body: nn.Module, x: Tensor, tile: Tile, check: bool
+    run: Callable[..., tuple[Tensor, ...]],
+    body: nn.Module,
+    state: _State,
+    x: Tensor,
+    tile: Tile,
+    check: bool,
 ) -> tuple[Tensor, ...]:
     """
-    `run(x, tile)` under activation checkpointing. With `check`, raise if the
-    body modifies in place a tensor that backward needs.
+    `run(x, tile)` under activation checkpointing. Backward raises if `state`
+    changed. With `check`, raise if the body modifies in place a tensor that
+    backward needs.
     """
+
     # NOTE: bodies draw no random numbers (dropout masks depend only on the
     # call's seed), so the RNG state need not be replayed. Replaying it also fails
     # when compiling the body first touches the device inside the checkpoint.
     # NOTE: one checked tile per call is enough, as all tiles run the same
     # operations. The check keeps the tile's activations until its forward ends.
-    context: Any = (lambda: (_check_in_place(body), nullcontext())) if check else None
-    options = {} if context is None else {"context_fn": context}
-    return checkpoint(run, x, tile, use_reentrant=False, preserve_rng_state=False, **options)
+    def contexts() -> tuple[Any, Any]:  # for the forward, and for running it again
+        return _check_in_place(body) if check else nullcontext(), state
+
+    return checkpoint(
+        run, x, tile, use_reentrant=False, preserve_rng_state=False, context_fn=contexts
+    )
 
 
 @contextmanager
@@ -754,9 +815,10 @@ def _search(
         # `_reduce` keeps partials), not a merge graph per tile.
         # NOTE: no prefetch, as in `_reduce`.
         kept: list[Tensor] = []
+        state = _State(body)
         offset = 0
         for tile in tiles:
-            values, flat = _checkpoint_tile(candidates, body, x, tile, tile is tiles[0])
+            values, flat = _checkpoint_tile(candidates, body, state, x, tile, tile is tiles[0])
             source = offset + torch.arange(values.shape[2], device=device).expand_as(flat)
             offset += values.shape[2]
             kept.append(values)

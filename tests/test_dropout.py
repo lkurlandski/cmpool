@@ -42,6 +42,13 @@ _DROPOUTS = (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d,
              nn.AlphaDropout, nn.FeatureAlphaDropout)  # fmt: skip
 _WHOLE = 100_000  # a tile size larger than any input here
 
+
+@pytest.fixture(autouse=True)
+def _record_only_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hooks here record masks: leave out the probe that a body with hooks gets."""
+    monkeypatch.setattr("cmpool._tiling.forward_hooks", lambda module: ())
+
+
 ################################################################################
 # Bodies
 ################################################################################

@@ -48,6 +48,8 @@ from torch.nn.modules import dropout
 from torch.nn.modules import module as module_hooks
 from torch.nn.modules import padding as padding_layers
 from torch.nn.modules import pooling
+from torch.nn.utils import parametrizations
+from torch.nn.utils.spectral_norm import SpectralNorm
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from cmpool._dropout import CHANNELWISE
@@ -149,8 +151,8 @@ class Analysis:
         geometry: Receptive field and stride of the body.
         mode_sensitive: (path, module) of every BatchNorm the body calls and
             every Dropout inside a declared module (every BatchNorm and Dropout
-            in the body if not `proven`). They must be in eval mode whenever
-            the body is pooled.
+            in the body if not `proven`), and of everything that applies
+            `spectral_norm`. They must be in eval mode whenever the body is pooled.
         dropouts: The other dropout layers. In train mode they need `graph`.
         proven: Static analysis proved the body valid. If False (only with
             `strict=False`), the geometry is the user's and probes must check it.
@@ -270,7 +272,7 @@ def analyze(
             for name, module in body.named_modules()
             if isinstance(module, (batchnorm._BatchNorm, dropout._DropoutNd))
         )
-        return Analysis(geometry, modules, proven=False)
+        return Analysis(geometry, modules + _spectral_norms(body), proven=False)
     if geometry is not None and geometry != analysis.geometry:
         raise ValueError(
             f"geometry={geometry} does not match {analysis.geometry}, which static analysis "
@@ -323,7 +325,10 @@ def _trace_and_interpret(
                 cached[inferred] = error
             else:
                 graph_module = _masked_graph(root, graph)
-                cached[inferred] = replace(found, graph=graph_module, refs=tracer.refs())
+                sensitive = found.mode_sensitive + _spectral_norms(body)
+                cached[inferred] = replace(
+                    found, graph=graph_module, refs=tracer.refs(), mode_sensitive=sensitive
+                )
         cached[ndim] = cached[inferred]
 
 
@@ -382,6 +387,25 @@ def hook_kinds(module: nn.Module) -> list[str]:
         "backward pre": module._backward_pre_hooks or module_hooks._global_backward_pre_hooks,
     }
     return [kind for kind, found in hooks.items() if found]
+
+
+def has_spectral_norm(module: nn.Module) -> bool:
+    """
+    Whether `module` is the parametrization of `spectral_norm`, or a layer with
+    the older hook-based one. In train mode each call updates its buffers.
+    """
+    return isinstance(module, parametrizations._SpectralNorm) or any(
+        isinstance(hook, SpectralNorm) for hook in module._forward_pre_hooks.values()
+    )
+
+
+def _spectral_norms(body: nn.Module) -> tuple[tuple[str, nn.Module], ...]:
+    """(path of the layer, module whose mode counts) of each `spectral_norm`."""
+    return tuple(
+        (f"body.{name}".partition(".parametrizations.")[0].rstrip("."), module)
+        for name, module in body.named_modules()
+        if has_spectral_norm(module)
+    )
 
 
 def _reanalyze(body: nn.Module, analysis: Analysis) -> Analysis:
@@ -1143,6 +1167,8 @@ class _Interpreter:
                 if isinstance(sub, (batchnorm._BatchNorm, dropout._DropoutNd)):
                     self._record(node, f"{path}.{name}" if name else path, sub)
             return _Tensor(x.axes, compose(x.geometry, declared))
+        if "forward" in vars(module):
+            self._fail(node, "has its forward replaced, so it is not torch's layer", _UNKNOWN_FIX)
         for types, reason, fix in _REJECTED_MODULES:
             if isinstance(module, types):
                 self._fail(node, reason, fix)

@@ -877,8 +877,9 @@ def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
     assert fresh.graph is not None and fresh.graph.get_submodule("body.0") is body[0]
     assert refresh(body, fresh) is fresh
 
-    body[1].forward = lambda x: x * 2
-    assert refresh(body, fresh) is not fresh
+    body[1].forward = lambda x: x * 2  # of a torch layer, which the analysis can't look into
+    with pytest.raises(ValueError, match="has its forward replaced"):
+        refresh(body, fresh)
 
     functional = _module(
         lambda s, x: F.conv1d(x, s.w, padding=1), w=nn.Parameter(torch.zeros(3, 3, 3))
@@ -893,6 +894,10 @@ def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
     with torch.no_grad():
         functional.get_parameter("w").add_(1)  # in place: the graph sees it
     assert refresh(functional, fresh) is fresh
+    functional.forward = lambda x: 2 * F.conv1d(x, functional.get_parameter("w"), padding=1)
+    fresh = refresh(functional, fresh)
+    assert fresh.graph is not None
+    torch.testing.assert_close(fresh.graph(x, torch.tensor([[8]])), functional(x))
 
 
 ################################################################################

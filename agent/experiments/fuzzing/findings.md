@@ -7,9 +7,6 @@ results without an error.
 
 | # | What happens | Kind | Recommendation |
 |---|---|---|---|
-| A1* | A forward (or forward pre) hook that mixes positions on a torch layer (`nn.Conv1d`), or a replaced `forward` on one, is accepted. Error of 100% in the example. `check` catches it. | silent | Reject a replaced `forward` on a leaf layer. For hooks: run `check`'s probe at construction if a leaf layer has any, or only document. Rejecting all hooks would break harmless ones. |
-| A2* | `spectral_norm` in train mode updates its buffers at every tile. 1-38% off after a large weight change, 6e-8 in a converged case. In eval mode exact. | silent | Reject it in train mode: D99 already says that bodies writing buffers are rejected. |
-| A3* | `torch.func.functional_call` with "tiles" or `Reduce`: backward reruns the body with the original parameters. "windows" is right. | silent | Document (done), or compare the parameters in the recompute and raise. |
 | A4* | `pad_value=0.5` with integer input is truncated to 0 (5.6% off in the example); `pad_value=-1.5` with uint8 raises a raw overflow error. | silent / raw error | Raise a ValueError if the input's dtype can't hold `pad_value`. |
 | A5* | If the body itself is one leaf layer or a `@cmpool.local` module, the analysis cache keeps it alive forever. `Sequential` bodies are freed. | memory leak | Fix; the cached graph must not hold the body. No API change, but it touches the cache, so left for review. |
 | A6* | Empty batches raise raw errors ("not enough values to unpack", "Dimension out of range"); torch returns `(0, C)`. | raw error | Return `(0, C)`, or a clear ValueError. |
@@ -22,11 +19,13 @@ results without an error.
 | A13 | A body without parameters plus an `AttentionPool` on the GPU, with CPU input: raw device mismatch. | raw error | Take the device from the op, too. |
 | A14* | `torch.func.grad` over "tiles" or `Reduce` raises, and so does `set_checkpoint_debug_enabled(True)`. | torch limit | The first is documented now. |
 
-## B. Fixed on `dev` (acbd95b, 78b4d8e), with tests
+A1-A3 were decided and fixed: B9-B11.
+
+## B. Fixed on `dev`, with tests
 
 1. **Silent.** NaN or huge values past a sample's end changed other results: fast convolution kernels
    mix nearby positions. 39 of 162 small 2D float32 cases on the GPU, 26 of 72 1D bfloat16 cases on
-   the CPU; afterwards none. Not seen at 300x300. Such input is now always zeroed (1-2% slower).
+   the CPU; afterwards none. Not seen at 300x300. Such input is now always zeroed (cost: D101).
 2. **Silent.** With `traced=True`, `functional_call` baked the swapped parameters into the graph, and
    later calls used them.
 3. Making pools in several threads failed and left `nn.Module.__call__` patched.
@@ -36,6 +35,11 @@ results without an error.
 6. `torch.matmul(h, other=w)` raised a KeyError; `F.linear` with a 1-D weight was rejected.
 7. `torch.set_default_device("cuda")` made most pools, streams and `verify` raise.
 8. Pinned input made with `expand` raised "invalid pitch argument".
+9. **Silent** (was A1, D103). A forward hook that mixes positions on a torch layer, or a replaced
+   `forward` on one, was accepted.
+10. **Silent** (was A2, D104). `spectral_norm` in train mode: 1-38% off after a large weight change.
+11. **Silent** (was A3, D105). `functional_call` with "tiles" or `Reduce`: wrong gradients. An optimizer
+    step before backward, documented until now, raises too.
 
 ## C. Torch's own (D96), nothing to do
 
@@ -65,3 +69,6 @@ zeroing in B1 is likely. Compiled seeds 22 and 23 ran out of time.
 
 Not done: two-GPU tests (need permission), torch 2.14 / Python 3.10, the release guard, ROCm, `fuzz_ties`
 and `fuzz_loose` on the GPU.
+
+After the fixes of A1-A3: `fuzz_options` seeds 81-83 and 91-93 (dropout), `fuzz_structure` 84-88,
+`fuzz_distributed` 87, `fuzz_second_order` 88 and `fuzz_loose` 89 are clean.

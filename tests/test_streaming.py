@@ -701,6 +701,8 @@ def _check_autocast_2d(device: str, dtype: torch.dtype, name: str) -> None:
     pool = _pool(name, body, 4, tile_size=24).float().to(device)
     body.register_forward_hook(lambda _module, _args, y: dtypes.add(y.dtype))
     x = torch.randn(2, 2, 70, 40, device=device)
+    pool(x)  # probes the body, because of the hook, without autocast
+    dtypes.clear()
     with torch.autocast(device, dtype):
         stream = pool.stream()
         _feed(stream, x, [33, 20])

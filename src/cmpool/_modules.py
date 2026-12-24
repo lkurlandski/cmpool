@@ -192,8 +192,8 @@ class MaxPool(nn.Module):
 
         Useful in tests, and the only check of `@cmpool.local` declarations
         and of random tensors made from constants.
-        With `strict=False` the probes also run by themselves on the first
-        forward. Probes are evidence, not proof: behavior that depends on the
+        With `strict=False` or forward hooks the probes also run by themselves
+        on the first forward. Probes are evidence, not proof: behavior that depends on the
         data can pass them; `cmpool.verify` compares against the reference.
 
         Args:
@@ -218,7 +218,7 @@ class Reduce(nn.Module):
     """
     Dense reduction (sum, mean, logsumexp or attention pooling) over `body` in
     near-constant memory. See `cmpool.functional.reduce`, including what it
-    cannot detect (parameters changed between forward and backward).
+    cannot detect.
 
     Args:
         body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.

@@ -18,8 +18,10 @@ from torch import nn
 from torch._dynamo.testing import CompileCounter
 
 import cmpool
+from cmpool import AttentionPool
 from cmpool import Geometry
 from cmpool import MaxPool
+from cmpool import Reduce
 from cmpool._geometry import input_extent
 from cmpool._geometry import outputs_per_tile
 from cmpool._reference import reference_max_pool
@@ -929,3 +931,56 @@ def test_body_never_reads_past_the_end(junk, grad):
         stream.update(x)
         stream.result()
     assert max(seen) < 100
+
+
+def _checkpointed(kind: str) -> tuple[nn.Module, Tensor]:
+    torch.manual_seed(0)
+    body = nn.Sequential(nn.Conv1d(4, 4, 3), nn.Tanh(), nn.BatchNorm1d(4)).double().eval()
+    if kind == "tiles":
+        pool: nn.Module = MaxPool(body, algorithm="tiles", tile_size=8)
+    else:
+        op = AttentionPool(4).double() if kind == "attention" else "sum"
+        pool = Reduce(body, op=op, tile_size=8)
+    return pool, torch.randn(2, 4, 40, dtype=torch.float64)
+
+
+@pytest.mark.parametrize("kind", ["tiles", "sum", "attention"])
+def test_parameters_changed_before_backward_raise(kind: str) -> None:
+    pool, x = _checkpointed(kind)
+    optimizer = torch.optim.SGD(pool.parameters(), 0.1)
+    pool(x).sum().backward()
+    loss = pool(x).sum()
+    optimizer.step()
+    with pytest.raises(RuntimeError, match="changed between the forward and backward"):
+        loss.backward()
+
+    new = {k: torch.randn_like(p).requires_grad_() for k, p in pool.named_parameters()}
+    loss = torch.func.functional_call(pool, new, (x,)).sum()
+    with pytest.raises(RuntimeError, match="functional_call"):
+        loss.backward()
+
+
+@pytest.mark.parametrize("kind", ["tiles", "sum", "attention"])
+def test_unchanged_parameters_do_not_raise(kind: str) -> None:
+    """Two forwards before backward, retained graphs, and buffers written with the same values."""
+    pool, x = _checkpointed(kind)
+    first, second = pool(x).sum(), pool(2 * x).sum()
+    with torch.no_grad():
+        for buffer in pool.buffers():
+            buffer.copy_(buffer.clone())
+    first.backward(retain_graph=True)
+    second.backward()
+    first.backward()
+
+
+def test_functional_call_works_with_windows() -> None:
+    torch.manual_seed(0)
+    body = nn.Sequential(nn.Conv1d(4, 4, 3), nn.Tanh()).double()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    new = {k: torch.randn_like(p).requires_grad_() for k, p in body.named_parameters()}
+    want = torch.func.functional_call(body, new, (x,)).amax(2)
+    got = torch.func.functional_call(MaxPool(body), {f"body.{k}": p for k, p in new.items()}, (x,))
+    torch.testing.assert_close(got, want)
+    for a, b in zip(*(torch.autograd.grad(y.sum(), [*new.values()]) for y in (got, want)),
+                    strict=True):  # fmt: skip
+        torch.testing.assert_close(a, b)

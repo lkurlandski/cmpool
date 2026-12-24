@@ -154,6 +154,10 @@ def naive(body: nn.Module, x: Tensor, op: Any) -> Tensor:
     return y.mean(2) if op == "mean" else op(y)
 
 
+def _halve(module: nn.Module, args: tuple, out: torch.Tensor) -> torch.Tensor:
+    return out * 0.5
+
+
 def change(draw: Any, body: nn.Module, pools: dict, ndim: int) -> str:
     """Change the body or the pools in some way that users do."""
     params = list(body.parameters())
@@ -201,7 +205,7 @@ def change(draw: Any, body: nn.Module, pools: dict, ndim: int) -> str:
     elif kind == "hook" and blocks:  # on a submodule: a graph calls only leaves
         leaf = [m for m in body.modules() if isinstance(m, CONV[ndim])]
         if leaf:
-            leaf[0].register_forward_hook(lambda m, args, out: out * 0.5)
+            leaf[0].register_forward_hook(_halve)
     elif kind == "mode":
         body.train()
         for m in body.modules():

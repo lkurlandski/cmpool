@@ -367,7 +367,7 @@ class Stream:
         What to run on the tiles: the body or its traced graph, and the function
         that runs it (compiled or not). Resolved once per `update` or `result`
         call, as the pool does once per forward: the body may change in between.
-        `x` is received input, for the probes that `strict=False` needs.
+        `x` is received input, for the probes that `strict=False` and hooks need.
         """
         # NOTE: `x` may be shorter than the body needs (the stream checks the
         # sizes itself), so any pad_value does here.

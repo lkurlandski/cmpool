@@ -31,6 +31,7 @@ from torch.nn import functional as F
 from torch.nn.modules.dropout import _DropoutNd
 
 from cmpool._analysis import analyze
+from cmpool._analysis import has_spectral_norm
 from cmpool._analysis import hook_kinds
 from cmpool._analysis import refresh
 from cmpool._dropout import Masks
@@ -40,6 +41,7 @@ from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
 from cmpool._geometry import input_extent
 from cmpool._reference import normalize_lengths
+from cmpool._validation import forward_hooks
 from cmpool._validation import probe
 
 __all__ = [
@@ -123,6 +125,14 @@ def prepare(
                     f"into (@cmpool.local or strict=False), so it cannot give overlapping tiles "
                     f"the same mask. Call .eval() on it, or make that part analyzable."
                 )
+        elif has_spectral_norm(module):
+            if module.training:
+                raise ValueError(
+                    f"{path} has spectral_norm in train mode, which updates its estimate at every "
+                    f"call of the layer, so every tile would see other weights. Update it once per "
+                    f"step yourself (with torch.nn.utils.parametrizations.spectral_norm, read "
+                    f"`layer.weight` once in train mode), then call .eval() on the layer."
+                )
         elif module.training:
             raise ValueError(
                 f"{where} is in train mode, which makes outputs depend on the batch, so tiles "
@@ -152,12 +162,21 @@ def prepare(
             )
         dropout.append((path, float(layer.p)))  # ty: ignore[invalid-argument-type]
     device = compute_device(body, x)
-    if not analysis.proven:
+    graph = analysis.graph if traced else None
+    hooked = [path for path, module in body.named_modules() if forward_hooks(module)]
+    if hooked:  # static analysis does not see what hooks on layers do
+        try:
+            probe(body, geometry, x, device=device, graph=graph)
+        except ValueError as error:
+            raise ValueError(
+                f"{f'body.{hooked[0]}'.rstrip('.')} has forward hooks, and the body with its hooks "
+                f"is not valid. {error}"
+            ) from error
+    elif not analysis.proven:
         probe(body, geometry, x, device=device)
 
     extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
     extents, fill = pad_short(geometry, extents, tuple(x.shape[2:]), pad_value, device)
-    graph = analysis.graph if traced else None
     return geometry, device, extents, fill, graph, tuple(dropout)
 
 
@@ -212,7 +231,8 @@ class Fill(NamedTuple):
     in the backward of a layer that reads it is NaN, and fast convolution
     algorithms (Winograd, in cuDNN and oneDNN) mix nearby positions, so junk
     outside an output's window makes it NaN or inaccurate. So it always reads as
-    `value`, without gradients too (1-2% slower than leaving it).
+    `value`, without gradients too (0-2% slower than leaving it on an L40S, 4-5%
+    for a body of one small 1D conv; free if all samples have the size of `x`).
     """
 
     limits: Tensor  # (B, ndim) true extents on the compute device

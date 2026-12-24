@@ -79,6 +79,9 @@ def layout(data: st.DataObject, x: Tensor, body: nn.Module) -> Tensor:
         kinds += ["swapped", "channel"]
     kind = data.draw(st.sampled_from(kinds))
     note(f"layout {kind}")
+    # A body without tensors runs where the input is, so an AttentionPool must be there too.
+    if DEVICE == "cuda" and next(body.parameters(), None) is None:
+        return x.to(DEVICE)
     if kind == "steps":  # every second element of a larger tensor
         big = torch.randn(*x.shape[:-1], 2 * x.shape[-1], dtype=x.dtype)
         big[..., ::2] = x

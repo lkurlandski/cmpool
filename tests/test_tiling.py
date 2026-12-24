@@ -124,3 +124,30 @@ def test_host_input_off_the_fast_path_warns_unless_silenced(
         pool(x.pin_memory())
         monkeypatch.setenv("CMPOOL_NO_SLOW_COPY_WARNING", "1")
         pool(x)
+
+
+@pytest.mark.gpu
+def test_staging_copies_any_layout() -> None:
+    """Boxes, permuted, stepped and expanded views of pinned tensors."""
+    staging = Staging(torch.device("cuda"))
+    generator = torch.Generator().manual_seed(0)
+
+    def pick(low: int, high: int) -> int:
+        return int(torch.randint(low, high, (), generator=generator))
+
+    for i in range(600):
+        shape = [pick(1, 12) for _ in range(pick(3, 6))]
+        view = (torch.randn(shape, generator=generator) * 50).pin_memory()
+        if i % 3 == 0:
+            view = view.permute(torch.randperm(len(shape), generator=generator).tolist())
+        starts = [pick(0, n) for n in view.shape]
+        view = view[
+            tuple(slice(a, pick(a + 1, n + 1)) for a, n in zip(starts, view.shape, strict=True))
+        ]
+        if i % 7 == 0:
+            view = view[..., ::2]
+        if i % 5 == 0:
+            view = view[:1].expand(3, *view.shape[1:])
+        if i % 11 == 0:
+            view = view[:, :1].expand(-1, 4, *view.shape[2:])
+        assert torch.equal(staging.move(view).cpu(), view), (view.shape, view.stride())

@@ -154,8 +154,8 @@ def _run_probes(
 
     for _ in range(_PROBE_TRIALS):
         # Receptive field: change one input position (copy values from another).
-        position = [int(torch.randint(n, (), generator=generator)) for n in size]
-        source = [int(torch.randint(n, (), generator=generator)) for n in size]
+        position = [_randint(0, n, generator) for n in size]
+        source = [_randint(0, n, generator) for n in size]
         perturbed = x.clone()
         perturbed[(..., *position)] = x[(..., *source)]
         changed = differ(body(perturbed), y).flatten(0, 1).any(dim=0)  # (*num_outputs)
@@ -172,9 +172,8 @@ def _run_probes(
 
         # Tiling: a slice of the input (as the pool cuts tiles, `input_slice`)
         # gives the matching outputs of the full input.
-        start = [int(torch.randint(n, (), generator=generator)) for n in num_outputs]
-        stop = [int(torch.randint(a + 1, n + 1, (), generator=generator))
-                for a, n in zip(start, num_outputs, strict=True)]  # fmt: skip
+        start = [_randint(0, n, generator) for n in num_outputs]
+        stop = [_randint(a + 1, n + 1, generator) for a, n in zip(start, num_outputs, strict=True)]
         # An output reading only padding has an empty hull, maybe past the end:
         # take at least min_size of real input, starting on the stride grid.
         ranges = []
@@ -194,6 +193,10 @@ def _run_probes(
                 f"depends on position or on the input size, pads where cmpool cannot see it, "
                 f"or the geometry is wrong."
             )
+
+
+def _randint(low: int, high: int, generator: torch.Generator) -> int:
+    return int(torch.randint(low, high, (), generator=generator, device="cpu"))
 
 
 def _shifted(x: Tensor) -> Tensor:
@@ -287,7 +290,7 @@ def verify(
     if x.requires_grad:
         inputs.append(x)
     generator = torch.Generator().manual_seed(0)
-    weights = torch.randn(values.shape, generator=generator, dtype=torch.float64)
+    weights = torch.randn(values.shape, generator=generator, dtype=torch.float64, device="cpu")
     grads = _grads(values, weights, inputs)
     if resolve_group(pool.process_group) is not None:
         size = dist.get_world_size(pool.process_group)

@@ -173,7 +173,8 @@ def pad_short(
     of samples in an input of size `spatial`. Raises for short samples without a
     `pad_value`.
     """
-    min_size = torch.tensor(geometry.min_size, dtype=torch.int64)
+    # NOTE: the device is spelled out in case of `torch.set_default_device`.
+    min_size = torch.tensor(geometry.min_size, dtype=torch.int64, device="cpu")
     short = extents < min_size
     if pad_value is None and bool(short.any()):
         b = int(short.any(dim=1).nonzero()[0, 0])
@@ -184,7 +185,7 @@ def pad_short(
         )
     fill = None
     padded = pad_value is not None and bool(short.any())
-    if padded or bool((extents < torch.tensor(spatial)).any()):
+    if padded or bool((extents < torch.tensor(spatial, device="cpu")).any()):
         lowest = tuple(extents.min(dim=0).values.tolist())
         fill = Fill(extents.to(device), lowest, 0.0 if pad_value is None else pad_value, padded)
     if padded:
@@ -255,7 +256,7 @@ def valid_output_counts(geometry: Geometry, extents: Tensor, device: torch.devic
     (B, ndim) int64 number of valid output positions per sample and dim, on `device`.
     """
     counts = [geometry.num_outputs(e) for e in extents.tolist()]
-    return torch.tensor(counts, dtype=torch.int64).to(device)
+    return torch.tensor(counts, dtype=torch.int64, device="cpu").to(device)
 
 
 ################################################################################
@@ -488,7 +489,7 @@ class Staging:
             copied.synchronize()
         buffer = self._buffers[slot]
         if buffer is None or buffer.dtype != x.dtype or buffer.numel() < x.numel():
-            buffer = torch.empty(x.numel(), dtype=x.dtype, pin_memory=True)
+            buffer = torch.empty(x.numel(), dtype=x.dtype, device="cpu", pin_memory=True)
             self._buffers[slot] = buffer
         staged = buffer[: x.numel()].view(x.shape).copy_(x)
         moved = staged.to(self.device, non_blocking=True)
@@ -648,14 +649,17 @@ def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> boo
         dims.insert(0, [1, dims[0][0]])
     item = src.element_size()
     width = dims[-1][0] * item
-    three = len(dims) >= 3 and dims[-3][1] % dims[-2][1] == 0
+    rows, pitch = dims[-2]
+    if pitch < dims[-1][0]:  # rows overlap, e.g., after `expand`
+        return False
+    # The 3D copy also needs whole, separate slices of rows.
+    three = len(dims) >= 3 and dims[-3][1] % pitch == 0 and dims[-3][1] >= rows * pitch
     inner = dims[-3:] if three else dims[-2:]
     outer = dims[: len(dims) - len(inner)]
     inner_numel = math.prod(size for size, _ in inner)
     for n, index in enumerate(itertools.product(*(range(size) for size, _ in outer))):
         src_ptr = src.data_ptr() + item * sum(i * s for i, (_, s) in zip(index, outer, strict=True))
         dst_ptr = dst.data_ptr() + item * n * inner_numel
-        rows, pitch = inner[-2]
         if three:
             params = _Memcpy3DParms(
                 srcPtr=_PitchedPtr(src_ptr, pitch * item, pitch, inner[0][1] // pitch),

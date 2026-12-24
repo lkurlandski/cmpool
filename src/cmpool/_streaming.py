@@ -131,7 +131,7 @@ class Stream:
             )
         if lengths is not None:
             # NOTE: a copy, so later changes to the caller's tensor have no effect.
-            lengths = torch.as_tensor(lengths).to(device="cpu", dtype=torch.int64, copy=True)
+            lengths = torch.as_tensor(lengths, device="cpu").to(torch.int64, copy=True)
             if lengths.dim() == 1 and ndim == 1:
                 lengths = lengths.unsqueeze(1)
             if lengths.dim() != 2 or lengths.shape[1] != ndim:
@@ -244,7 +244,8 @@ class Stream:
                     f"spatial dim need at least {list(shortest)} positions to have an output "
                     f"position. Pass pad_value to the pool to pad short inputs."
                 )
-            extents = torch.tensor([(_UNKNOWN, *rest)] * B, dtype=torch.int64).view(B, ndim)
+            sizes = [(_UNKNOWN, *rest)] * B
+            extents = torch.tensor(sizes, dtype=torch.int64, device="cpu").view(B, ndim)
         else:
             extents = self._lengths
             if extents.shape[0] != B:
@@ -252,7 +253,7 @@ class Stream:
                     f"Chunk of shape {tuple(chunk.shape)} has {B} samples, but the stream's "
                     f"lengths have {extents.shape[0]}."
                 )
-            if bool((extents[:, 1:] > torch.tensor(rest, dtype=torch.int64)).any()):
+            if bool((extents[:, 1:] > torch.tensor(rest, dtype=torch.int64, device="cpu")).any()):
                 raise ValueError(
                     f"The stream's lengths exceed the chunk's spatial sizes {list(rest)} after "
                     f"the first. Chunks must be whole in those dims."
@@ -327,7 +328,8 @@ class Stream:
             raise ValueError("The stream has received no input. Call update() first.")
         if self._lengths is None:
             size = (self._length, *band.shape[3:])
-            extents = torch.tensor([size] * band.shape[0], dtype=torch.int64).view(-1, len(size))
+            sizes = [size] * band.shape[0]
+            extents = torch.tensor(sizes, dtype=torch.int64, device="cpu").view(-1, len(size))
             layout = self._make_layout(extents, size[1:], band.device)
         elif self._length < (declared := int(self._lengths[:, 0].max())):
             raise ValueError(

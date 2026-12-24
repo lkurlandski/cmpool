@@ -40,11 +40,12 @@ def normalize_lengths(lengths: Tensor | None, x: Tensor) -> Tensor:
     if ndim == 0:
         raise ValueError(f"Expected input of shape (B, C, *spatial), got {tuple(x.shape)}.")
 
-    full = torch.tensor(spatial, dtype=torch.int64)
+    # NOTE: the device is spelled out in case of `torch.set_default_device`.
+    full = torch.tensor(spatial, dtype=torch.int64, device="cpu")
     if lengths is None:
         return full.expand(B, ndim).clone()
 
-    lengths = torch.as_tensor(lengths).to(device="cpu", dtype=torch.int64)
+    lengths = torch.as_tensor(lengths, device="cpu").to(torch.int64)
     if lengths.dim() == 1 and ndim == 1:
         lengths = lengths.unsqueeze(1)
     if tuple(lengths.shape) != (B, ndim):
@@ -181,7 +182,8 @@ def _reference_grid(
     for _, _, out in _sample_outputs(body, x, lengths, pad_value, geometry):
         spatial_out = tuple(out.shape[2:])
         vals = torch.empty((out.shape[1], *output_size), dtype=out.dtype, device=out.device)
-        idx = torch.empty((out.shape[1], *output_size, len(output_size)), dtype=torch.int64)
+        shape = (out.shape[1], *output_size, len(output_size))
+        idx = torch.empty(shape, dtype=torch.int64, device="cpu")
         for cell in itertools.product(*map(range, output_size)):
             starts = [i * n // g for i, n, g in zip(cell, spatial_out, output_size, strict=True)]
             stops = [
@@ -191,7 +193,7 @@ def _reference_grid(
             v, local = box.flatten(1).max(dim=1)  # first maximum: earliest in raster order
             coords = torch.stack(torch.unravel_index(local, box.shape[1:]), dim=-1)
             vals[(slice(None), *cell)] = v
-            idx[(slice(None), *cell)] = coords.cpu() + torch.tensor(starts)
+            idx[(slice(None), *cell)] = coords.cpu() + torch.tensor(starts, device="cpu")
         values.append(vals)
         indices.append(idx)
     return torch.stack(values), torch.stack(indices).to(next(iter(values)).device)

@@ -960,6 +960,14 @@ def test_parameters_changed_before_backward_raise(kind: str) -> None:
     with pytest.raises(RuntimeError, match="functional_call"):
         loss.backward()
 
+    # Two new parameters have the same version, so only their identity differs.
+    conv = pool.get_submodule("body.0")
+    conv.weight = nn.Parameter(torch.randn_like(new["body.0.weight"]))
+    loss = pool(x).sum()
+    conv.weight = nn.Parameter(torch.randn_like(new["body.0.weight"]))
+    with pytest.raises(RuntimeError, match="changed between the forward and backward"):
+        loss.backward()
+
 
 @pytest.mark.parametrize("kind", ["tiles", "sum", "attention"])
 def test_unchanged_parameters_do_not_raise(kind: str) -> None:

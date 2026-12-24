@@ -417,6 +417,31 @@ def test_in_place_operator_on_a_view_attribute_is_seen(op, traced: bool) -> None
     torch.testing.assert_close(values, body(x.clone()).amax(dim=2))
 
 
+@pytest.mark.parametrize("traced", [False, True])
+def test_in_place_layer_with_another_view_is_seen(traced: bool) -> None:
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.c(x)
+        view = h.transpose(1, 2)
+        return self.act(h) + view.transpose(1, 2)
+
+    body = _module(forward, c=nn.Conv1d(3, 3, 3), act=nn.ReLU(inplace=True))
+    with pytest.raises(ValueError, match="modifies a tensor in place, and another view"):
+        analyze(body, traced=traced)
+
+
+@pytest.mark.parametrize("pad", [(1, 2), (0, 1)])
+def test_pad_of_the_last_dim_only(pad: tuple[int, int]) -> None:
+    """`F.pad` takes the last dim first and leaves out the rest."""
+    torch.manual_seed(0)
+    body = _module(
+        lambda s, x: s.d(F.pad(s.c(x), pad)), c=nn.Conv2d(2, 4, 3), d=nn.Conv2d(4, 3, 2)
+    ).double()
+    assert analyze(body, traced=True).geometry == Geometry((4, 4), 1, ((0, 0), pad), (4, 3))
+    x = torch.randn(2, 2, 23, 21, dtype=torch.float64)
+    lengths = torch.tensor([[23, 21], [14, 11]])
+    assert cmpool.verify(cmpool.MaxPool(body, traced=True, tile_size=9), x, lengths=lengths).ok
+
+
 def test_in_place_op_updates_every_name_of_its_target() -> None:
     """`h` below reads 5 inputs after the add, not 1."""
 
@@ -486,6 +511,11 @@ def _write_to_view(self, x: Tensor) -> Tensor:
         (nn.Conv1d(3, 3, 3, padding="same"), "need traced=True"),
         (nn.Sequential(_conv, nn.MaxPool1d(2, ceil_mode=True)), "need traced=True"),
         (_module(lambda s, x: F.pad(s.c(x), (1, 1)), c=_conv), r"F\.pad\) pads its input"),
+        # The dim of these is 0 by default, the batch.
+        (_module(lambda s, x: s.c(x).split(2)[0], c=_conv), "batch"),
+        (_module(lambda s, x: torch.split(s.c(x), 2)[0], c=_conv), "batch"),
+        (_module(lambda s, x: s.c(x).chunk(2)[0], c=_conv), "batch"),
+        (_module(lambda s, x: s.c(x)[:, :, 0], c=_conv), "index|slic"),
         (nn.Sequential(_conv, nn.ConvTranspose1d(3, 3, 2)), "resamples its input"),
         (nn.Sequential(_conv, nn.Upsample(scale_factor=2)), "resamples its input"),
         (nn.Sequential(_conv, nn.ReflectionPad1d(1)), r"copying values .* not support yet"),

@@ -102,10 +102,55 @@ def test_verify_reports_non_local_body() -> None:
     assert report.max_value_err > 1e-3
 
 
+class _SizeInGradient(torch.autograd.Function):
+    """The identity, with a gradient that depends on the size of the tile."""
+
+    @staticmethod
+    def forward(ctx: Any, x: Tensor) -> Tensor:
+        ctx.size = x.shape[-1]
+        return x.clone()
+
+    @staticmethod
+    def backward(ctx: Any, *grads: Tensor) -> Tensor:
+        return grads[0] * ctx.size
+
+
+@cmpool.local(receptive_field=1)
+class _WrongGradient(nn.Module):
+    def forward(self, x: Tensor) -> Tensor:
+        return _SizeInGradient.apply(x)
+
+
+@pytest.mark.parametrize("of", ["parameters", "input"])
+def test_verify_reports_wrong_gradients(of: str) -> None:
+    """The values are right, so only the comparison of gradients can notice."""
+    body = _WrongGradient() if of == "input" else nn.Sequential(_body(), _WrongGradient())
+    x = torch.randn(2, 2, 50, dtype=torch.float64, requires_grad=of == "input")
+    report = verify(MaxPool(body, tile_size=10), x)
+    assert not report.ok
+    assert report.max_value_err < 1e-12 and report.max_grad_err > 1e-3
+
+
 def test_verify_leaves_grads_untouched() -> None:
     body = _body()
     verify(MaxPool(body, geometry=_GEOMETRY), torch.randn(2, 2, 50, dtype=torch.float64))
     assert all(p.grad is None for p in body.parameters())
+
+
+@pytest.mark.parametrize("pool", [MaxPool, Reduce])
+def test_geometry_does_not_replace_the_proof(pool: Any) -> None:
+    """Without strict=False, giving the geometry must not make an unproven body acceptable."""
+    with pytest.raises(ValueError, match="strict=False"):
+        pool(_Untraceable(), geometry=_GEOMETRY)
+
+
+class _Untraceable(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = _body()
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.body(x if x.sum() > 0 else -x)
 
 
 ################################################################################

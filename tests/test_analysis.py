@@ -894,7 +894,8 @@ def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
     with torch.no_grad():
         functional.get_parameter("w").add_(1)  # in place: the graph sees it
     assert refresh(functional, fresh) is fresh
-    functional.forward = lambda x: 2 * F.conv1d(x, functional.get_parameter("w"), padding=1)
+    w = functional.get_parameter("w")
+    functional.forward = lambda x: 2 * F.conv1d(x, w, padding=1)
     fresh = refresh(functional, fresh)
     assert fresh.graph is not None
     torch.testing.assert_close(fresh.graph(x, torch.tensor([[8]])), functional(x))

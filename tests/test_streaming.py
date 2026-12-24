@@ -839,3 +839,29 @@ def test_2d_peak_device_memory_follows_the_band_not_the_rows() -> None:
     row = 4 * 3 * 20_000  # bytes per row in the extra 20 000 columns
     assert 256 * row * 0.9 < wider - wide < (256 + 100) * row * 1.1, (wide, wider)
     assert peak(1000, 40_000, tile_rows=64) < 0.6 * wider
+
+
+def test_top_1_keeps_its_dim() -> None:
+    x = torch.randn(2, 3, 40, dtype=torch.float64)
+    pool = cmpool.MaxPool(nn.Conv1d(3, 5, 3).double(), k=1)
+    stream = pool.stream()
+    stream.update(x)
+    values, winners = stream.result(return_indices=True)
+    expected, expected_winners = pool(x, return_indices=True)
+    assert values.shape == (2, 5, 1) and torch.equal(winners, expected_winners)
+    torch.testing.assert_close(values, expected)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        torch.zeros(2, 3, 8, 8), torch.zeros(1, 3, 8, 8, dtype=torch.float64),
+        torch.zeros(2, 4, 8, 8, dtype=torch.float64), torch.zeros(2, 3, 8, 9, dtype=torch.float64),
+        torch.zeros(2, 3, 8, dtype=torch.float64),
+    ],
+)  # fmt: skip
+def test_chunks_must_match_the_first(other: Tensor) -> None:
+    stream = cmpool.MaxPool(nn.Conv2d(3, 5, 3).double()).stream()
+    stream.update(torch.zeros(2, 3, 8, 8, dtype=torch.float64))
+    with pytest.raises(ValueError):
+        stream.update(other)

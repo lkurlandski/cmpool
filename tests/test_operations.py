@@ -406,3 +406,80 @@ def test_linear_with_a_bias_from_the_input_is_rejected() -> None:
     code = "h = F.linear(h.mT, self.p, self.wide(h).mT).mT"
     with pytest.raises(ValueError, match="derived from the input"):
         analyze(make_body(code, init), traced=True)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "h = F.linear(h.mT, weight=self.p).mT",
+        "h = (h.mT @ self.one).mT",
+        "h = (h.unflatten(1, (2, 2)).mT @ self.pairs).mT.flatten(1, 2)",
+        "h = h.unflatten(1, (2, 2)).sum((1, 2)).unsqueeze(1)",
+        "h = torch.stack([h, h * 2], -2).sum(-2)",
+        "h = h.flatten(2)",
+        "h = F.layer_norm(h.unflatten(1, (2, 2)).movedim(-1, 1), (2, 2)).flatten(2).mT",
+        "h = self.slope(h.mT).mT",
+        "v = h.clone()\nv += 1\nh = h * v",
+        "v = torch.clone(h)\nv += 1\nh = h * v",
+        "h = self.reflect(h)",
+        "h = h[..., 0:-1]",
+        "h = h[:, : h.shape[1] // 2]",
+    ],
+)
+def test_other_allowed_uses(code: str) -> None:
+    init = """
+self.p = nn.Parameter(torch.randn(4, 4, dtype=torch.float64))
+self.one = nn.Parameter(torch.randn(1, 4, 4, dtype=torch.float64))
+self.pairs = nn.Parameter(torch.randn(2, 2, 2, dtype=torch.float64))
+self.slope = nn.PReLU(dtype=torch.float64)
+self.reflect = nn.Conv1d(4, 4, 3, padding_mode="reflect", dtype=torch.float64)
+"""
+    _check(code, init)
+
+
+@pytest.mark.parametrize("functional", [False, True])
+@pytest.mark.parametrize(
+    ("pool", "options"),
+    [
+        ("max", "ceil_mode=True"),
+        ("max", "padding=1"),
+        ("max", "padding=1, ceil_mode=True"),
+        ("avg", "ceil_mode=True"),
+        ("avg", "padding=1"),
+        ("avg", "padding=1, ceil_mode=True"),
+        ("avg", "padding=1, count_include_pad=False"),
+        ("avg", "padding=1, ceil_mode=True, count_include_pad=False"),
+    ],
+)
+def test_padded_pool_ends_with_each_sample(pool: str, options: str, functional: bool) -> None:
+    """Samples of different sizes, all below or above zero: the padding must not win or count."""
+    if functional:
+        code, init = f"h = F.{pool}_pool1d(h, 3, 2, {options})", ""
+    else:
+        code, init = "h = self.m(h)", f"self.m = nn.{pool.title()}Pool1d(3, 2, {options})"
+    for sign in ("-", "+"):
+        body = make_body(f"h = {sign}h.exp()\n{code}", init)
+        x = torch.randn(4, 4, 24, dtype=torch.float64)
+        lengths = torch.tensor([24, 23, 14, 9])
+        got = reduce(body, x, op="sum", lengths=lengths, tile_size=5, traced=True)
+        torch.testing.assert_close(got, reference_reduce(body, x, op="sum", lengths=lengths))
+        got = max_pool(body, x, lengths=lengths, tile_size=5, traced=True)
+        torch.testing.assert_close(got, reference_max_pool(body, x, lengths=lengths)[0])
+
+
+@pytest.mark.parametrize("functional", [False, True])
+@pytest.mark.parametrize("options", ["padding=1", "ceil_mode=True", "padding=1, ceil_mode=True"])
+def test_padded_average_with_a_fixed_divisor(options: str, functional: bool) -> None:
+    """Only the 2D and 3D pools have one."""
+    options += ", divisor_override=2"
+    conv = nn.Conv2d(2, 3, 3).double()
+    if functional:
+        forward = eval(f"lambda self, x: F.avg_pool2d(self.conv(x), 3, 2, {options})", GLOBALS)
+        body = type("Body", (nn.Module,), {"forward": forward})()
+        body.conv = conv
+    else:
+        body = nn.Sequential(conv, eval(f"nn.AvgPool2d(3, 2, {options})", GLOBALS))
+    x = torch.randn(3, 2, 16, 15, dtype=torch.float64)
+    lengths = torch.tensor([[16, 15], [9, 14], [15, 8]])
+    got = reduce(body, x, op="sum", lengths=lengths, tile_size=7, traced=True)
+    torch.testing.assert_close(got, reference_reduce(body, x, op="sum", lengths=lengths))

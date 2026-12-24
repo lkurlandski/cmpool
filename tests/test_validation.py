@@ -436,3 +436,51 @@ def test_compare_finds_infinities_and_nans_on_one_side() -> None:
         assert _compare(torch.tensor([a]), torch.tensor([b]), 1e-5, 1e-4) == (False, inf)
     same = torch.tensor([inf, -inf, nan, 1.0])
     assert _compare(same, same.clone(), 1e-5, 1e-4) == (True, 0.0)
+
+
+class _Wrong(MaxPool):
+    """A pool with a bug in one of its results."""
+
+    def __init__(self, wrong: str) -> None:
+        super().__init__(_body(), tile_size=20)
+        self.wrong = wrong
+
+    def forward(self, x: Tensor, *, return_indices: bool = False, **options: Any) -> Any:
+        values, winners = super().forward(x, return_indices=True, **options)
+        if self.wrong == "values":
+            values = values + 1e-3
+        elif self.wrong == "gradients":
+            values = values + (values - values.detach())
+        elif self.wrong == "first gradient":
+            weight = self.body.get_parameter("0.weight").sum()
+            values = values + (weight - weight.detach())
+        elif self.wrong == "swapped gradients":  # those of the sum over channels stay right
+            swapped = values.flip(1) - values
+            values = values + (swapped - swapped.detach())
+        elif self.wrong == "indices":
+            winners = winners + 1
+        return (values, winners) if return_indices else values
+
+
+@pytest.mark.parametrize(
+    "wrong", ["nothing", "values", "gradients", "first gradient", "swapped gradients", "indices"]
+)
+def test_verify_needs_everything_to_be_right(wrong: str) -> None:
+    report = verify(_Wrong(wrong), torch.randn(2, 2, 60, dtype=torch.float64))
+    assert report.ok == (wrong == "nothing")
+    assert (report.max_value_err > 1e-6) == (wrong == "values")
+    assert (report.max_grad_err > 1e-6) == ("gradient" in wrong)
+    assert (report.index_mismatches > 0) == (wrong == "indices")
+
+
+def test_probes_see_a_batch_axis_with_one_sample() -> None:
+    """They need a second sample to notice that samples interact, so they make one."""
+
+    @cmpool.local(receptive_field=1)
+    class Centered(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x + x.mean(dim=0, keepdim=True)
+
+    pool = MaxPool(Centered(), geometry=Geometry(1))
+    with pytest.raises(ValueError, match=r"batch|sample"):
+        pool.check(torch.randn(1, 2, 30, dtype=torch.float64))

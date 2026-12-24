@@ -1084,3 +1084,26 @@ def test_sizes_accept_numpy_ints() -> None:
         MaxPool(body, tile_size=True)(x)
     with pytest.raises(ValueError, match="output_size must"):
         MaxPool(body, output_size=True)(x)
+
+
+def test_attention_weights_changed_before_backward_raise() -> None:
+    """Backward scores the tiles again, so the op's own parameters count, too."""
+    pool, x = _checkpointed("attention")
+    loss = pool(x).sum()
+    op = pool.op
+    assert isinstance(op, AttentionPool)
+    with torch.no_grad():
+        op.query.add_(1.0)
+    with pytest.raises(RuntimeError, match="changed between the forward and backward"):
+        loss.backward()
+
+
+def test_random_state_is_left_alone_without_dropout() -> None:
+    pools = [_checkpointed(kind) for kind in ("tiles", "sum", "attention")]
+    before = torch.get_rng_state()
+    for pool, x in pools:
+        pool(x).sum().backward()
+        stream = pool.stream()  # ty: ignore[not-callable]
+        stream.update(x)
+        stream.result()
+    assert torch.equal(torch.get_rng_state(), before)

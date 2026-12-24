@@ -57,6 +57,13 @@ def test_modifying_a_tensor_that_backward_needs_raises(kind: str, traced: bool) 
     torch.testing.assert_close(pool(_input()), values)
 
 
+@pytest.mark.parametrize("kind", ["tiles", "mean"])
+def test_raises_with_a_single_tile(kind: str) -> None:
+    body = _body(nn.Sigmoid(), nn.Hardswish(inplace=True))
+    with pytest.raises(RuntimeError, match="in place"):
+        _POOLS[kind](body, tile_size=10_000)(_input())
+
+
 def test_functional_in_place_op_raises() -> None:
     class Body(nn.Module):
         def __init__(self) -> None:

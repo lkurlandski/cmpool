@@ -1,7 +1,8 @@
 """
 Put single faults into cmpool and count those the CPU tests miss.
 
-    mutate.py COVERAGE OUT_DIR [--per-file N] [--workers N] [--seed N] [--only FILE] [--list]
+    mutate.py COVERAGE OUT_DIR [--per-file N] [--workers N] [--seed N] [--only FILE]
+              [--skip RESULTS] [--list]
 
 COVERAGE is a coverage data file recorded with `--cov-context=test`: a fault runs only against the
 tests that reach its line, in a copy of the tests, and stops at the first failure. Results are
@@ -126,6 +127,14 @@ def tests_by_line(coverage_file, path):
     return lines
 
 
+KEY = ("file", "line", "kind", "old", "new")
+
+
+def key(path, fault):
+    line, kind, a, b, new = fault
+    return path.name, line, kind, path.read_bytes()[a:b].decode(), new
+
+
 def rank(test):
     name = test.split("::")[0].removeprefix("tests/test_").removesuffix(".py")
     if name in ORDER:
@@ -154,6 +163,14 @@ def start(out, i, fault, tests):
     copy = out / str(i)
     shutil.copytree(PACKAGE, copy / "src/cmpool", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(ROOT / "tests", copy / "tests", ignore=shutil.ignore_patterns("__pycache__"))
+    # A failure is enough: do not spend time on simplifying it.
+    with (copy / "tests/conftest.py").open("a") as conftest:
+        conftest.write(
+            "from hypothesis import Phase\n"
+            "_phases = [p for p in Phase if p not in (Phase.shrink, Phase.explain)]\n"
+            'settings.register_profile("faults", settings(), phases=_phases)\n'
+            'settings.load_profile("faults")\n'
+        )
     for name in ("docs", "README.md", "pyproject.toml"):
         (copy / name).symlink_to(ROOT / name)
     if fault is not None:
@@ -181,16 +198,25 @@ def main():
     parser.add_argument("--workers", type=int, default=14)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--only", help="faults in this file only, e.g. _tiling.py")
+    parser.add_argument("--skip", type=Path, nargs="*", default=[], help="results of earlier runs")
     parser.add_argument("--list", action="store_true", help="only count the faults")
     args = parser.parse_args()
-    os.environ.update(OMP_NUM_THREADS="1", CUDA_VISIBLE_DEVICES="")
+    os.environ.update(OMP_NUM_THREADS="1", CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1")
     rng = random.Random(args.seed)
+
+    # Faults alike on one line cannot be told apart in the results, so those run again.
+    done = Counter()
+    for file in args.skip:
+        rows = [json.loads(line) for line in file.read_text().splitlines()]
+        done.update({tuple(r[k] for k in KEY) for r in rows if "file" in r})
 
     jobs = []
     for path in sorted(PACKAGE.glob(args.only or "*.py")):
         lines = tests_by_line(args.coverage, path)
         all_faults = faults(path)
         reached = [f for f in all_faults if lines.get(f[0])]
+        keys = Counter(key(path, f) for f in reached)
+        reached = [f for f in reached if key(path, f) not in done or keys[key(path, f)] > 1]
         n = args.per_file * (4 if path.name == "_analysis.py" else 1)
         sample = rng.sample(reached, min(n, len(reached)))
         print(
@@ -244,6 +270,8 @@ def main():
             old = (PACKAGE / name).read_bytes()[a:b].decode()
             row |= {"file": name, "line": line, "kind": kind, "old": old, "new": new}
             counts[outcome] += 1
+            if outcome == "caught":  # keep the copies of the others, to look into
+                shutil.rmtree(args.out / str(i))
         results.write(json.dumps(row) + "\n")
         results.flush()
         if fault is None:

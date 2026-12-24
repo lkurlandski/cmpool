@@ -189,7 +189,8 @@ def max_pool(
             1. Static analysis runs once per body and is cached: a layer
                replaced or a Python attribute `forward` branches on changed
                afterwards is not re-checked (`traced=True` notices replaced
-               layers). Make a new pool after changing the body.
+               layers). Make a new `cmpool.MaxPool` or `cmpool.Reduce` after
+               changing the body, which analyzes it again, also for this function.
             2. With traced=False, a branch on `self.training` is checked only
                in the mode the body was first analyzed in.
             3. The body runs once per tile and once on the winner windows:
@@ -209,7 +210,7 @@ def max_pool(
             gives an empty result, if the body can run on one.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis; if given, they must match the
-            inferred ones. The analysis runs once per body and is cached.
+            inferred ones. The analysis is cached per body until a new pool is made.
         strict: If True, the body must be proven valid by static analysis. If
             False, operations the analysis cannot follow are allowed with a
             warning (known-invalid ones are still rejected); `geometry` is then
@@ -291,7 +292,8 @@ def max_pool(
             without grad, the search alone. Pick "tiles" for wide bodies with
             large receptive fields, where the windows do not fit. With
             "tiles", the limits of `reduce`'s checkpointing
-            apply (parameters changed between forward and backward raise),
+            apply (parameters changed between forward and backward raise; other
+            changes in between, listed there, are not detected),
             and NOT DETECTED: a non-deterministic kernel can move
             a near-tie when backward runs a tile again, so the gradient may
             reach a position whose value differs from the returned one by
@@ -542,8 +544,10 @@ def reduce(
 
     Backward runs the tiles again, so it raises if a parameter changed since the
     forward (e.g. an optimizer step, or `torch.func.functional_call`). NOT
-    DETECTED, with wrong gradients: a buffer modified in place, or a parameter
-    modified through `.data`. A
+    DETECTED, with wrong gradients: a buffer modified in place, a parameter
+    modified through `.data`, a setting or hook of a layer changed (e.g. dropout's
+    `p`), or the memory of `x` overwritten where autograd cannot see it (`.data`, or
+    the NumPy array it was made from). A
     compiled body whose guards change in between (it mutates Python state)
     raises in backward. The limits of `cmpool.functional.max_pool`'s `body`,
     `strict` and `traced` apply too.

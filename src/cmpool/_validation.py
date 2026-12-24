@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "VerifyReport",
+    "forget_probes",
     "forward_hooks",
     "probe",
     "verify",
@@ -59,6 +60,13 @@ def forward_hooks(module: nn.Module) -> tuple[int, ...]:
     The ids of the module's own forward and forward pre-hooks (torch never reuses one).
     """
     return (*module._forward_hooks, *module._forward_pre_hooks)
+
+
+def forget_probes(body: nn.Module) -> None:
+    """
+    Probe `body` again on its next input: it may have changed.
+    """
+    _PROBED.pop(body, None)
 
 
 def probe(

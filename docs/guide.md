@@ -191,8 +191,9 @@ All of torch's dropout layers are supported: `nn.Dropout`, `nn.Dropout1d`, `nn.D
 `F.dropout`, is not.
 
 Every call drops different elements, and `model.eval()` turns dropout off, as usual. You can change a
-layer's `p` at any time. Use `torch.manual_seed` for reproducible results, which don't depend on the
-tile size or the device. They do differ from those of `body(x)` with the same seed.
+layer's `p` between training steps, but not between the forward and backward passes. Use
+`torch.manual_seed` for reproducible results, which don't depend on the tile size or the device. They
+do differ from those of `body(x)` with the same seed.
 
 ### Variable Length Inputs
 

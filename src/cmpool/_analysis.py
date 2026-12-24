@@ -67,6 +67,7 @@ __all__ = [
     "Analysis",
     "Dropout",
     "analyze",
+    "forget",
     "hook_kinds",
     "local",
     "refresh",
@@ -207,6 +208,13 @@ def _cache(body: nn.Module) -> _Cache:
     return cache
 
 
+def forget(body: nn.Module) -> None:
+    """
+    Drop what the analysis found out about `body`, which may have changed since.
+    """
+    vars(body).pop(_CACHE, None)
+
+
 class _Unproven(ValueError):
     """
     The body uses something static analysis cannot follow (as opposed to
@@ -231,8 +239,9 @@ def analyze(
     """
     Prove that `body` is a valid body and infer its geometry.
 
-    The result is cached per body, so modify a body before its first use, not
-    after (with `traced=True`, `refresh` notices replaced modules).
+    The result is cached per body until `forget`, which every new pool calls, so
+    changes to a body need a new pool (with `traced=True`, `refresh` notices
+    replaced modules).
 
     Args:
         body: The body module.
@@ -434,7 +443,7 @@ def _spectral_norms(body: nn.Module) -> tuple[tuple[str, nn.Module], ...]:
 
 
 def _reanalyze(body: nn.Module, analysis: Analysis) -> Analysis:
-    vars(body).pop(_CACHE, None)
+    forget(body)
     return analyze(body, ndim=analysis.geometry.ndim, traced=True)
 
 

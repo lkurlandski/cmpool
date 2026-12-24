@@ -50,9 +50,12 @@ These danger zones encompass behavior that can produce incorrect results.
   only tests the body on the first input.
 - Creating random tensors from constants alone in `forward`, e.g., `torch.randn(4, 1)`. They look
   like constants to `cmpool`, but `check` catches them.
-- Changing a buffer in place, or a parameter through `.data`, between the forward and backward passes
-  when using `cmpool.Reduce` or `algorithm="tiles"`. The backward pass reruns the body, so the
-  gradients will be wrong. Other changes of parameters raise an error, e.g., an optimizer step.
+- Changing something the body uses between the forward and backward passes when using
+  `cmpool.Reduce` or `algorithm="tiles"`, e.g., a buffer in place, a parameter through `.data`, a
+  layer's setting such as the `p` of `nn.Dropout`, or its hooks. The same goes for overwriting the
+  input's memory where PyTorch can't see it, e.g., through the NumPy array it was made from. The
+  backward pass reruns the body, so the gradients will be wrong. Other changes of parameters and
+  of the input raise an error, e.g., an optimizer step.
 - Global module hooks that change a layer's output, or a layer's `forward` replaced after making the
   pooling layer. `cmpool` tests hooks on the body's own layers, but only on the first input.
 - Passing different inputs of the same shape, or using different parameters, on the processes of a

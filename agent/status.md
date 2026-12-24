@@ -2,57 +2,27 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-24): tests checked with faults; next, what cmpool promises
+## Now (2026-12-24): the list of promises, one question for the maintainer
 
-- **0.5.0 is still on hold.** The maintainer agreed on the bar for it: no fault put into the code may
-  give silently wrong results without a test noticing. Done for the CPU, GPU and distributed code, by
-  running every fault and reading those missed (`agent/experiments/mutation/findings.md`). No bug in
-  cmpool was found; about 800 tests were added, most of them generated (`tests/test_rejections.py`).
-- **Next: write the list of what cmpool promises, as a proposal for the maintainer to review.** Asked at
-  the end of the last session, not answered yet: confirm before starting. Faults cannot find missing
-  checks, so this list is what remains of the rethink. See "The proposal" below.
-- Also unanswered: whether to reword the messages of the unpushed commits that mention faults (40fdb0f,
+- **0.5.0 is still on hold.** The bar the maintainer agreed on: no fault put into the code may give
+  silently wrong results without a test noticing. Done (`agent/experiments/mutation/findings.md`).
+- **The list of what cmpool promises is written: `agent/experiments/promises/promises.md`.** To
+  decide: should `traced=False` notice replaced layers, as `traced=True` does? Recommended, instead
+  of the earlier idea to drop that check. A tested prototype is in `replaced-layers.patch` there,
+  not in `src/`.
+- Found by it and fixed: a new pool reused the old analysis of a changed body (silent, in 0.4.0).
+  Tests were added for promises that had none.
+- Unanswered: whether to reword the messages of the unpushed commits that mention faults (40fdb0f,
   93f3036, 5a6604c) before pushing `dev`. That rewrites local history, so only with an OK.
-- After that: the checks not rerun (below), then the release of 0.5.0. Ask before pushing or publishing.
-- The testing method is not to be emphasized publicly: not in the README, docs or release notes. `agent/`
-  on `dev` is public, though, once pushed.
+- **To run before the release:** GPU tests (`src/` changed, and all GPUs were busy on 2026-12-24),
+  two-GPU tests (need permission), the thorough profile, the guard. Then 0.5.0. The CPU and slow CPU
+  tests pass on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10. Ask before pushing or
+  publishing.
+- The testing method is not to be emphasized publicly: not in the README, docs or release notes.
+  `agent/` on `dev` is public, though, once pushed.
 - Resources for this work: at most 8 CPUs (`taskset`), one GPU.
-- State: `dev`, not pushed. `src/` has not changed since `312c8e0`. With the new tests, the CPU, GPU and
-  slow tests pass on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10. Not rerun: two-GPU tests
-  (need permission), the thorough profile, the guard.
-- 0.4.0 on PyPI has the silent bugs of `agent/experiments/fuzzing/findings.md` (section B), so the hold
-  has a cost, too.
-
-What led to this:
-
-- The fuzzers compare a valid body on valid input with plain torch, and draw only what we thought of.
-  D100 fixed that for operations, by generating from the analysis' tables. Nothing does so for the rest:
-  arguments, dtypes, what users do to a body or pool between calls, and the state of the process
-  (threads, default device, inference mode, functional_call).
-- Many findings of the second round lie in that rest: B2-B5, B7, B9-B12, B14, B17, B18, B22.
-- B22 (a replaced `forward` ignored, silent, in 0.4.0) was found by luck: a new test of an error
-  message failed once in several runs. `fuzz_structure.py` changes bodies between calls, but never
-  assigns a `forward`.
-- That bug needed a coincidence (a reused `id`), so one passing run says little; it failed in 180 of 300.
-- Clean seeds were counted as evidence, but nobody measured what the fuzzers can miss. `undo.py` takes
-  back known fixes only; faults put in on purpose were tried once, for 0.3.0.
-- Several bugs came from promises cmpool makes about hostile use (noticing changed bodies, hooks,
-  replaced forwards). A smaller promise may be worth more than more tests.
-
-### The proposal (recommended by Claude, nothing decided)
-
-- One rule: **the body is fixed once the pool exists.** Parameter and buffer values may change
-  (training, `load_state_dict`); replacing layers or `forward`, or changing flags, is unsupported.
-- Why: several silent bugs (B22, B23) came from trying to notice such changes, and the promise is already
-  uneven: `traced=False` documents them as not detected, `traced=True` notices some and traces again.
-- Cost: with `traced=True`, a replaced layer is no longer picked up. It is a change of behavior, so it
-  needs a decision entry, `docs/limitations.md` and the docstrings.
-- Code concerned: `refresh`, `_reanalyze`, `_forward_of` and `Analysis.refs` in `_analysis.py`. Look first
-  at what else relies on `refresh`: it also rejects hooks on the body, and traces again when a parameter
-  or buffer object is replaced (`functional_call`, pruning, parametrizations), which must keep working.
-- For the rest of the list, go through the public arguments, docstrings and `docs/limitations.md`: for each
-  promise, say how it is tested, or propose to drop it. The areas that fuzzing did not draw from are
-  arguments, dtypes, changes between calls, and the state of the process.
+- 0.4.0 on PyPI has the silent bugs of `agent/experiments/fuzzing/findings.md` (section B) and the
+  one above, so the hold has a cost, too.
 
 ## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 

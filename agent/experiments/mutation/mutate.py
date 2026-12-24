@@ -206,7 +206,8 @@ def main():
     ]
     for fault, tests in jobs:
         if fault[0] == "_distributed.py":
-            tests.insert(0, tests.pop())
+            tests.remove("tests/test_distributed.py")
+            tests.insert(0, "tests/test_distributed.py")
     # Without a fault every test must pass; one job per file, slowest first.
     files = sorted(
         (f"tests/{f.name}" for f in ROOT.glob("tests/test_*.py")), key=rank, reverse=True

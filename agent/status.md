@@ -2,7 +2,14 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
+## Now (2026-12-23): second fuzzing round done, on `dev`, not pushed
+
+- **Start with `agent/experiments/fuzzing/findings.md`**: 14 open findings with recommendations
+  (A1-A3 are silently wrong results), 8 fixed ones, torch's own, and what was covered.
+- For the maintainer to decide: A1-A14; D99-D102 are Proposed.
+- Not done: two-GPU tests, torch 2.14 / Python 3.10, guard. Do them before releasing 0.5.0.
+
+## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 
 - `tests/test_operations.py` runs every operation the analysis allows against the reference (D100);
   `tests/test_random_bodies.py` draws from the same templates, plus in-place operators, activations,

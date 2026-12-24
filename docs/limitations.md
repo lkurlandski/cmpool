@@ -15,6 +15,8 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
 - Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.
 - Wrapping a pooling layer in activation checkpointing gives correct results, but doubles the cost.
   Checkpointing in this way isn't conceptually beneficial and is not how `cmpool` should be used.
+- `torch.func.grad` and similar transforms raise an error for `cmpool.Reduce` and
+  `algorithm="tiles"`, because PyTorch doesn't support them with activation checkpointing.
 - Dropout in training mode costs more than torch's: about twice as much per layer on an L40S. It
   made training a tiny 2D body with two dropout layers about 1.4 times slower, and matters less for
   larger ones. Compiling the body removes most of the difference.
@@ -44,6 +46,14 @@ These danger zones encompass behavior that can produce incorrect results.
   like constants to `cmpool`, but `check` catches them.
 - Changing parameters between the forward and backward passes when using `cmpool.Reduce` or
   `algorithm="tiles"`. The backward pass reruns the body, so the gradients will be wrong.
+  `torch.func.functional_call` does this, too: it puts the original parameters back before the
+  backward pass.
+- Forward hooks that mix positions, e.g., subtract the mean over space, on a PyTorch layer such as
+  `nn.Conv1d`, or replacing such a layer's `forward`. `cmpool` doesn't look inside these layers, but
+  `check` catches this.
+- `spectral_norm` in training mode. It updates its estimate at every call of the layer, so each tile
+  sees slightly different weights, and very different ones after a large change of the weights. Put
+  that layer in evaluation mode.
 - Passing different inputs of the same shape, or using different parameters, on the processes of a
   `process_group`. `cmpool` compares shapes and settings, but not values.
 - Using a `process_group` without averaging the gradients over its processes, which
@@ -64,7 +74,8 @@ These danger zones encompass behavior that can produce incorrect results.
   channels-first input with that many spatial dimensions.
 - The input's size or batch size used as a number.
 - A tensor modified in place while another view of its memory is used later, and `out=` arguments.
-- Writing to a buffer or parameter in `forward`, e.g., `self.count.add_(1)`.
+- Writing to a buffer or parameter in `forward`, e.g., `self.count.add_(1)`, except inside
+  PyTorch's own layers and their parametrizations, which `cmpool` doesn't look into.
 - Reductions with an empty `dim`, e.g., `h.sum(())`, which PyTorch applies to every dimension.
 - Layers with `inplace=True` that overwrite a tensor needed to compute gradients, e.g.,
   `nn.Hardswish(inplace=True)` after `nn.Sigmoid()`. PyTorch raises an error for these, too, but

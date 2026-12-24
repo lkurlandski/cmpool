@@ -563,3 +563,9 @@ review.
   (`tests/test_operations.py`), and the random bodies draw from the same templates. *Why:* the old
   random bodies used 17 of the 113 elementwise operations, and every bug found since 0.3.0 was in
   something they never generated. A new table entry without a template fails the test.
+- **D101** (Proposed, 2026-12-23): input past a sample's end is always replaced by zeros, also without
+  gradients and for bodies without padding. *Why:* fast convolution kernels mix nearby positions, so
+  NaN or huge values there changed valid results. Cost: 1-2% time, no memory.
+- **D102** (Proposed, 2026-12-23): tracing and the contract check hold one process-wide lock and run
+  with inference mode off. *Why:* `torch.fx` patches `nn.Module.__call__` globally, so two threads
+  making pools broke each other and the process.

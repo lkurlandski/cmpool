@@ -31,10 +31,10 @@ Evidence for the next session (observations, nothing decided):
   replaced forwards). A smaller promise may be worth more than more tests.
 
 Measured since (`agent/experiments/mutation/findings.md`): of 400 random faults put into the code, the
-CPU tests missed 67. Ten were confirmed as gaps, nine of them silent, including `verify` not comparing
+CPU tests missed 66. Ten were confirmed as gaps, nine of them silent, including `verify` not comparing
 gradients. No bug in cmpool itself; all ten have tests now. The sample suggests dozens more.
 
-**Proposed, waiting for the maintainer:** run all 2,694 faults (about 40 minutes), read each missed one,
+**Proposed, waiting for the maintainer:** run all 2,694 faults (about an hour), read each missed one,
 and add tests until none that gives silently wrong results is left; then the same for the GPU code.
 That would be the bar for 0.5.0, instead of clean fuzzing seeds. It finds blind tests, not missing
 checks, so the list of promises below is still needed.

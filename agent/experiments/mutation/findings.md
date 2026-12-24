@@ -13,10 +13,10 @@ each other file). Without a fault, all tests pass in the same setup.
 | | Faults |
 |---|---|
 | Caught (one by an endless loop) | 327 |
-| Caught only by tests that start processes, which coverage does not see (the tool now adds them) | 6 |
-| Missed | 67 |
+| Caught only by tests that start processes, which coverage does not see (the tool now adds them) | 7 |
+| Missed | 66 |
 
-Of the 67, ten were confirmed as gaps: a test that passes on the real code and fails with the fault.
+Of the 66, ten were confirmed as gaps: a test that passes on the real code and fails with the fault.
 **None is a bug in cmpool today.** But a bug there would have gone unnoticed, nine times silently:
 
 | Fault | Nobody would have noticed |
@@ -30,7 +30,7 @@ Of the 67, ten were confirmed as gaps: a test that passes on the real code and f
 | 121 | in-place dropout with p=1 dropping nothing |
 | 57 | an int index on a spatial dim (raw error instead of a rejection) |
 
-All ten have tests now, checked against the faulty copies. The other 57 were only read, not tried:
+All ten have tests now, checked against the faulty copies. The other 56 were only read, not tried:
 they looked like no change in results (`strict=` in zips, caches, speed, the dropout hash), or a worse
 error or `repr`. One is a real but unlikely gap: 153, `_attributes` not keeping list items alive (B23).
 
@@ -53,4 +53,5 @@ Record coverage per test (the files run side by side, 50 s), then:
     .venv/bin/python -m coverage combine --keep --data-file=DIR/all DIR/.coverage.*
     .venv/bin/python agent/experiments/mutation/mutate.py DIR/all OUT --per-file 30
 
-400 faults took about 6 minutes on 14 threads, apart from one endless loop.
+400 faults took about 6 minutes on 14 threads, apart from one endless loop. Since then every missed
+fault also runs the distributed tests, about 35 s more each. `--only _tiling.py` takes one file.

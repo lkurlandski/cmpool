@@ -1,7 +1,7 @@
 """
 Put single faults into cmpool and count those the CPU tests miss.
 
-    mutate.py COVERAGE OUT_DIR [--per-file N] [--workers N] [--seed N] [--list]
+    mutate.py COVERAGE OUT_DIR [--per-file N] [--workers N] [--seed N] [--only FILE] [--list]
 
 COVERAGE is a coverage data file recorded with `--cov-context=test`: a fault runs only against the
 tests that reach its line, in a copy of the tests, and stops at the first failure. Results are
@@ -180,15 +180,15 @@ def main():
     parser.add_argument("--per-file", type=int, default=30)
     parser.add_argument("--workers", type=int, default=14)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--only", help="faults in this file only, e.g. _tiling.py")
     parser.add_argument("--list", action="store_true", help="only count the faults")
     args = parser.parse_args()
     os.environ.update(OMP_NUM_THREADS="1", CUDA_VISIBLE_DEVICES="")
     rng = random.Random(args.seed)
 
-    jobs, everything = [], set()
-    for path in sorted(PACKAGE.glob("*.py")):
+    jobs = []
+    for path in sorted(PACKAGE.glob(args.only or "*.py")):
         lines = tests_by_line(args.coverage, path)
-        everything.update(*lines.values())
         all_faults = faults(path)
         reached = [f for f in all_faults if lines.get(f[0])]
         n = args.per_file * (4 if path.name == "_analysis.py" else 1)
@@ -200,12 +200,18 @@ def main():
     if args.list:
         return
     rng.shuffle(jobs)
-    # Coverage does not see the processes that these tests start.
-    children = {t for t in everything if t.startswith("tests/test_distributed.py::")}
-    jobs = [(fault, sorted(tests | children, key=rank)) for fault, tests in jobs]
+    # These tests start processes, which coverage does not see, so it cannot select among them.
+    jobs = [
+        (fault, sorted(tests | {"tests/test_distributed.py"}, key=rank)) for fault, tests in jobs
+    ]
+    for fault, tests in jobs:
+        if fault[0] == "_distributed.py":
+            tests.insert(0, tests.pop())
     # Without a fault every test must pass; one job per file, slowest first.
-    files = sorted({t.split("::")[0] for t in everything}, key=rank, reverse=True)
-    controls = [(None, [t for t in everything if t.startswith(f + "::")]) for f in files]
+    files = sorted(
+        (f"tests/{f.name}" for f in ROOT.glob("tests/test_*.py")), key=rank, reverse=True
+    )
+    controls = [(None, [f]) for f in files]
     jobs = controls + jobs
 
     import torch  # noqa: F401  (loaded once, shared by the forked runs)

@@ -32,9 +32,11 @@ from torch.nn import functional as F
 from torch.nn.modules.dropout import _DropoutNd
 
 from cmpool._analysis import analyze
+from cmpool._analysis import forget
 from cmpool._analysis import has_spectral_norm
 from cmpool._analysis import hook_kinds
 from cmpool._analysis import refresh
+from cmpool._analysis import replaced
 from cmpool._dropout import Masks
 from cmpool._dropout import is_active
 from cmpool._geometry import Geometry
@@ -120,6 +122,9 @@ def prepare(
             )
     else:
         analysis = analyze(body, ndim=ndim, geometry=geometry, strict=strict)
+        if replaced(body, analysis):  # raises if the new layers are not valid
+            forget(body)
+            analysis = analyze(body, ndim=ndim, geometry=geometry, strict=strict)
     geometry = analysis.geometry
     for path, module in analysis.mode_sensitive:
         where = f"{path} ({type(module).__name__})"

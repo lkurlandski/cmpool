@@ -42,7 +42,8 @@ class MaxPool(nn.Module):
     Args:
         body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.
             Analyzed here, every time a pool is made: NOT DETECTED are changes
-            made to it later (a replaced layer, a layer's settings, a Python
+            made to it later (a layer's settings, a layer replaced inside a
+            `@cmpool.local` module or with strict=False, a Python
             attribute `forward` branches on, including `self.training` with
             traced=False). Make a new pool after changing the body. See
             `cmpool.functional.max_pool`.

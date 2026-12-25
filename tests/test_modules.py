@@ -254,6 +254,36 @@ def test_new_pool_analyzes_a_changed_body_again(
     torch.testing.assert_close(got, want.amax(2) if make is MaxPool else want.mean(2))
 
 
+@pytest.mark.parametrize("make", [MaxPool, Reduce])
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda b: setattr(b, "act", nn.Tanh()), None),
+        (lambda b: setattr(b, "last", nn.Conv1d(6, 5, 3, dtype=torch.float64)), None),
+        (lambda b: setattr(b, "last", nn.Conv1d(6, 5, 5, dtype=torch.float64)), "eometry"),
+        (lambda b: setattr(b, "act", nn.GroupNorm(1, 6, dtype=torch.float64)), "normalizes"),
+        (lambda b: setattr(b.act, "forward", lambda x: x - x.mean(2, True)), "forward replaced"),
+        (lambda b: setattr(b, "act", nn.BatchNorm1d(6, dtype=torch.float64)), "train mode"),
+    ],
+)
+def test_old_pool_notices_replaced_layers(
+    make: Any, traced: bool, change: Callable[[_Changeable], None], error: str | None
+) -> None:
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    body = _Changeable()
+    pool = make(body, traced=traced, tile_size=12)
+    pool(x)
+    change(body)
+    if error is not None:
+        for _ in range(2):  # the error is not forgotten
+            with pytest.raises(ValueError, match=error):
+                pool(x)
+        return
+    want = body(x)
+    torch.testing.assert_close(pool(x), want.amax(2) if make is MaxPool else want.mean(2))
+
+
 def test_new_pool_probes_a_changed_body_again() -> None:
     class Body(nn.Module):
         def __init__(self) -> None:

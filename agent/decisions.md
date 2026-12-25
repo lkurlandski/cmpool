@@ -592,3 +592,10 @@ review.
   dtype; `lengths` must be integers (whole floats raise, too); sizes take NumPy ints but not bools.
   An empty batch gives an empty result with zero gradients, as in torch. Integer body output raises
   for max pooling, while `Reduce` still accepts it. The slow-copy warning appears once per body.
+- **D108** (Accepted, the maintainer, 2026-12-25): each call checks whether a layer or its `forward`
+  was replaced since the analysis, with `traced=False`, too, and analyzes the body again if so. The
+  docs still say to make a new pool after changing a body. *Why:* a layer replaced by one that isn't
+  allowed was silently wrong. Alternative: dropping the check for `traced=True` as well (rejected:
+  errors would become silent). Cost: 22 us per call for 10 layers, 0.5 ms for 300; a replaced
+  `forward` of a torch layer always raises, even if it is local. Not noticed: settings, flags, and
+  layers inside `@cmpool.local` modules or with `strict=False`.

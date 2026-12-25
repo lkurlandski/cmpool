@@ -44,8 +44,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
 
 These danger zones encompass behavior that can produce incorrect results.
 
-- Changing the body after making the pooling layer, e.g., replacing a layer or changing a flag that
-  `forward` branches on. Make a new pooling layer instead.
+- Changing the body after making the pooling layer, e.g., changing a layer's dilation or a flag that
+  `forward` branches on. Make a new pooling layer instead. `cmpool` analyzes the body again when a
+  layer or its `forward` is replaced, except inside `@cmpool.local` modules or with `strict=False`.
 - Using `@cmpool.local` with the wrong geometry, which `cmpool` trusts, or `strict=False`, which
   only tests the body on the first input.
 - Creating random tensors from constants alone in `forward`, e.g., `torch.randn(4, 1)`. They look
@@ -56,8 +57,7 @@ These danger zones encompass behavior that can produce incorrect results.
   input's memory where PyTorch can't see it, e.g., through the NumPy array it was made from. The
   backward pass reruns the body, so the gradients will be wrong. Other changes of parameters and
   of the input raise an error, e.g., an optimizer step.
-- Global module hooks that change a layer's output, or a layer's `forward` replaced after making the
-  pooling layer. `cmpool` tests hooks on the body's own layers, but only on the first input.
+- Global module hooks that change a layer's output. `cmpool` tests hooks on the body's own layers, but only on the first input.
 - Passing different inputs of the same shape, or using different parameters, on the processes of a
   `process_group`. `cmpool` compares shapes and settings, but not values.
 - Using a `process_group` without averaging the gradients over its processes, which

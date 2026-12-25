@@ -186,11 +186,13 @@ def max_pool(
             also, unless `strict=False`, `view`, `reshape`, untraceable control
             flow and unknown operations. NOT DETECTED:
 
-            1. Static analysis runs once per body and is cached: a layer
-               replaced or a Python attribute `forward` branches on changed
-               afterwards is not re-checked (`traced=True` notices replaced
-               layers). Make a new `cmpool.MaxPool` or `cmpool.Reduce` after
-               changing the body, which analyzes it again, also for this function.
+            1. Static analysis runs once per body and is cached until
+               a layer or its `forward` is replaced. A layer's setting or a
+               Python attribute `forward` branches on, changed afterwards, is
+               not re-checked, nor is anything replaced inside a
+               `@cmpool.local` module or with strict=False. Make a new
+               `cmpool.MaxPool` or `cmpool.Reduce` after changing the body,
+               which analyzes it again, also for this function.
             2. With traced=False, a branch on `self.training` is checked only
                in the mode the body was first analyzed in.
             3. The body runs once per tile and once on the winner windows:
@@ -210,7 +212,8 @@ def max_pool(
             gives an empty result, if the body can run on one.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis; if given, they must match the
-            inferred ones. The analysis is cached per body until a new pool is made.
+            inferred ones. The analysis is cached per body until a new pool is
+            made or a layer is replaced.
         strict: If True, the body must be proven valid by static analysis. If
             False, operations the analysis cannot follow are allowed with a
             warning (known-invalid ones are still rejected); `geometry` is then

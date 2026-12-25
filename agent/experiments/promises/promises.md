@@ -1,6 +1,7 @@
-# What cmpool promises (2026-12-24, a proposal)
+# What cmpool promises (2026-12-24)
 
-**Nothing here is decided, except what is marked as done.** The list was made from the public
+The question below was decided on 2026-12-25 (D108): replaced layers are noticed with
+`traced=False`, too. The table under it shows the behavior before that. The list was made from the public
 arguments, the docstrings and `docs/limitations.md`. Promises that had no test were tried with
 `changes.py` (38 changes to a body, between calls and before backward, with six kinds of pools) and
 `calls.py` (input, dtypes, the pool's attributes, process-wide settings).
@@ -42,9 +43,9 @@ said that `p` can change at any time.
 Not promised, though it works: setting the pool's attributes (`pool.k = 3`), and complex or bool
 bodies with `Reduce`.
 
-## To decide: what an old pool does with a changed body
+## Decided (D108): what an old pool does with a changed body
 
-What happens now, if a pool is used after its body changed:
+What happened before D108, if a pool was used after its body changed:
 
 | Changed after the pool was made | `traced=False` | `traced=True` |
 |---|---|---|
@@ -62,7 +63,7 @@ found nothing wrong with that code, and without it, errors would become silent.
 
 **Recommendation: keep the rule in the docs ("make a new pool"), and notice replaced layers and
 forwards with `traced=False`, too.** The check exists already, so this is a small change
-(`replaced-layers.patch`). Tried in a copy: both silent rows raise, and all 2,602 CPU tests pass. It
+(now in `src/`). Tried in a copy: both silent rows raise, and all 2,602 CPU tests pass. It
 costs 22 us per call for 10 layers and 0.5 ms for 300. A replaced `forward` of a torch layer then
 always raises, as in a new pool, even if it is local.
 

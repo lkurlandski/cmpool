@@ -71,6 +71,7 @@ __all__ = [
     "hook_kinds",
     "local",
     "refresh",
+    "replaced",
 ]
 
 
@@ -240,8 +241,7 @@ def analyze(
     Prove that `body` is a valid body and infer its geometry.
 
     The result is cached per body until `forget`, which every new pool calls, so
-    changes to a body need a new pool (with `traced=True`, `refresh` notices
-    replaced modules).
+    changes to a body need a new pool (but each call checks `replaced`).
 
     Args:
         body: The body module.
@@ -373,6 +373,22 @@ def _trace_and_interpret(
 _TRACING = threading.RLock()
 
 
+def replaced(body: nn.Module, analysis: Analysis) -> bool:
+    """
+    Whether a module that `body` calls, or a `forward`, was replaced since `analysis`.
+    """
+    root = _Root(body)
+    for path, ref, forward in analysis.refs:
+        module = ref()
+        try:
+            current = root.get_submodule(path)
+        except AttributeError:
+            return True
+        if current is not module or _forward_of(current) != forward:
+            return True
+    return False
+
+
 def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
     """
     The analysis to run `body` with `traced=True` now: `analysis` itself, or a
@@ -391,14 +407,8 @@ def refresh(body: nn.Module, analysis: Analysis) -> Analysis:
             f"leave traced=False if the body is unpadded."
         )
     root = _Root(body)
-    for path, ref, forward in analysis.refs:
-        module = ref()
-        try:
-            current = root.get_submodule(path)
-        except AttributeError:
-            current = None
-        if current is None or current is not module or _forward_of(current) != forward:
-            return _reanalyze(body, analysis)
+    if replaced(body, analysis):
+        return _reanalyze(body, analysis)
     graph = analysis.graph
     assert graph is not None
     for node in graph.graph.nodes:

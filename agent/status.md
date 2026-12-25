@@ -2,12 +2,12 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-25): 0.5.0 is ready except for the two-GPU tests; waiting for the maintainer's go
+## Now (2026-12-25): 0.5.0 released (PyPI, GitHub, documentation site)
 
-- **To do:** the two-GPU (NCCL) tests, not run since 0.4.0 (need permission); then bump the version
-  and release (`agent/workflow.md`). Ask before pushing or publishing.
+- Next: nothing decided.
 - Checks on 2026-12-25, on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10: CPU and slow
-  tests, single-GPU tests, thorough profile. Also the guard and the docs build.
+  tests, single-GPU tests, thorough profile. Also the two-GPU (NCCL) tests
+  on torch 2.15, the guard and the docs build.
 - Done: replaced layers and forwards are noticed with `traced=False`, too (D108). The promises are
   in `agent/experiments/promises/promises.md`, the untested behaviors in
   `agent/experiments/mutation/findings.md`.
@@ -18,8 +18,6 @@ Updated at the end of every work chunk. Keep it short.
 - The testing method is not to be emphasized publicly: not in the README, docs or release notes.
   `agent/` on `dev` is public, though, once pushed.
 - Resources for this work: at most 8 CPUs (`taskset`), one GPU.
-- 0.4.0 on PyPI has the silent bugs of `agent/experiments/fuzzing/findings.md` (section B) and
-  accepts a changed body in a new pool, so waiting has a cost, too.
 
 ## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 

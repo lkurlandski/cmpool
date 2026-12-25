@@ -1,6 +1,6 @@
 [project]
 name = "cmpool"
-version = "0.4.0"
+version = "0.5.0"
 description = "Constant-memory pooling over convolutional feature extractors for PyTorch."
 readme = "README.md"
 license = "BSD-3-Clause"

@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: If you use cmpool, please cite it as below.
 title: "cmpool: constant-memory pooling over convolutional feature extractors"
 type: software
-version: 0.4.0
-date-released: 2026-12-23
+version: 0.5.0
+date-released: 2026-12-25
 repository-code: "https://github.com/lkurlandski/cmpool"
 authors:
   - family-names: Kurlandski

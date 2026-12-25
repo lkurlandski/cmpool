@@ -2,27 +2,24 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-24): the list of promises, one question for the maintainer
+## Now (2026-12-25): 0.5.0 is ready except for the two-GPU tests; waiting for the maintainer's go
 
-- **0.5.0 is still on hold.** The bar the maintainer agreed on: no fault put into the code may give
-  silently wrong results without a test noticing. Done (`agent/experiments/mutation/findings.md`).
-- **The list of what cmpool promises is written: `agent/experiments/promises/promises.md`.** To
-  decide: should `traced=False` notice replaced layers, as `traced=True` does? Recommended, instead
-  of the earlier idea to drop that check. A tested prototype is in `replaced-layers.patch` there,
-  not in `src/`.
-- Found by it and fixed: a new pool reused the old analysis of a changed body (silent, in 0.4.0).
-  Tests were added for promises that had none.
-- Unanswered: whether to reword the messages of the unpushed commits that mention faults (40fdb0f,
-  93f3036, 5a6604c) before pushing `dev`. That rewrites local history, so only with an OK.
-- **To run before the release:** GPU tests (`src/` changed, and all GPUs were busy on 2026-12-24),
-  two-GPU tests (need permission), the thorough profile, the guard. Then 0.5.0. The CPU and slow CPU
-  tests pass on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10. Ask before pushing or
-  publishing.
+- **To do:** the two-GPU (NCCL) tests, not run since 0.4.0 (need permission); then bump the version
+  and release (`agent/workflow.md`). Ask before pushing or publishing.
+- Checks on 2026-12-25, on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10: CPU and slow
+  tests, single-GPU tests, thorough profile. Also the guard and the docs build.
+- Done: replaced layers and forwards are noticed with `traced=False`, too (D108). The promises are
+  in `agent/experiments/promises/promises.md`, the untested behaviors in
+  `agent/experiments/mutation/findings.md`.
+- Fixed: a GPU memory test failed when all GPU tests ran in one process. Python freed garbage of
+  earlier tests during the measurement, which then read too low. `tests/conftest.py` now collects it
+  before each GPU test. Stream memory itself is constant (100k to 6.4M positions).
+- The messages of three unpushed commits were reworded with the maintainer's OK.
 - The testing method is not to be emphasized publicly: not in the README, docs or release notes.
   `agent/` on `dev` is public, though, once pushed.
 - Resources for this work: at most 8 CPUs (`taskset`), one GPU.
-- 0.4.0 on PyPI has the silent bugs of `agent/experiments/fuzzing/findings.md` (section B) and the
-  one above, so the hold has a cost, too.
+- 0.4.0 on PyPI has the silent bugs of `agent/experiments/fuzzing/findings.md` (section B) and
+  accepts a changed body in a new pool, so waiting has a cost, too.
 
 ## Before (2026-12-23): fuzzing after 0.4.0, on `dev`, not released
 

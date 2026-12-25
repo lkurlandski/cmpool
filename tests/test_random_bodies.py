@@ -10,7 +10,9 @@ pool in tiles exactly like the naive reference.
 from __future__ import annotations
 
 import itertools
+import operator
 import re
+import warnings
 from typing import Any
 
 import pytest
@@ -19,12 +21,15 @@ from hypothesis import given
 from hypothesis import note
 from hypothesis import settings
 from hypothesis import strategies as st
+from test_operations import activations
+from test_operations import pointwise
 from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
 
 from cmpool import MaxPool
 from cmpool import Reduce
+from cmpool._analysis import Analysis
 from cmpool._analysis import analyze
 from cmpool._geometry import Geometry
 from cmpool._reference import reference_max_pool
@@ -33,7 +38,14 @@ from cmpool.functional import max_pool
 from cmpool.functional import reduce
 
 _F = "F"  # a feature axis; "B" is the batch axis, and an int a spatial axis
-_GLOBALS = {"torch": torch, "nn": nn, "F": F}
+_GLOBALS = {"torch": torch, "nn": nn, "F": F, "operator": operator}
+
+# Everything the analysis allows elementwise, from its own tables.
+_POINTWISE = [t.replace("{a}", "{h}") for ts in pointwise().values() for t in ts]
+_POINTWISE_IN_PLACE = [
+    t.replace("{a}", "{h}") for ts in pointwise(in_place=True).values() for t in ts
+]
+_ACTIVATIONS = activations()
 
 _UNARY = [
     "torch.tanh({h})", "{h}.sigmoid()", "F.gelu({h})", "{h}.abs()", "-{h}", "{h} * 2 - 1",
@@ -51,6 +63,7 @@ _ALONG = [
 _REDUCE = [
     "{h}.sum({d})", "{h}.mean(dim={d})", "torch.amax({h}, {d})", "{h}.logsumexp({d})",
     "{h}.max({d})[0]", "torch.min({h}, dim={d})[0]", "{h}.median({d})[0]",
+    "{h}.prod({d})", "torch.nansum({h}, ({d},))", "{h}.argmax({d}).double()",
 ]  # fmt: skip
 _BINARY = [
     "{a} + {b}", "{a} * {b}", "torch.max({a}, {b})", "torch.maximum({a}, {b})", "{a} - {b}",
@@ -76,9 +89,10 @@ class _Program:
         self.wild = wild
         self.init: list[str] = []
         self.lines: list[str] = []
+        self.written: list[set[str]] = []  # per line, the values it changed in place
         self.axes: dict[str, tuple] = {}
         self.root = nn.Module()
-        size = (3, 4, *((41,) if ndim == 1 else (23, 21)))
+        size = (3, 4, *{1: (41,), 2: (23, 21), 3: (15, 14, 13)}[ndim])
         self.env: dict[str, Any] = {**_GLOBALS, "self": self.root, "h0": torch.randn(size).double()}
         self.axes["h0"] = ("B", _F, *range(ndim))
 
@@ -96,8 +110,10 @@ class _Program:
         """Append `h<i> = code` (or just `code`), if it runs."""
         name = f"h{len(self.axes)}"
         line = f"{name} = {code}" if assign else code
+        versions = {n: self.env[n]._version for n in self.axes}
         try:
-            with torch.no_grad():
+            with torch.no_grad(), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
                 if init is not None:
                     exec(init, self.env)
                 exec(line, self.env)
@@ -111,6 +127,7 @@ class _Program:
         if init is not None:
             self.init.append(init)
         self.lines.append(line)
+        self.written.append({n for n, v in versions.items() if self.env[n]._version != v})
         return True
 
     def dim(self, axes: tuple) -> int:
@@ -129,7 +146,9 @@ class _Program:
         shape = tuple(self.env[h].shape)
         first = axes == ("B", _F, *range(self.ndim))
         kinds = ["unary", "in_place", "along", "reduce", "binary", "layout", "parts", "index",
-                 "constant", "last"]  # fmt: skip
+                 "constant", "last", "elementwise", "activation"]  # fmt: skip
+        if self.odd():
+            kinds = ["state", "reduce_all"]
         if first:
             kinds += ["conv", "conv", "pool", "crop", "merge", "merge", "norm"]
         getattr(self, "_" + self.pick(kinds))(h, axes, shape)
@@ -144,15 +163,45 @@ class _Program:
 
     def _in_place(self, h: str, axes: tuple, shape: tuple) -> None:
         others = [n for n, a in self.axes.items() if a == axes and self.env[n].shape == shape]
-        code = self.pick([*_IN_PLACE, "{h}.add_({b})", "{h}.mul_({b})", "{h} += {b}", "{h} *= 2"])
+        code = self.pick([
+            *_IN_PLACE, "{h}.add_({b})", "{h}.mul_({b})", "{h} += {b}", "{h} *= 2", "{h} -= {b}",
+            "{h} /= 2", "{h} **= 2", "{h} %= 0.7", "{h} //= 0.3",
+        ])  # fmt: skip
         assign = "= " not in code and self.draw(st.booleans())
         self.add(code.format(h=h, b=self.pick(others)), axes, assign=assign)
+
+    def _elementwise(self, h: str, axes: tuple, shape: tuple) -> None:
+        """Any elementwise operation the analysis allows."""
+        others = [n for n, a in self.axes.items() if a == axes and self.env[n].shape == shape]
+        code = self.pick(_POINTWISE_IN_PLACE if self.number(0, 3) == 0 else _POINTWISE)
+        self.add(code.format(h=h, b=self.pick(others), c=self.pick(others)), axes)
+
+    def _activation(self, h: str, axes: tuple, shape: tuple) -> None:
+        i = len(self.init)
+        init = f"self.m{i} = {self.pick(_ACTIVATIONS)}"
+        self.add(f"self.m{i}({h})", axes, assign=self.number(0, 3) > 0, init=init)
+
+    def _state(self, h: str, axes: tuple, shape: tuple) -> None:
+        """Write to a buffer: must be rejected."""
+        i = len(self.init)
+        init = f"self.register_buffer('b{i}', torch.ones(1, dtype=torch.float64))"
+        code = self.pick([".add_(1)", ".mul_(2)", ".data.sub_(3)", "[:1].add_(1)"])
+        self.add(f"{h} * self.b{i}{code}", axes, init=init)
+
+    def _reduce_all(self, h: str, axes: tuple, shape: tuple) -> None:
+        """Reduce over everything: must be rejected."""
+        name = self.pick(["sum", "mean", "amax", "logsumexp"])
+        self.add(f"{h} * {h}.{name}({self.pick(['()', '[]'])}, keepdim=True)", axes)
 
     def _along(self, h: str, axes: tuple, shape: tuple) -> None:
         self.add(self.pick(_ALONG).format(h=h, d=self.dim(axes)), axes)
 
     def _reduce(self, h: str, axes: tuple, shape: tuple) -> None:
         d = self.dim(axes)
+        if self.number(0, 3) == 0:
+            name = self.pick(["sum", "mean", "amax", "amin", "logsumexp"])
+            self.add(f"{h}.{name}({d}, keepdim=True)", axes)
+            return
         kept = tuple(a for i, a in enumerate(axes) if i != d % len(axes))
         self.add(self.pick(_REDUCE).format(h=h, d=d), kept)
 
@@ -172,7 +221,7 @@ class _Program:
     def _layout(self, h: str, axes: tuple, shape: tuple) -> None:
         n = len(axes)
         kind = self.pick(["permute", "transpose", "movedim", "mT", "unsqueeze", "squeeze",
-                          "flatten", "unflatten"])  # fmt: skip
+                          "flatten", "unflatten", "same"])  # fmt: skip
         a, b = self.number(0, n - 1), self.number(0, n - 1)
         if kind == "permute":
             order = self.draw(st.permutations(range(n)))
@@ -185,6 +234,8 @@ class _Program:
             out = [x for i, x in enumerate(axes) if i != a]
             out.insert(b, axes[a])
             self.add(f"{h}.movedim({a}, {b - n})", tuple(out))
+        elif kind == "same":  # another name or view of the same memory
+            self.add(h + self.pick(["", ".data", ".detach()", ".contiguous()", "[...]"]), axes)
         elif kind == "mT":
             self.add(f"{h}.mT", (*axes[:-2], axes[-1], axes[-2]))
         elif kind == "unsqueeze" and n < 6:
@@ -259,11 +310,15 @@ class _Program:
         if axes[-1] != _F and not self.odd():
             return
         c, i = shape[-1], len(self.init)
-        kind = self.pick(["linear", "norm", "norm2", "matmul", "vector", "batched"])
+        kind = self.pick(["linear", "norm", "norm2", "matmul", "vector", "batched", "bias"])
         if kind == "linear":
             self.add(f"self.m{i}({h})", axes, init=f"self.m{i} = nn.Linear({c}, 4).double()")
         elif kind == "norm":
             self.add(f"self.m{i}({h})", axes, init=f"self.m{i} = nn.LayerNorm({c}).double()")
+        elif kind == "bias":
+            others = [n for n, a in self.axes.items() if a == axes]
+            init = f"self.p{i} = nn.Parameter(torch.randn({(c, c)}, dtype=torch.float64))"
+            self.add(f"F.linear({h}, self.p{i}, {self.pick(others)})", axes, init=init)
         elif kind == "norm2":
             self.add(f"F.layer_norm({h}, {shape[-2:]})", axes)
         else:
@@ -359,12 +414,12 @@ class _Program:
         # lines stay if they write to memory that is used.
         memory = {n: self.env[n].untyped_storage().data_ptr() for n in self.axes}
         used, kept = {list(self.axes)[-1]}, []
-        for line in reversed(self.lines):
+        for line, written in zip(reversed(self.lines), reversed(self.written), strict=True):
             names = re.findall(r"\bh\d+\b", line)
-            assigned = re.match(r"h\d+ = ", line)
-            target = names[1 if assigned else 0]
-            in_place = not assigned or re.search(r"_\(|inplace=", line)
-            if names[0] in used or (in_place and memory[target] in {memory[n] for n in used}):
+            assigned = line.startswith("h") and " = " in line
+            if (assigned and names[0] in used) or {memory[n] for n in written} & {
+                memory[n] for n in used
+            }:
                 used.update(names)
                 kept.append(line)
         result = f"return {list(self.axes)[-1]}"
@@ -378,6 +433,8 @@ class _Program:
             *self.root.named_parameters(recurse=False),
         ]:
             setattr(body, name, value)
+        for name, value in self.root.named_buffers(recurse=False):
+            body.register_buffer(name, value)
         return body.eval()
 
 
@@ -391,7 +448,7 @@ def _programs(draw: st.DrawFn, ndim: int, padded: bool) -> nn.Module:
 
 
 def _inputs(data: st.DataObject, g: Geometry) -> tuple[Tensor, Tensor]:
-    span = 24 if g.ndim == 1 else 7
+    span = {1: 24, 2: 7, 3: 3}[g.ndim]
     size = [data.draw(st.integers(m, m + span)) for m in g.min_size]
     lengths = [
         [data.draw(st.integers(m, n)) for m, n in zip(g.min_size, size, strict=True)]
@@ -409,6 +466,45 @@ def _tied(body: nn.Module, x: Tensor, lengths: Tensor) -> bool:
         top = y.topk(min(2, y.shape[1]), dim=1).values
         if ((top[:, :1] - top[:, 1:]) < 1e-7 * (1 + top[:, :1].abs())).any():
             return True
+    return False
+
+
+def _nan_past_the_end(body: nn.Module, x: Tensor, lengths: Tensor, found: Analysis) -> bool:
+    """
+    Whether the body has infinite derivatives (say, of `sqrt`) at the zeros that fill
+    samples past their end. Masking the outputs there does not help: 0 * inf is NaN.
+    Padded bodies read such zeros even if all samples have the same size.
+    """
+    g = found.geometry
+    past = [n for r in reversed(g.receptive_field) for n in (0, r if g.padded else 0)]
+    filled = F.pad(x, past)
+    for b, length in enumerate(lengths.tolist()):
+        for d, n in enumerate(length):
+            filled[b].narrow(d + 1, n, filled.shape[d + 2] - n).zero_()
+    filled.requires_grad_()
+    # Padded bodies run as their graph, which also puts zeros past the end of inner values.
+    run = found.graph if g.padded else None
+    y = body(filled * 1) if run is None else run(filled * 1, lengths, None)
+    grads = _grads(body, filled, y)
+    return any(g is not None and not g.isfinite().all() for g in grads)
+
+
+def _ill_conditioned(
+    body: nn.Module, x: Tensor, lengths: Tensor, g: Geometry, want: Tensor, grads: list
+) -> bool:
+    """
+    Whether rounding alone changes the result, e.g. `floor` of a value that should
+    be an integer, or `1 / (a - a)`. Tiles round differently, so may then disagree.
+    """
+    for seed in range(3):
+        noise = torch.randn(x.shape, dtype=x.dtype, generator=torch.manual_seed(seed))
+        near = (x * (1 + 1e-13 * noise)).requires_grad_()
+        y = reference_reduce(body, near * 1, op="sum", lengths=lengths, geometry=g)
+        for a, b in zip([y, *_grads(body, near, y)], [want, *grads], strict=True):
+            if a is None or b is None:
+                continue
+            if not a.isfinite().all() or not torch.allclose(a, b, rtol=1e-9, atol=1e-9):
+                return True
     return False
 
 
@@ -434,9 +530,10 @@ def test_random_body_is_rejected_or_matches_reference(
 ) -> None:
     body = data.draw(_programs(ndim, padded=traced), label="body")
     try:
-        g = analyze(body, ndim=ndim, traced=traced).geometry
+        found = analyze(body, ndim=ndim, traced=traced)
     except ValueError:
         return
+    g = found.geometry
     note(f"accepted with {g}")
     x, lengths = _inputs(data, g)
     note(f"x {tuple(x.shape)}, lengths {lengths.tolist()}")
@@ -460,14 +557,25 @@ def test_random_body_is_rejected_or_matches_reference(
         sum_grads, max_grads = _grads(body, x, want_sum), _grads(body, x, want_max)
         tied = _tied(body, x.detach(), lengths)
     except RuntimeError as error:  # torch rejects some in-place ops under autograd
-        assert "modified" in str(error)
+        known = re.search("modified|derivative", str(error))
+        assert known or isinstance(error, NotImplementedError)
         return
     if not want_sum.isfinite().all():
         return
-    got = reduce(body, x * 1, op="sum", **options)
+    if _ill_conditioned(body, x.detach(), lengths, g, want_sum, sum_grads):
+        return
+    nan = _nan_past_the_end(body, x.detach(), lengths, found)
+    try:
+        got = reduce(body, x * 1, op="sum", **options)
+    except RuntimeError as error:
+        # Raised for any overwritten tensor, also if no gradient passes through it, as before
+        # an argmax. tests/test_in_place.py checks the ordinary cases.
+        assert "modifies in place a tensor" in str(error)
+        return
     _assert_same(got, want_sum)
-    for a, b in itertools.zip_longest(_grads(body, x, got), sum_grads):
-        _assert_same(a, b)
+    if not nan:
+        for a, b in itertools.zip_longest(_grads(body, x, got), sum_grads):
+            _assert_same(a, b)
     chunk = data.draw(st.integers(1, 12))
     note(f"stream chunks of {chunk}")
     for pool, want in (
@@ -481,6 +589,6 @@ def test_random_body_is_rejected_or_matches_reference(
     for algorithm in ("windows", "tiles"):
         got = max_pool(body, x * 1, algorithm=algorithm, **options)
         _assert_same(got, want_max)
-        if not tied:
+        if not tied and not nan:
             for a, b in itertools.zip_longest(_grads(body, x, got), max_grads):
                 _assert_same(a, b)

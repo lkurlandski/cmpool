@@ -11,7 +11,9 @@ import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -485,3 +487,17 @@ def test_bands_partition_the_plan_and_share_their_input_rows(data: st.DataObject
         assert all(tile.in_stop[0] <= stop for tile in band)
         if stop <= size[0]:
             assert band == list(longer.band(i))
+
+
+def test_sizes_accept_numpy_ints_but_not_bools_or_fractions() -> None:
+    n: Any = np.int64(3)
+    stride: Any = [np.int32(2)]
+    geometry = Geometry(n, stride=stride, padding=n, min_size=n)
+    assert geometry == Geometry(3, 2, 3, 3)
+    assert all(type(v) is int for v in (*geometry.receptive_field, *geometry.padding[0]))
+    assert outputs_per_tile(Geometry(3), n) == (1,)
+    for bad in (True, 3.0, [True], [3.0], "3"):
+        with pytest.raises(TypeError, match="receptive_field must"):
+            Geometry(bad)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="padding entries"):
+            Geometry(3, padding=bad)  # ty: ignore[invalid-argument-type]

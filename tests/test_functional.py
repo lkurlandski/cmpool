@@ -7,6 +7,11 @@ import copy
 import math
 import subprocess
 import sys
+from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
+from functools import partial
+from typing import Any
 
 import numpy as np
 import pytest
@@ -16,15 +21,19 @@ from hypothesis import strategies as st
 from torch import Tensor
 from torch import nn
 from torch._dynamo.testing import CompileCounter
+from torch.utils.checkpoint import set_checkpoint_debug_enabled
 
 import cmpool
+from cmpool import AttentionPool
 from cmpool import Geometry
 from cmpool import MaxPool
+from cmpool import Reduce
 from cmpool._geometry import input_extent
 from cmpool._geometry import outputs_per_tile
 from cmpool._reference import reference_max_pool
 from cmpool.functional import Algorithm
 from cmpool.functional import max_pool
+from cmpool.functional import reduce
 
 # Each layer: (kernel_size, stride, dilation).
 _layer = st.tuples(st.integers(1, 5), st.integers(1, 3), st.integers(1, 2))
@@ -905,3 +914,322 @@ def test_peak_device_memory_is_independent_of_input_size(algorithm, mode) -> Non
     small = peak(200_000)
     large = peak(1_600_000)
     assert large / small < 1.1, (small, large)
+
+
+@pytest.mark.parametrize("junk", [float("nan"), 1e30])
+@pytest.mark.parametrize("grad", [False, True])
+def test_body_never_reads_past_the_end(junk, grad):
+    """
+    Fast convolution algorithms mix nearby positions, so junk past a sample's end can
+    change valid outputs, although no window contains it.
+    """
+    seen = []
+    body = nn.Conv1d(4, 4, 3, dtype=torch.float64)
+    body.register_forward_pre_hook(lambda module, args: seen.append(args[0].abs().max().item()))
+    x = torch.randn(2, 4, 50, dtype=torch.float64)
+    lengths = torch.tensor([50, 23])
+    x[1, :, 23:] = junk
+    with torch.set_grad_enabled(grad):
+        max_pool(body, x, lengths=lengths, tile_size=8)
+        max_pool(body, x, lengths=lengths, tile_size=8, algorithm="tiles")
+        reduce(body, x, lengths=lengths, tile_size=8)
+        stream = MaxPool(body, tile_size=8).stream(lengths=lengths)
+        stream.update(x)
+        stream.result()
+    assert max(seen) < 100
+
+
+def _checkpointed(kind: str) -> tuple[nn.Module, Tensor]:
+    torch.manual_seed(0)
+    body = nn.Sequential(nn.Conv1d(4, 4, 3), nn.Tanh(), nn.BatchNorm1d(4)).double().eval()
+    if kind == "tiles":
+        pool: nn.Module = MaxPool(body, algorithm="tiles", tile_size=8)
+    else:
+        op = AttentionPool(4).double() if kind == "attention" else "sum"
+        pool = Reduce(body, op=op, tile_size=8)
+    return pool, torch.randn(2, 4, 40, dtype=torch.float64)
+
+
+@pytest.mark.parametrize("kind", ["tiles", "sum", "attention"])
+def test_parameters_changed_before_backward_raise(kind: str) -> None:
+    pool, x = _checkpointed(kind)
+    optimizer = torch.optim.SGD(pool.parameters(), 0.1)
+    pool(x).sum().backward()
+    loss = pool(x).sum()
+    optimizer.step()
+    with pytest.raises(RuntimeError, match="changed between the forward and backward"):
+        loss.backward()
+
+    new = {k: torch.randn_like(p).requires_grad_() for k, p in pool.named_parameters()}
+    loss = torch.func.functional_call(pool, new, (x,)).sum()
+    with pytest.raises(RuntimeError, match="functional_call"):
+        loss.backward()
+
+    # Two new parameters have the same version, so only their identity differs.
+    conv = pool.get_submodule("body.0")
+    conv.weight = nn.Parameter(torch.randn_like(new["body.0.weight"]))
+    loss = pool(x).sum()
+    conv.weight = nn.Parameter(torch.randn_like(new["body.0.weight"]))
+    with pytest.raises(RuntimeError, match="changed between the forward and backward"):
+        loss.backward()
+
+
+@pytest.mark.parametrize("kind", ["tiles", "sum", "attention"])
+def test_unchanged_parameters_do_not_raise(kind: str) -> None:
+    """Two forwards before backward, retained graphs, and buffers written with the same values."""
+    pool, x = _checkpointed(kind)
+    first, second = pool(x).sum(), pool(2 * x).sum()
+    with torch.no_grad():
+        for buffer in pool.buffers():
+            buffer.copy_(buffer.clone())
+    first.backward(retain_graph=True)
+    second.backward()
+    first.backward()
+
+
+def test_functional_call_works_with_windows() -> None:
+    torch.manual_seed(0)
+    body = nn.Sequential(nn.Conv1d(4, 4, 3), nn.Tanh()).double()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    new = {k: torch.randn_like(p).requires_grad_() for k, p in body.named_parameters()}
+    want = torch.func.functional_call(body, new, (x,)).amax(2)
+    got = torch.func.functional_call(MaxPool(body), {f"body.{k}": p for k, p in new.items()}, (x,))
+    torch.testing.assert_close(got, want)
+    for a, b in zip(*(torch.autograd.grad(y.sum(), [*new.values()]) for y in (got, want)),
+                    strict=True):  # fmt: skip
+        torch.testing.assert_close(a, b)
+
+
+@pytest.mark.parametrize(
+    ("value", "dtype", "fits"),
+    [
+        (0.5, torch.int64, False),
+        (-1.0, torch.uint8, False),
+        (-1.5, torch.uint8, False),
+        (math.nan, torch.int64, False),
+        (0.5, torch.bool, False),
+        (1e10, torch.float16, False),
+        (7.0, torch.uint8, True),
+        (0.1, torch.float16, True),
+        (-math.inf, torch.float32, True),
+    ],
+)
+def test_pad_value_must_fit_the_input(value: float, dtype: torch.dtype, fits: bool) -> None:
+    class Convert(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x.double()
+
+    pool = MaxPool(Convert(), geometry=Geometry(1), pad_value=value)
+    x = torch.ones(2, 3, 5, dtype=dtype)
+    if fits:
+        assert torch.equal(pool(x), torch.ones(2, 3, dtype=torch.float64))
+        pool.stream().update(x)
+        return
+    with pytest.raises(ValueError, match="does not fit the input's dtype"):
+        pool(x)
+    with pytest.raises(ValueError, match="does not fit the input's dtype"):
+        pool.stream().update(x)
+
+
+_EMPTY_POOLS = {
+    "max": (lambda b: MaxPool(b, tile_size=9), ()),
+    "tiles": (lambda b: MaxPool(b, tile_size=9, algorithm="tiles"), ()),
+    "topk": (lambda b: MaxPool(b, k=2), (2,)),
+    "grid": (lambda b: MaxPool(b, output_size=4), (4,)),
+    "traced": (lambda b: MaxPool(b, traced=True, pad_value=0.0), ()),
+    "sum": (lambda b: Reduce(b, op="sum", tile_size=9), ()),
+    "mean": (lambda b: Reduce(b), ()),
+    "attention": (lambda b: Reduce(b, op=AttentionPool(4, queries=2).double()), (2,)),
+}
+
+
+@pytest.mark.parametrize("name", _EMPTY_POOLS)
+def test_empty_batch(name: str) -> None:
+    make, rest = _EMPTY_POOLS[name]
+    body = _body([(3, 1, 1), (2, 2, 1)], 2, seed=0)
+    pool = make(body)
+    x = torch.randn(0, 2, 40, dtype=torch.float64)
+    lengths = torch.zeros(0, dtype=torch.int64)
+    y = pool(x)
+    assert y.shape == pool(x, lengths=lengths).shape == (0, 4, *rest)
+    y.sum().backward()  # zeros, not None, which DistributedDataParallel would wait for
+    for p in body.parameters():
+        assert p.grad is not None and not p.grad.any()
+    if isinstance(pool, MaxPool):
+        assert pool(x, return_indices=True)[1].shape == (0, 4, *rest, 1)
+    stream = pool.stream(lengths=lengths)
+    stream.update(x)
+    assert stream.result().shape == y.shape
+    with pytest.raises(ValueError, match="at least one sample"):
+        cmpool.verify(pool, x)
+
+
+def test_integer_body_output_raises_for_max_but_reduces() -> None:
+    class Integers(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return (x * 9).long()
+
+    x = torch.randn(2, 3, 20)
+    modes: list[dict[str, Any]] = [{}, {"k": 2}, {"output_size": 2}, {"algorithm": "tiles"}]
+    for options in modes:
+        pool = MaxPool(Integers(), geometry=Geometry(1), **options)
+        with pytest.raises(ValueError, match=r"outputs torch.int64\. .*h.float\(\)"):
+            pool(x)
+    total = Reduce(Integers(), op="sum", geometry=Geometry(1))(x)
+    assert torch.equal(total, (x * 9).long().sum(2).float())
+
+
+def test_sizes_accept_numpy_ints() -> None:
+    body = _body([(3, 1, 1)], 2, seed=0)
+    x = torch.randn(2, 2, 40, dtype=torch.float64)
+    n: Any = np.int64(4)
+    assert torch.equal(MaxPool(body, tile_size=n, k=n)(x), MaxPool(body, tile_size=4, k=4)(x))
+    assert torch.equal(MaxPool(body, output_size=n)(x), MaxPool(body, output_size=4)(x))
+    with pytest.raises(TypeError, match="tile_size must"):
+        MaxPool(body, tile_size=True)(x)
+    with pytest.raises(ValueError, match="output_size must"):
+        MaxPool(body, output_size=True)(x)
+
+
+def test_attention_weights_changed_before_backward_raise() -> None:
+    """Backward scores the tiles again, so the op's own parameters count, too."""
+    pool, x = _checkpointed("attention")
+    loss = pool(x).sum()
+    op = pool.op
+    assert isinstance(op, AttentionPool)
+    with torch.no_grad():
+        op.query.add_(1.0)
+    with pytest.raises(RuntimeError, match="changed between the forward and backward"):
+        loss.backward()
+
+
+def test_random_state_is_left_alone_without_dropout() -> None:
+    pools = [_checkpointed(kind) for kind in ("tiles", "sum", "attention")]
+    before = torch.get_rng_state()
+    for pool, x in pools:
+        pool(x).sum().backward()
+        stream = pool.stream()  # ty: ignore[not-callable]
+        stream.update(x)
+        stream.result()
+    assert torch.equal(torch.get_rng_state(), before)
+
+
+################################################################################
+# Around a call: input, transforms and process-wide settings
+################################################################################
+
+
+_POOLS: dict[str, Callable[..., Tensor]] = {
+    "windows": max_pool,
+    "tiles": partial(max_pool, algorithm="tiles"),
+    "mean": reduce,
+}
+
+
+def _smooth_body() -> nn.Sequential:
+    torch.manual_seed(0)
+    return nn.Sequential(nn.Conv1d(4, 6, 3), nn.Tanh(), nn.Conv1d(6, 5, 3)).double()
+
+
+def _naive(kind: str, y: Tensor) -> Tensor:
+    return y.mean(2) if kind == "mean" else y.amax(2)
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+def test_second_order_gradients_match_plain_torch(kind: str) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64, requires_grad=True)
+    results = []
+    for out in (_POOLS[kind](body, x, tile_size=12), _naive(kind, body(x))):
+        (first,) = torch.autograd.grad(out.square().sum(), x, create_graph=True)
+        results.append(torch.autograd.grad(first.square().sum(), list(body.parameters())[:3]))
+    for got, want in zip(*results, strict=True):
+        torch.testing.assert_close(got, want)
+
+
+@pytest.mark.parametrize("kind", ["tiles", "mean"])
+def test_function_transforms_and_checkpoint_debugging_raise(kind: str) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    with pytest.raises(RuntimeError):
+        torch.func.grad(lambda x: _POOLS[kind](body, x, tile_size=12).sum())(x)
+    with set_checkpoint_debug_enabled(True), pytest.raises(ValueError, match="debug=True"):
+        _POOLS[kind](body, x, tile_size=12).sum().backward()
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+def test_input_and_lengths_overwritten_before_backward(kind: str) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    lengths = torch.tensor([40, 23])
+    want = torch.autograd.grad(
+        _POOLS[kind](body, x, lengths=lengths, tile_size=12).sum(), list(body.parameters())
+    )
+    out = _POOLS[kind](body, x, lengths=lengths, tile_size=12).sum()
+    lengths.fill_(9)
+    for a, b in zip(
+        torch.autograd.grad(out, list(body.parameters()), retain_graph=True), want, strict=True
+    ):
+        assert torch.equal(a, b)
+    x.fill_(1)
+    if kind == "windows":  # the windows are copies
+        for a, b in zip(torch.autograd.grad(out, list(body.parameters())), want, strict=True):
+            assert torch.equal(a, b)
+    else:
+        with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+            out.backward()
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+@pytest.mark.parametrize(
+    "view",
+    [
+        lambda x: x.repeat_interleave(2, 2)[..., ::2],
+        lambda x: x.mT.contiguous().mT,
+        lambda x: x[:1].expand(3, -1, -1),
+        torch._neg_view,
+    ],
+    ids=["strided", "transposed", "expanded", "negative"],
+)
+def test_input_of_any_memory_layout(kind: str, view: Callable[[Tensor], Tensor]) -> None:
+    body = _smooth_body()
+    x = view(torch.randn(2, 4, 40, dtype=torch.float64))
+    got = _POOLS[kind](body, x, tile_size=12)
+    torch.testing.assert_close(got, _naive(kind, body(x)))
+
+
+@contextmanager
+def _default_dtype(dtype: torch.dtype) -> Generator[None, None, None]:
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(old)
+
+
+@pytest.mark.parametrize("kind", _POOLS)
+@pytest.mark.parametrize(
+    "setting",
+    [
+        lambda: _default_dtype(torch.float16),
+        torch.autograd.detect_anomaly,
+        torch.autograd.graph.save_on_cpu,
+        lambda: torch.autograd.graph.saved_tensors_hooks(torch.clone, lambda t: t),
+    ],
+    ids=["default dtype", "anomaly", "save_on_cpu", "saved_tensors_hooks"],
+)
+@pytest.mark.filterwarnings("ignore:Anomaly Detection")
+def test_process_wide_settings_do_not_matter(kind: str, setting: Callable[[], Any]) -> None:
+    body = _smooth_body()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    results = []
+    with setting():
+        for traced in (False, True):
+            out = _POOLS[kind](body, x, tile_size=12, traced=traced)
+            results.append((out, *torch.autograd.grad(out.sum(), list(body.parameters()))))
+    out = _naive(kind, body(x))
+    want = (out, *torch.autograd.grad(out.sum(), list(body.parameters())))
+    for result in results:
+        for got, expected in zip(result, want, strict=True):
+            torch.testing.assert_close(got, expected)

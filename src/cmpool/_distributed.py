@@ -130,7 +130,7 @@ def signature(tensors: Iterable[Tensor]) -> list[tuple]:
 
 @contextmanager
 def agreement(
-    group: ProcessGroup | None, body: nn.Module, x: Tensor
+    group: ProcessGroup | None, body: nn.Module, x: Tensor, op: nn.Module | None = None
 ) -> Generator[dict, None, None]:
     """
     Validate a call on all ranks together: wraps the code that validates it.
@@ -148,7 +148,8 @@ def agreement(
     if group is None:
         yield settings
         return
-    tensor = next(iter([*body.parameters(), *body.buffers()]), x)
+    modules = [body] if op is None else [body, op]
+    tensor = next((t for m in modules for t in (*m.parameters(), *m.buffers())), x)
     codes = [0] * (1 + len(SETTINGS))  # (ok, one checksum per setting)
     try:
         yield settings

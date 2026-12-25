@@ -191,8 +191,9 @@ All of torch's dropout layers are supported: `nn.Dropout`, `nn.Dropout1d`, `nn.D
 `F.dropout`, is not.
 
 Every call drops different elements, and `model.eval()` turns dropout off, as usual. You can change a
-layer's `p` at any time. Use `torch.manual_seed` for reproducible results, which don't depend on the
-tile size or the device. They do differ from those of `body(x)` with the same seed.
+layer's `p` between training steps, but not between the forward and backward passes. Use
+`torch.manual_seed` for reproducible results, which don't depend on the tile size or the device. They
+do differ from those of `body(x)` with the same seed.
 
 ### Variable Length Inputs
 
@@ -271,7 +272,7 @@ features = pool(x)
 
 Pin the input (or use a `DataLoader` with `pin_memory=True`) so that `cmpool` can copy each piece
 straight from it. Otherwise, `cmpool` gathers each piece on the CPU first, which is slower, and warns
-you. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
+you once. Set `CMPOOL_NO_SLOW_COPY_WARNING=1` to silence the warning, e.g., for memory-mapped inputs.
 
 ### Several GPUs for One Input
 

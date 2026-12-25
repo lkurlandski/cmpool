@@ -14,6 +14,7 @@ import functools
 import itertools
 import math
 import os
+import sys
 import types
 import warnings
 import weakref
@@ -31,8 +32,11 @@ from torch.nn import functional as F
 from torch.nn.modules.dropout import _DropoutNd
 
 from cmpool._analysis import analyze
+from cmpool._analysis import forget
+from cmpool._analysis import has_spectral_norm
 from cmpool._analysis import hook_kinds
 from cmpool._analysis import refresh
+from cmpool._analysis import replaced
 from cmpool._dropout import Masks
 from cmpool._dropout import is_active
 from cmpool._geometry import Geometry
@@ -40,6 +44,7 @@ from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
 from cmpool._geometry import input_extent
 from cmpool._reference import normalize_lengths
+from cmpool._validation import forward_hooks
 from cmpool._validation import probe
 
 __all__ = [
@@ -48,6 +53,7 @@ __all__ = [
     "beyond",
     "body_runner",
     "call_body",
+    "check_pad_value",
     "compute_device",
     "pad_short",
     "prefetch",
@@ -79,11 +85,13 @@ def prepare(
     traced: bool,
     lengths: Tensor | None,
     pad_value: float | None,
+    op: nn.Module | None = None,
 ) -> tuple[
     Geometry, torch.device, Tensor, Fill | None, nn.Module | None, tuple[tuple[str, float], ...]
 ]:
     """
-    Validate the arguments common to all pools and resolve them.
+    Validate the arguments common to all pools and resolve them. `op` is a
+    reduction with parameters, if the pool has one.
 
     Returns:
         geometry: The body's (inferred or checked) geometry.
@@ -103,6 +111,7 @@ def prepare(
             f"Expected input of shape (B, C_in, *spatial) with {dims} spatial dims, got "
             f"{tuple(x.shape)}."
         )
+    check_pad_value(pad_value, x.dtype)
     ndim = x.dim() - 2
     if traced:  # the body may have changed since the cached analysis: refresh, then compare
         analysis = refresh(body, analyze(body, ndim=ndim, strict=strict, traced=True))
@@ -113,6 +122,9 @@ def prepare(
             )
     else:
         analysis = analyze(body, ndim=ndim, geometry=geometry, strict=strict)
+        if replaced(body, analysis):  # raises if the new layers are not valid
+            forget(body)
+            analysis = analyze(body, ndim=ndim, geometry=geometry, strict=strict)
     geometry = analysis.geometry
     for path, module in analysis.mode_sensitive:
         where = f"{path} ({type(module).__name__})"
@@ -122,6 +134,14 @@ def prepare(
                     f"{where} is in train mode in a part of the body that cmpool cannot see "
                     f"into (@cmpool.local or strict=False), so it cannot give overlapping tiles "
                     f"the same mask. Call .eval() on it, or make that part analyzable."
+                )
+        elif has_spectral_norm(module):
+            if module.training:
+                raise ValueError(
+                    f"{path} has spectral_norm in train mode, which updates its estimate at every "
+                    f"call of the layer, so every tile would see other weights. Update it once per "
+                    f"step yourself (with torch.nn.utils.parametrizations.spectral_norm, read "
+                    f"`layer.weight` once in train mode), then call .eval() on the layer."
                 )
         elif module.training:
             raise ValueError(
@@ -151,13 +171,22 @@ def prepare(
                 f"the dropout itself. Register them on the layer before or after it."
             )
         dropout.append((path, float(layer.p)))  # ty: ignore[invalid-argument-type]
-    device = compute_device(body, x)
-    if not analysis.proven:
+    device = compute_device(body, x, op)
+    graph = analysis.graph if traced else None
+    hooked = [path for path, module in body.named_modules() if forward_hooks(module)]
+    if hooked:  # static analysis does not see what hooks on layers do
+        try:
+            probe(body, geometry, x, device=device, graph=graph)
+        except ValueError as error:
+            raise ValueError(
+                f"{f'body.{hooked[0]}'.rstrip('.')} has forward hooks, and the body with its hooks "
+                f"is not valid. {error}"
+            ) from error
+    elif not analysis.proven:
         probe(body, geometry, x, device=device)
 
     extents = normalize_lengths(lengths, x)  # (B, ndim) int64 on CPU
     extents, fill = pad_short(geometry, extents, tuple(x.shape[2:]), pad_value, device)
-    graph = analysis.graph if traced else None
     return geometry, device, extents, fill, graph, tuple(dropout)
 
 
@@ -173,7 +202,8 @@ def pad_short(
     of samples in an input of size `spatial`. Raises for short samples without a
     `pad_value`.
     """
-    min_size = torch.tensor(geometry.min_size, dtype=torch.int64)
+    # NOTE: the device is spelled out in case of `torch.set_default_device`.
+    min_size = torch.tensor(geometry.min_size, dtype=torch.int64, device="cpu")
     short = extents < min_size
     if pad_value is None and bool(short.any()):
         b = int(short.any(dim=1).nonzero()[0, 0])
@@ -184,7 +214,7 @@ def pad_short(
         )
     fill = None
     padded = pad_value is not None and bool(short.any())
-    if padded or bool((extents < torch.tensor(spatial)).any()):
+    if padded or bool((extents < torch.tensor(spatial, device="cpu")).any()):
         lowest = tuple(extents.min(dim=0).values.tolist())
         fill = Fill(extents.to(device), lowest, 0.0 if pad_value is None else pad_value, padded)
     if padded:
@@ -192,13 +222,36 @@ def pad_short(
     return extents, fill
 
 
-def compute_device(body: nn.Module, x: Tensor) -> torch.device:
+def check_pad_value(pad_value: float | None, dtype: torch.dtype) -> None:
     """
-    The device a pool runs `body` on: that of its first parameter or buffer,
-    else that of `x` (a body without tensors).
+    Raise if input of `dtype` cannot hold `pad_value`: torch would truncate
+    it, make it infinite or fail. Rounding to a floating-point dtype is fine.
     """
-    tensor = next(itertools.chain(body.parameters(), body.buffers()), None)
-    return x.device if tensor is None else tensor.device
+    if pad_value is None:
+        return
+    try:
+        held = torch.tensor(pad_value, dtype=dtype, device="cpu").item()
+        rounds = dtype.is_floating_point and not (math.isfinite(pad_value) and math.isinf(held))
+        fits = rounds or dtype.is_complex or held == pad_value
+    except (RuntimeError, OverflowError, ValueError):
+        fits = False
+    if not fits:
+        raise ValueError(
+            f"pad_value={pad_value} does not fit the input's dtype, {dtype}. Pass a value that "
+            f"the input can hold, or convert the input."
+        )
+
+
+def compute_device(body: nn.Module, x: Tensor, op: nn.Module | None = None) -> torch.device:
+    """
+    The device a pool runs `body` on: that of the first parameter or buffer of
+    the body, else of `op`, else that of `x`.
+    """
+    for module in (body, op):
+        if module is not None:
+            for tensor in itertools.chain(module.parameters(), module.buffers()):
+                return tensor.device
+    return x.device
 
 
 class Fill(NamedTuple):
@@ -206,19 +259,19 @@ class Fill(NamedTuple):
     Input beyond each sample's true extent reads as `value`.
 
     Short samples padded up to min_size (`padded`) read pad_value there. Past
-    the end of other samples, the input feeds no valid output, so its values
-    never matter; but it is junk that may be NaN or inf, and 0 * inf in the
-    backward of a layer that reads it gives NaN gradients. So it reads as
-    `value` whenever gradients flow; without them it is left alone (cheaper).
+    the end of other samples, the input feeds no valid output, but it is junk
+    that may be NaN, inf or huge, and it would still reach valid outputs: 0 * inf
+    in the backward of a layer that reads it is NaN, and fast convolution
+    algorithms (Winograd, in cuDNN and oneDNN) mix nearby positions, so junk
+    outside an output's window makes it NaN or inaccurate. So it always reads as
+    `value`, without gradients too (0-2% slower than leaving it on an L40S, 4-5%
+    for a body of one small 1D conv; free if all samples have the size of `x`).
     """
 
     limits: Tensor  # (B, ndim) true extents on the compute device
     lowest: tuple[int, ...]  # smallest true extent per dim
     value: float  # pad_value, else 0
     padded: bool  # some sample is padded up to min_size
-
-    def needed(self) -> bool:
-        return self.padded or torch.is_grad_enabled()
 
     def reaches(self, start: Sequence[int], extent: Sequence[int]) -> bool:
         """
@@ -256,7 +309,7 @@ def valid_output_counts(geometry: Geometry, extents: Tensor, device: torch.devic
     (B, ndim) int64 number of valid output positions per sample and dim, on `device`.
     """
     counts = [geometry.num_outputs(e) for e in extents.tolist()]
-    return torch.tensor(counts, dtype=torch.int64).to(device)
+    return torch.tensor(counts, dtype=torch.int64, device="cpu").view(extents.shape).to(device)
 
 
 ################################################################################
@@ -308,7 +361,7 @@ def run_tile(
     for n, e in zip(reversed(xt.shape[2:]), reversed(tile_extent), strict=True):
         pad += [0, e - n]
     xt = F.pad(xt, pad)
-    if fill is not None and fill.needed() and fill.reaches(tile.in_start, tile_extent):
+    if fill is not None and fill.reaches(tile.in_start, tile_extent):
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
     if ends is not None:
         ends = _relative(ends, tile.in_start)
@@ -489,7 +542,7 @@ class Staging:
             copied.synchronize()
         buffer = self._buffers[slot]
         if buffer is None or buffer.dtype != x.dtype or buffer.numel() < x.numel():
-            buffer = torch.empty(x.numel(), dtype=x.dtype, pin_memory=True)
+            buffer = torch.empty(x.numel(), dtype=x.dtype, device="cpu", pin_memory=True)
             self._buffers[slot] = buffer
         staged = buffer[: x.numel()].view(x.shape).copy_(x)
         moved = staged.to(self.device, non_blocking=True)
@@ -526,9 +579,14 @@ class Staging:
 _QUIET_ENV = "CMPOOL_NO_SLOW_COPY_WARNING"
 
 
-def warn_if_slow_copy(x: Tensor, device: torch.device) -> None:
+# body -> reasons it has warned about. Weak keys: an entry dies with its body.
+_WARNED: weakref.WeakKeyDictionary[nn.Module, set[str]] = weakref.WeakKeyDictionary()
+
+
+def warn_if_slow_copy(body: nn.Module, x: Tensor, device: torch.device) -> None:
     """
-    Warn when tiles of host input `x` cannot be copied straight to a CUDA `device`.
+    Warn when tiles of host input `x` cannot be copied straight to a CUDA
+    `device`, once per body and reason.
     """
     if device.type != "cuda" or x.device.type != "cpu":
         return
@@ -545,12 +603,30 @@ def warn_if_slow_copy(x: Tensor, device: torch.device) -> None:
         reason = "The input's last dim is not contiguous. Pass x.contiguous().pin_memory()."
     else:
         return
+    warned = _WARNED.setdefault(body, set())
+    if reason in warned:
+        return
+    warned.add(reason)
     warnings.warn(
         f"cmpool copies tiles of this host input to the device through a slower path: each "
         f"tile is first gathered on the CPU. {reason} Set {_QUIET_ENV}=1 to silence this "
         f"warning.",
-        stacklevel=4,
+        stacklevel=_user_stacklevel(),
     )
+
+
+_INTERNAL_DIRS = tuple(os.path.dirname(f) + os.sep for f in (__file__, torch.__file__))
+
+
+def _user_stacklevel() -> int:
+    """
+    The `stacklevel` with which the caller's warning points at the innermost
+    frame outside cmpool and torch, i.e., the user's code.
+    """
+    level, frame = 1, sys._getframe(1)
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(_INTERNAL_DIRS):
+        level, frame = level + 1, frame.f_back
+    return level
 
 
 class _Pos(ctypes.Structure):
@@ -649,14 +725,17 @@ def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> boo
         dims.insert(0, [1, dims[0][0]])
     item = src.element_size()
     width = dims[-1][0] * item
-    three = len(dims) >= 3 and dims[-3][1] % dims[-2][1] == 0
+    rows, pitch = dims[-2]
+    if pitch < dims[-1][0]:  # rows overlap, e.g., after `expand`
+        return False
+    # The 3D copy also needs whole, separate slices of rows.
+    three = len(dims) >= 3 and dims[-3][1] % pitch == 0 and dims[-3][1] >= rows * pitch
     inner = dims[-3:] if three else dims[-2:]
     outer = dims[: len(dims) - len(inner)]
     inner_numel = math.prod(size for size, _ in inner)
     for n, index in enumerate(itertools.product(*(range(size) for size, _ in outer))):
         src_ptr = src.data_ptr() + item * sum(i * s for i, (_, s) in zip(index, outer, strict=True))
         dst_ptr = dst.data_ptr() + item * n * inner_numel
-        rows, pitch = inner[-2]
         if three:
             params = _Memcpy3DParms(
                 srcPtr=_PitchedPtr(src_ptr, pitch * item, pitch, inner[0][1] // pitch),

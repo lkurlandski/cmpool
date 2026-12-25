@@ -21,6 +21,7 @@ from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
 from contextlib import nullcontext
+from itertools import zip_longest
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
@@ -43,6 +44,7 @@ from cmpool._dropout import draw_seed
 from cmpool._geometry import Geometry
 from cmpool._geometry import Tile
 from cmpool._geometry import TilePlan
+from cmpool._geometry import as_int
 from cmpool._geometry import input_extent
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import check_op
@@ -169,7 +171,7 @@ def max_pool(
     tests: it catches wrong results on its inputs.
 
     Args:
-        body: Valid body mapping (B, C_in, *n) to (B, C_out, *m): local (each
+        body: Valid body mapping (B, C_in, *n) to floating-point (B, C_out, *m): local (each
             output position depends only on a bounded input window, the same
             way everywhere), batch-independent and deterministic, apart from
             dropout layers. BatchNorm must be in eval mode, and Dropout in
@@ -184,10 +186,13 @@ def max_pool(
             also, unless `strict=False`, `view`, `reshape`, untraceable control
             flow and unknown operations. NOT DETECTED:
 
-            1. Static analysis runs once per body and is cached: a layer
-               replaced or a Python attribute `forward` branches on changed
-               afterwards is not re-checked (`traced=True` notices replaced
-               layers). Make a new pool after changing the body.
+            1. Static analysis runs once per body and is cached until
+               a layer or its `forward` is replaced. A layer's setting or a
+               Python attribute `forward` branches on, changed afterwards, is
+               not re-checked, nor is anything replaced inside a
+               `@cmpool.local` module or with strict=False. Make a new
+               `cmpool.MaxPool` or `cmpool.Reduce` after changing the body,
+               which analyzes it again, also for this function.
             2. With traced=False, a branch on `self.training` is checked only
                in the mode the body was first analyzed in.
             3. The body runs once per tile and once on the winner windows:
@@ -197,15 +202,18 @@ def max_pool(
         x: Input of shape (B, C_in, *N) on any device (CPU, pinned and
             memory-mapped tensors included). Tiles and winner windows are
             moved to the compute device, that of the body's first parameter
-            or buffer (else that of `x`); `x` itself is never copied whole.
+            or buffer (if it has none, that of the `AttentionPool`, else that
+            of `x`); `x` itself is never copied whole.
             An `x` already on the GPU still takes up its own size there.
             Tiles of a pinned, row-major host `x` are copied straight from
             it to a CUDA device; any other host `x` has each tile gathered
-            on the CPU first, which is slower and warns (set
-            CMPOOL_NO_SLOW_COPY_WARNING=1 to silence it).
+            on the CPU first, which is slower and warns once per body (set
+            CMPOOL_NO_SLOW_COPY_WARNING=1 to silence it). An empty batch (B = 0)
+            gives an empty result, if the body can run on one.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis; if given, they must match the
-            inferred ones. The analysis runs once per body and is cached.
+            inferred ones. The analysis is cached per body until a new pool is
+            made or a layer is replaced.
         strict: If True, the body must be proven valid by static analysis. If
             False, operations the analysis cannot follow are allowed with a
             warning (known-invalid ones are still rejected); `geometry` is then
@@ -214,7 +222,9 @@ def max_pool(
             dtype and device). Probes are evidence, not proof: behavior that
             depends on the data can pass them. A body the analysis proves valid
             is never probed by itself: `@cmpool.local` declarations in it are
-            trusted (NOT DETECTED if wrong; probe with `pool.check(x)`).
+            trusted (NOT DETECTED if wrong; probe with `pool.check(x)`). The
+            exception is a body with forward hooks, which the analysis does not
+            see: it is probed on the first input, and again if hooks are added.
         traced: Run the body as its traced graph (torch.fx) instead of calling
             it. Required for bodies that pad (conv padding, ceil_mode pools,
             constant pads): the graph applies the padding at each sample's real
@@ -248,12 +258,13 @@ def max_pool(
             grid of that size: bins follow `torch.nn.AdaptiveMaxPool*d` over
             each sample's valid output positions. The window recompute then
             runs B * C_out * prod(output_size) windows. Cannot be combined with `k`.
-        lengths: Valid extent per sample, (B,) for 1D or (B, ndim). None means
-            the full extent. Output positions whose window crosses a sample's
+        lengths: Valid extent per sample, integers, (B,) for 1D or (B, ndim).
+            None means the full extent. Output positions whose window crosses a sample's
             extent are ignored.
         pad_value: Pad samples too short to have an output position (shorter
             than `geometry.min_size`, the receptive field for an unpadded body)
-            up to that size with this value. If None, such samples raise.
+            up to that size with this value, which the dtype of `x` must be able to
+            hold. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim (an int is
             broadcast), rounded down to whole output positions. Larger tiles
             can be faster but use more memory. None picks a default, which
@@ -284,8 +295,9 @@ def max_pool(
             without grad, the search alone. Pick "tiles" for wide bodies with
             large receptive fields, where the windows do not fit. With
             "tiles", the limits of `reduce`'s checkpointing
-            apply (parameters changed between forward and backward give wrong
-            gradients), and NOT DETECTED: a non-deterministic kernel can move
+            apply (parameters changed between forward and backward raise; other
+            changes in between, listed there, are not detected),
+            and NOT DETECTED: a non-deterministic kernel can move
             a near-tie when backward runs a tile again, so the gradient may
             reach a position whose value differs from the returned one by
             float noise.
@@ -366,8 +378,7 @@ def _max_pool(
 ) -> Tensor | tuple[Tensor, Tensor]:
     group = resolve_group(process_group)
     with agreement(group, body, x) as settings:
-        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
-            raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
+        k = _check_k(k)
         if k is not None and output_size is not None:
             raise ValueError(
                 "Pass k or output_size, not both: top-k per grid bin is not supported."
@@ -379,7 +390,7 @@ def _max_pool(
         geometry, device, extents, fill, graph, dropout = prepare(
             body, x, geometry, strict, traced, lengths, pad_value
         )
-        warn_if_slow_copy(x, device)
+        warn_if_slow_copy(body, x, device)
         grid = None if output_size is None else _grid(output_size, geometry.ndim)
         topk = 1 if k is None else k
         _check_topk(geometry, extents, k)
@@ -423,7 +434,7 @@ def _max_pool(
         values = _recompute(run, target, x, geometry, winners, fill, ends, seed, device)
     if grid is not None:
         B, C_out = values.shape[:2]
-        values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, -1)
+        values, winners = values.view(B, C_out, *grid), winners.view(B, C_out, *grid, geometry.ndim)
     elif k is None:
         values, winners = values.squeeze(2), winners.squeeze(2)
     if return_indices:
@@ -465,6 +476,16 @@ def _settings(
     }
 
 
+def _check_k(k: int | None) -> int | None:
+    """
+    Validate `k` and return it as an int or None.
+    """
+    count = None if k is None else as_int(k)
+    if k is not None and (count is None or count < 1):
+        raise ValueError(f"k must be None or an int >= 1, got {k!r}.")
+    return count
+
+
 def _check_topk(geometry: Geometry, extents: Tensor, k: int | None) -> None:
     """
     Raise if a sample of `extents` (B, ndim) has fewer than `k` (None: 1) output positions.
@@ -482,15 +503,13 @@ def _grid(output_size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
     """
     Validate `output_size` and return it as one int per spatial dim.
     """
-    if isinstance(output_size, int):
-        grid = (output_size,) * ndim
-    elif isinstance(output_size, Sequence):
-        grid = tuple(output_size)
+    one = as_int(output_size)
+    if one is not None:
+        sizes = [one] * ndim
     else:
-        grid = ()
-    if len(grid) != ndim or any(
-        isinstance(g, bool) or not isinstance(g, int) or g < 1 for g in grid
-    ):
+        sizes = list(map(as_int, output_size)) if isinstance(output_size, Sequence) else []
+    grid = tuple(g for g in sizes if g is not None and g >= 1)
+    if len(sizes) != ndim or len(grid) != ndim:
         raise ValueError(
             f"output_size must be an int >= 1 or {ndim} such ints (one per spatial dim), got "
             f"{output_size!r}."
@@ -526,9 +545,12 @@ def reduce(
     (about 2x forward compute). Device memory is one tile's activations plus
     a few (B, C_out) partials per tile, or (B, C_out, Q) for attention with Q queries.
 
-    As with any activation checkpointing, NOT DETECTED: parameters changed in
-    place between forward and backward (e.g. an optimizer step) give wrong
-    gradients, since backward recomputes the tiles with the new values. A
+    Backward runs the tiles again, so it raises if a parameter changed since the
+    forward (e.g. an optimizer step, or `torch.func.functional_call`). NOT
+    DETECTED, with wrong gradients: a buffer modified in place, a parameter
+    modified through `.data`, a setting or hook of a layer changed (e.g. dropout's
+    `p`), or the memory of `x` overwritten where autograd cannot see it (`.data`, or
+    the NumPy array it was made from). A
     compiled body whose guards change in between (it mutates Python state)
     raises in backward. The limits of `cmpool.functional.max_pool`'s `body`,
     `strict` and `traced` apply too.
@@ -590,12 +612,13 @@ def _reduce(
     compiling: bool,
 ) -> Tensor:
     group = resolve_group(process_group)
-    with agreement(group, body, x) as settings:
+    scorer = op if isinstance(op, nn.Module) else None
+    with agreement(group, body, x, scorer) as settings:
         check_op(op)
         geometry, device, extents, fill, graph, dropout = prepare(
-            body, x, geometry, strict, traced, lengths, pad_value
+            body, x, geometry, strict, traced, lengths, pad_value, scorer
         )
-        warn_if_slow_copy(x, device)
+        warn_if_slow_copy(body, x, device)
         target = body if graph is None else graph  # see _max_pool
         ends = None if graph is None else extents.to(device)
         run = body_runner(target, compile_options, compiling)
@@ -620,7 +643,10 @@ def _reduce(
     if torch.is_grad_enabled():
         # NOTE: no prefetch here: the checkpoint would save each prefetched
         # tile input for the backward, so memory would grow with the input.
-        partials = [_checkpoint_tile(partial, body, x, tile, tile is tiles[0]) for tile in tiles]
+        state = _State(target) if isinstance(op, str) else _State(target, op)
+        partials = [
+            _checkpoint_tile(partial, body, state, x, tile, tile is tiles[0]) for tile in tiles
+        ]
     else:
         partials = [partial(x, tile, moved) for tile, moved in prefetch(x, tiles, staging)]
     total = merge(op, partials)
@@ -635,21 +661,75 @@ def _reduce(
 ################################################################################
 
 
+class _State:
+    """
+    The parameters and buffers of `modules` during a call's forward.
+
+    Backward runs the tiles again, so gradients would be silently wrong if a
+    parameter had changed. NOT DETECTED: buffers changed in place (the same
+    values may just be written again, as DistributedDataParallel does) and
+    writes through `.data`, which autograd does not see either.
+    """
+
+    def __init__(self, *modules: nn.Module) -> None:
+        self.modules = modules
+        self.before = self._now()
+
+    def _now(self) -> list[tuple[str, Tensor, int]]:
+        out = []
+        for module in self.modules:
+            for name, p in module.named_parameters():
+                out.append((name, p, 0 if p.is_inference() else p._version))
+            out += [(name, b, 0) for name, b in module.named_buffers()]
+        return out
+
+    # A context manager to run a tile again in. Not a generator: with `retain_graph`,
+    # torch enters it once per backward.
+    def __enter__(self) -> None:
+        """
+        Raise if a tensor was replaced, or a parameter modified.
+        """
+        for old, new in zip_longest(self.before, self._now()):
+            if old is not None and new is not None and old[1] is new[1] and old[2] == new[2]:
+                continue
+            name = (old or new)[0]
+            raise RuntimeError(
+                f"A parameter or buffer of the body ({name!r}) changed between the forward and "
+                f"backward passes. Backward runs the body again, so the gradients would be wrong. "
+                f"Call backward before the optimizer step. torch.func.functional_call puts the "
+                f"original parameters back when it returns; use MaxPool with "
+                f"algorithm='windows' with it."
+            )
+
+    def __exit__(self, *error: object) -> None:
+        pass
+
+
 def _checkpoint_tile(
-    run: Callable[..., tuple[Tensor, ...]], body: nn.Module, x: Tensor, tile: Tile, check: bool
+    run: Callable[..., tuple[Tensor, ...]],
+    body: nn.Module,
+    state: _State,
+    x: Tensor,
+    tile: Tile,
+    check: bool,
 ) -> tuple[Tensor, ...]:
     """
-    `run(x, tile)` under activation checkpointing. With `check`, raise if the
-    body modifies in place a tensor that backward needs.
+    `run(x, tile)` under activation checkpointing. Backward raises if `state`
+    changed. With `check`, raise if the body modifies in place a tensor that
+    backward needs.
     """
+
     # NOTE: bodies draw no random numbers (dropout masks depend only on the
     # call's seed), so the RNG state need not be replayed. Replaying it also fails
     # when compiling the body first touches the device inside the checkpoint.
     # NOTE: one checked tile per call is enough, as all tiles run the same
     # operations. The check keeps the tile's activations until its forward ends.
-    context: Any = (lambda: (_check_in_place(body), nullcontext())) if check else None
-    options = {} if context is None else {"context_fn": context}
-    return checkpoint(run, x, tile, use_reentrant=False, preserve_rng_state=False, **options)
+    def contexts() -> tuple[Any, Any]:  # for the forward, and for running it again
+        return _check_in_place(body) if check else nullcontext(), state
+
+    return checkpoint(
+        run, x, tile, use_reentrant=False, preserve_rng_state=False, context_fn=contexts
+    )
 
 
 @contextmanager
@@ -754,9 +834,10 @@ def _search(
         # `_reduce` keeps partials), not a merge graph per tile.
         # NOTE: no prefetch, as in `_reduce`.
         kept: list[Tensor] = []
+        state = _State(body)
         offset = 0
         for tile in tiles:
-            values, flat = _checkpoint_tile(candidates, body, x, tile, tile is tiles[0])
+            values, flat = _checkpoint_tile(candidates, body, state, x, tile, tile is tiles[0])
             source = offset + torch.arange(values.shape[2], device=device).expand_as(flat)
             offset += values.shape[2]
             kept.append(values)
@@ -824,6 +905,14 @@ def _gather_clamped(x: Tensor, batch: Tensor, starts: Tensor, size: Sequence[int
 _INVALID = 2**62
 
 
+def _check_floating(y: Tensor) -> None:
+    if not y.is_floating_point():
+        raise ValueError(
+            f"Max pooling needs a body with floating-point output, but it outputs {y.dtype}. "
+            f"Convert it at the end of the body, e.g. with `h.float()`."
+        )
+
+
 def _first_max(values: Tensor, valid: Tensor, dim: int) -> tuple[Tensor, Tensor, Tensor]:
     """
     Max over `dim` among valid positions; ties go to the first one.
@@ -865,6 +954,7 @@ def _tile_topk(
         k: Number of winners to keep.
         raster: Raster-order strides over the global output grid, ndim ints.
     """
+    _check_floating(y)
     per_tile = tuple(y.shape[2:])
     # NOTE: within a tile, local raster order agrees with global raster
     # order, so the first maximum and a stable sort break ties correctly.
@@ -956,6 +1046,7 @@ def _tile_bins(
         over the grid. A bin this tile misses holds -inf at a position offset
         by `_INVALID`.
     """
+    _check_floating(y)
     B = y.shape[0]
     ndim = len(bins)
     # Bins are boxes, so the max over a bin is a max over one dim at a time.
@@ -1069,7 +1160,7 @@ def _recompute(
         windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
     windows = Staging(device).move(windows.contiguous())  # one layout for compile
     # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
-    if fill is not None and fill.needed() and (geometry.padded or fill.padded):
+    if fill is not None and (geometry.padded or fill.padded):
         limits = fill.limits.view(B, 1, 1, ndim).expand(B, C_out, K, ndim).reshape(U, ndim)
         windows = fill_beyond(windows, starts, limits, size, fill.value)
     if ends is not None:

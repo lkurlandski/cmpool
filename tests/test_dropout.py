@@ -42,6 +42,13 @@ _DROPOUTS = (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d,
              nn.AlphaDropout, nn.FeatureAlphaDropout)  # fmt: skip
 _WHOLE = 100_000  # a tile size larger than any input here
 
+
+@pytest.fixture(autouse=True)
+def _record_only_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hooks here record masks: leave out the probe that a body with hooks gets."""
+    monkeypatch.setattr("cmpool._tiling.forward_hooks", lambda module: ())
+
+
 ################################################################################
 # Bodies
 ################################################################################
@@ -964,3 +971,10 @@ def test_memory_is_flat_and_syncs_do_not_grow(mode: str, monkeypatch) -> None:
     small, large = peak(200_000), peak(1_600_000)
     assert large / small < 1.1, (small, large)
     assert syncs(200_000) == syncs(40_000)
+
+
+@pytest.mark.parametrize("inplace", [False, True])
+def test_dropout_of_everything(inplace: bool) -> None:
+    body = nn.Sequential(nn.Conv1d(2, 3, 3), nn.Dropout(1.0, inplace=inplace))
+    values = cmpool.MaxPool(body, traced=True, tile_size=10)(torch.randn(2, 2, 40))
+    assert (values == 0).all()

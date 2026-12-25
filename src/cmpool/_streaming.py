@@ -10,7 +10,6 @@ size along the first dim, and a compiled body sees a single input shape.
 
 from __future__ import annotations
 
-import itertools
 import math
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -30,16 +29,19 @@ from cmpool._reductions import ReduceOp
 from cmpool._reductions import finish
 from cmpool._reductions import merge
 from cmpool._reductions import tile_partial
+from cmpool._reference import as_lengths
 from cmpool._tiling import Fill
 from cmpool._tiling import Staging
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
+from cmpool._tiling import check_pad_value
 from cmpool._tiling import pad_short
 from cmpool._tiling import prepare
 from cmpool._tiling import resolve_tile_size
 from cmpool._tiling import run_tile
 from cmpool._tiling import valid_output_counts
 from cmpool.functional import _adaptive_bins
+from cmpool.functional import _check_k
 from cmpool.functional import _check_topk
 from cmpool.functional import _grid
 from cmpool.functional import _merge_bin_winners
@@ -117,7 +119,7 @@ class Stream:
         self.body = body
         self.geometry = geometry
         self.op = op
-        self.k = k
+        self.k = _check_k(k)
         self.strict = strict
         self.traced = traced
         self.pad_value = pad_value
@@ -130,8 +132,8 @@ class Stream:
                 "grid's bins depend on it. Pass lengths to stream()."
             )
         if lengths is not None:
-            # NOTE: a copy, so later changes to the caller's tensor have no effect.
-            lengths = torch.as_tensor(lengths).to(device="cpu", dtype=torch.int64, copy=True)
+            # A copy, so later changes to the caller's tensor have no effect.
+            lengths = as_lengths(lengths)
             if lengths.dim() == 1 and ndim == 1:
                 lengths = lengths.unsqueeze(1)
             if lengths.dim() != 2 or lengths.shape[1] != ndim:
@@ -143,8 +145,9 @@ class Stream:
                 raise ValueError("lengths must be at least 1 in every dim.")
         self._lengths = lengths  # (B, ndim) int64 on CPU
         # The compute device: the body's, else (set by the first chunk) the input's.
-        tensor = next(itertools.chain(body.parameters(), body.buffers()), None)
-        self._device = None if tensor is None else tensor.device
+        modules = [body, op] if isinstance(op, nn.Module) else [body]
+        tensors = (t for m in modules for t in (*m.parameters(), *m.buffers()))
+        self._device = next((t.device for t in tensors), None)
         self._length = 0  # input rows received
         # (B, C_in, rows, *other dims) buffer for the input of the next band of
         # tiles; row 0 is input row `plan.band_start(self._next)`.
@@ -235,6 +238,7 @@ class Stream:
             raise ValueError(
                 f"Expected a chunk of shape (B, C_in, t{dims}), got {tuple(chunk.shape)}."
             )
+        check_pad_value(self.pad_value, chunk.dtype)
         B, rest = chunk.shape[0], tuple(chunk.shape[3:])
         if self._lengths is None:
             shortest = self.geometry.min_size[1:]
@@ -244,7 +248,8 @@ class Stream:
                     f"spatial dim need at least {list(shortest)} positions to have an output "
                     f"position. Pass pad_value to the pool to pad short inputs."
                 )
-            extents = torch.tensor([(_UNKNOWN, *rest)] * B, dtype=torch.int64).view(B, ndim)
+            sizes = [(_UNKNOWN, *rest)] * B
+            extents = torch.tensor(sizes, dtype=torch.int64, device="cpu").view(B, ndim)
         else:
             extents = self._lengths
             if extents.shape[0] != B:
@@ -252,7 +257,7 @@ class Stream:
                     f"Chunk of shape {tuple(chunk.shape)} has {B} samples, but the stream's "
                     f"lengths have {extents.shape[0]}."
                 )
-            if bool((extents[:, 1:] > torch.tensor(rest, dtype=torch.int64)).any()):
+            if bool((extents[:, 1:] > torch.tensor(rest, dtype=torch.int64, device="cpu")).any()):
                 raise ValueError(
                     f"The stream's lengths exceed the chunk's spatial sizes {list(rest)} after "
                     f"the first. Chunks must be whole in those dims."
@@ -327,9 +332,10 @@ class Stream:
             raise ValueError("The stream has received no input. Call update() first.")
         if self._lengths is None:
             size = (self._length, *band.shape[3:])
-            extents = torch.tensor([size] * band.shape[0], dtype=torch.int64).view(-1, len(size))
+            sizes = [size] * band.shape[0]
+            extents = torch.tensor(sizes, dtype=torch.int64, device="cpu").view(-1, len(size))
             layout = self._make_layout(extents, size[1:], band.device)
-        elif self._length < (declared := int(self._lengths[:, 0].max())):
+        elif self._length < (declared := max(self._lengths[:, 0].tolist(), default=0)):
             raise ValueError(
                 f"The stream has received {self._length} of the {declared} input positions along "
                 f"the first spatial dim that its lengths declare. Feed it the rest first."
@@ -349,11 +355,13 @@ class Stream:
             if self.op != "max":
                 return finish(self.op, state, layout.valid_outputs.prod(dim=1))
         values, flat = state
+        if not values.shape[0] and self.k is not None:  # no sample whose size fixed the tiles
+            values, flat = (t.new_empty((0, t.shape[1], self.k)) for t in (values, flat))
         indices = torch.stack(_unravel(flat, plan.num_outputs), dim=-1)  # (B, C_out, K, ndim)
         if self._grid is not None:
             B, C_out = values.shape[:2]
             values = values.view(B, C_out, *self._grid)
-            indices = indices.view(B, C_out, *self._grid, -1)
+            indices = indices.view(B, C_out, *self._grid, indices.shape[-1])
         elif self.k is None:
             values, indices = values.squeeze(2), indices.squeeze(2)
         if return_indices:
@@ -365,13 +373,14 @@ class Stream:
         What to run on the tiles: the body or its traced graph, and the function
         that runs it (compiled or not). Resolved once per `update` or `result`
         call, as the pool does once per forward: the body may change in between.
-        `x` is received input, for the probes that `strict=False` needs.
+        `x` is received input, for the probes that `strict=False` and hooks need.
         """
         # NOTE: `x` may be shorter than the body needs (the stream checks the
         # sizes itself), so any pad_value does here.
         _, device, _, _, graph, dropout = prepare(
-            self.body, x, self.geometry, self.strict, self.traced, None, pad_value=0.0
-        )
+            self.body, x, self.geometry, self.strict, self.traced, None, 0.0,
+            self.op if isinstance(self.op, nn.Module) else None,
+        )  # fmt: skip
         if dropout and self._seed is None:
             self._seed = draw_seed(device)
         target = self.body if graph is None else graph  # see functional._max_pool

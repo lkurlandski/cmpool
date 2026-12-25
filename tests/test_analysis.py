@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import copy
+import gc
 import itertools
 import operator
+import pickle
 import re
+import warnings
+import weakref
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -14,10 +21,12 @@ from hypothesis import strategies as st
 from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
+from torch.nn.utils import prune
 
 import cmpool
 import cmpool.functional
 from cmpool import Geometry
+from cmpool import MaxPool
 from cmpool._analysis import analyze
 from cmpool._analysis import refresh
 from cmpool._geometry import compose
@@ -408,6 +417,31 @@ def test_in_place_operator_on_a_view_attribute_is_seen(op, traced: bool) -> None
     torch.testing.assert_close(values, body(x.clone()).amax(dim=2))
 
 
+@pytest.mark.parametrize("traced", [False, True])
+def test_in_place_layer_with_another_view_is_seen(traced: bool) -> None:
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.c(x)
+        view = h.transpose(1, 2)
+        return self.act(h) + view.transpose(1, 2)
+
+    body = _module(forward, c=nn.Conv1d(3, 3, 3), act=nn.ReLU(inplace=True))
+    with pytest.raises(ValueError, match="modifies a tensor in place, and another view"):
+        analyze(body, traced=traced)
+
+
+@pytest.mark.parametrize("pad", [(1, 2), (0, 1)])
+def test_pad_of_the_last_dim_only(pad: tuple[int, int]) -> None:
+    """`F.pad` takes the last dim first and leaves out the rest."""
+    torch.manual_seed(0)
+    body = _module(
+        lambda s, x: s.d(F.pad(s.c(x), pad)), c=nn.Conv2d(2, 4, 3), d=nn.Conv2d(4, 3, 2)
+    ).double()
+    assert analyze(body, traced=True).geometry == Geometry((4, 4), 1, ((0, 0), pad), (4, 3))
+    x = torch.randn(2, 2, 23, 21, dtype=torch.float64)
+    lengths = torch.tensor([[23, 21], [14, 11]])
+    assert cmpool.verify(cmpool.MaxPool(body, traced=True, tile_size=9), x, lengths=lengths).ok
+
+
 def test_in_place_op_updates_every_name_of_its_target() -> None:
     """`h` below reads 5 inputs after the add, not 1."""
 
@@ -477,6 +511,11 @@ def _write_to_view(self, x: Tensor) -> Tensor:
         (nn.Conv1d(3, 3, 3, padding="same"), "need traced=True"),
         (nn.Sequential(_conv, nn.MaxPool1d(2, ceil_mode=True)), "need traced=True"),
         (_module(lambda s, x: F.pad(s.c(x), (1, 1)), c=_conv), r"F\.pad\) pads its input"),
+        # The dim of these is 0 by default, the batch.
+        (_module(lambda s, x: s.c(x).split(2)[0], c=_conv), "batch"),
+        (_module(lambda s, x: torch.split(s.c(x), 2)[0], c=_conv), "batch"),
+        (_module(lambda s, x: s.c(x).chunk(2)[0], c=_conv), "batch"),
+        (_module(lambda s, x: s.c(x)[:, :, 0], c=_conv), "index|slic"),
         (nn.Sequential(_conv, nn.ConvTranspose1d(3, 3, 2)), "resamples its input"),
         (nn.Sequential(_conv, nn.Upsample(scale_factor=2)), "resamples its input"),
         (nn.Sequential(_conv, nn.ReflectionPad1d(1)), r"copying values .* not support yet"),
@@ -875,8 +914,9 @@ def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
     assert fresh.graph is not None and fresh.graph.get_submodule("body.0") is body[0]
     assert refresh(body, fresh) is fresh
 
-    body[1].forward = lambda x: x * 2
-    assert refresh(body, fresh) is not fresh
+    body[1].forward = lambda x: x * 2  # of a torch layer, which the analysis can't look into
+    with pytest.raises(ValueError, match="has its forward replaced"):
+        refresh(body, fresh)
 
     functional = _module(
         lambda s, x: F.conv1d(x, s.w, padding=1), w=nn.Parameter(torch.zeros(3, 3, 3))
@@ -891,3 +931,219 @@ def test_refresh_notices_replaced_modules_tensors_and_forwards() -> None:
     with torch.no_grad():
         functional.get_parameter("w").add_(1)  # in place: the graph sees it
     assert refresh(functional, fresh) is fresh
+    w = functional.get_parameter("w")
+    functional.forward = lambda x: 2 * F.conv1d(x, w, padding=1)
+    fresh = refresh(functional, fresh)
+    assert fresh.graph is not None
+    torch.testing.assert_close(fresh.graph(x, torch.tensor([[8]])), functional(x))
+
+
+################################################################################
+# Tracing: swapped parameters, inference mode, threads
+################################################################################
+
+
+class _Scaled(nn.Module):
+    """Uses a parameter of its own, not only layers that do."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(4, 4, 3, padding=1, dtype=torch.float64)
+        self.scale = nn.Parameter(torch.randn(4, 1, dtype=torch.float64))
+
+    def forward(self, x):
+        return self.conv(x) * self.scale
+
+
+def test_functional_call_uses_the_parameters_it_is_given():
+    torch.manual_seed(0)
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = _Scaled()
+    pool = MaxPool(body, traced=True, tile_size=8)
+    for _ in range(3):
+        new = {name: torch.randn_like(p) for name, p in body.named_parameters()}
+        got = torch.func.functional_call(pool, {f"body.{k}": v for k, v in new.items()}, (x,))
+        want = torch.func.functional_call(body, new, (x,)).amax(2)
+        torch.testing.assert_close(got, want)
+        torch.testing.assert_close(pool(x), body(x).amax(2))  # its own parameters again
+
+
+def test_pool_made_in_inference_mode_can_train():
+    class Body(_Scaled):
+        def forward(self, x):
+            return super().forward(x) * torch.tensor([[1.0], [2.0], [3.0], [4.0]])
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = Body()
+    with torch.inference_mode():
+        pool = MaxPool(body, traced=True, tile_size=8)
+        pool(x)
+    params = list(body.parameters())
+    got = torch.autograd.grad(pool(x).sum(), params)
+    want = torch.autograd.grad(body(x).amax(2).sum(), params)
+    for a, b in zip(got, want, strict=True):
+        torch.testing.assert_close(a, b)
+
+
+def test_pools_made_and_run_in_several_threads():
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    shared = _Scaled()
+
+    def work(_: int) -> None:
+        for body in (_Scaled(), shared):
+            pool = MaxPool(body, traced=True, tile_size=8)
+            torch.testing.assert_close(pool(x), body(x).amax(2))
+
+    call = nn.Module.__call__
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(work, range(40)))
+    assert nn.Module.__call__ is call  # tracing left nothing behind
+
+
+def test_matmul_with_the_matrix_as_a_keyword():
+    class Body(_Scaled):
+        def forward(self, x):
+            return torch.matmul(self.conv(x).mT, other=self.scale.mT * self.scale).mT
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = Body()
+    pool = MaxPool(body, traced=True, tile_size=8)
+    torch.testing.assert_close(pool(x), body(x).amax(2))
+
+
+def test_linear_with_a_vector_drops_the_last_axis():
+    class Body(_Scaled):
+        def forward(self, x):
+            return F.linear(self.conv(x).mT, self.scale[:, 0]).unsqueeze(1)
+
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    body = Body()
+    pool = MaxPool(body, traced=True, tile_size=8)
+    torch.testing.assert_close(pool(x), body(x).amax(2))
+
+
+@cmpool.local(receptive_field=3)
+class _LocalConv(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(4, 4, 3)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.conv(x)
+
+
+@pytest.mark.parametrize(
+    ("make", "options"),
+    [
+        (lambda: nn.Conv1d(4, 4, 3), {}),
+        (lambda: nn.Conv1d(4, 4, 3, padding=1), {"traced": True}),
+        (lambda: nn.Conv1d(4, 4, 3), {"compile_options": {"backend": "eager"}}),
+        (lambda: nn.Sequential(nn.Conv1d(4, 4, 3)), {"traced": True}),
+        (_LocalConv, {}),
+    ],
+)
+def test_bodies_are_freed(make: Callable[[], nn.Module], options: dict) -> None:
+    body = make()
+    pool = cmpool.MaxPool(body, **options)
+    pool(torch.randn(2, 4, 30)).sum().backward()
+    ref = weakref.ref(body)
+    del body, pool
+    gc.collect()
+    assert ref() is None
+
+
+def test_copies_and_pickles_of_a_body_are_analyzed_anew() -> None:
+    body = nn.Sequential(nn.Conv1d(4, 4, 3))
+    x = torch.randn(2, 4, 30)
+    want = cmpool.MaxPool(body, traced=True)(x)
+    shallow = copy.copy(body)
+    shallow._modules = {"0": nn.Conv1d(4, 4, 5)}
+    assert cmpool.MaxPool(shallow).geometry == Geometry(5)
+    assert cmpool.MaxPool(body).geometry == Geometry(3)
+    for other in (copy.deepcopy(body), pickle.loads(pickle.dumps(body))):
+        assert torch.equal(cmpool.MaxPool(other, traced=True)(x), want)
+    assert list(body.state_dict()) == ["0.weight", "0.bias"]
+
+
+class _OwnConv(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(4, 4, 3))
+
+    def forward(self, x: Tensor) -> Tensor:
+        return F.conv1d(x, self.weight)
+
+
+class _Double(nn.Module):
+    def forward(self, w: Tensor) -> Tensor:
+        return 2 * w
+
+
+def test_parametrized_custom_modules_get_a_clear_error() -> None:
+    def make() -> nn.Module:
+        module = _OwnConv()
+        nn.utils.parametrize.register_parametrization(module, "weight", _Double())
+        return module
+
+    x = torch.randn(2, 4, 30)
+    for body in (make(), nn.Sequential(make(), nn.Conv1d(4, 4, 3))):
+        with pytest.raises(ValueError, match="is not a torch layer, but has a parametrization"):
+            cmpool.MaxPool(body)
+    body = make()
+    with pytest.warns(UserWarning, match="has a parametrization"):
+        pool = cmpool.MaxPool(body, strict=False, geometry=Geometry(3))
+        torch.testing.assert_close(pool(x), body(x).amax(2))
+
+
+@pytest.mark.parametrize("kind", ["weight_norm", "pruning"])
+def test_hooks_that_compute_a_custom_modules_tensor(kind: str) -> None:
+    def make(module: nn.Module) -> nn.Module:
+        if kind == "pruning":
+            return prune.l1_unstructured(module, "weight", amount=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return nn.utils.weight_norm(module)
+
+    x = torch.randn(2, 4, 30)
+    body = make(_OwnConv())
+    torch.testing.assert_close(cmpool.MaxPool(body)(x), body(x).amax(2))
+    with pytest.raises(ValueError, match="has the older"):
+        cmpool.MaxPool(make(_OwnConv()), traced=True)
+    body = nn.Sequential(make(nn.Conv1d(4, 4, 3)))
+    torch.testing.assert_close(cmpool.MaxPool(body, traced=True)(x), body(x).amax(2))
+
+
+def test_attribute_changes_are_noticed_every_time() -> None:
+    """Python often gives a new object the id of the one it replaces."""
+
+    class Caches(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv1d(4, 4, 3)
+            self.last: object = object()
+
+        def forward(self, x: Tensor) -> Tensor:
+            self.last = None  # frees the old one
+            self.last = object()
+            return self.conv(x)
+
+    for _ in range(20):
+        with pytest.raises(ValueError, match="changes its attribute 'last'"):
+            cmpool.MaxPool(Caches(), traced=True)
+
+
+def test_a_forward_replaced_twice_is_noticed_every_time() -> None:
+    class Scale(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x
+
+    x = torch.randn(2, 4, 30)
+    for _ in range(20):
+        scale: Any = Scale()
+        body = nn.Sequential(nn.Conv1d(4, 4, 3), scale)
+        scale.forward = lambda x: 2 * x
+        pool = cmpool.MaxPool(body, traced=True)
+        pool(x)
+        del scale.forward
+        scale.forward = lambda x: 3 * x
+        torch.testing.assert_close(pool(x), body(x).amax(2))

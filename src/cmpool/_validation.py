@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "VerifyReport",
+    "forget_probes",
+    "forward_hooks",
     "probe",
     "verify",
 ]
@@ -49,8 +51,22 @@ _PROBE_TRIALS = 3
 # Differences up to this fraction of the largest output count as equal (TF32, reordering).
 _PROBE_RTOL = 1e-3
 
-# body -> (geometry, input dtype, device) combinations that passed the probes.
+# body -> (geometry, input dtype, device, traced, hooks) combinations that passed the probes.
 _PROBED: weakref.WeakKeyDictionary[nn.Module, set[tuple]] = weakref.WeakKeyDictionary()
+
+
+def forward_hooks(module: nn.Module) -> tuple[int, ...]:
+    """
+    The ids of the module's own forward and forward pre-hooks (torch never reuses one).
+    """
+    return (*module._forward_hooks, *module._forward_pre_hooks)
+
+
+def forget_probes(body: nn.Module) -> None:
+    """
+    Probe `body` again on its next input: it may have changed.
+    """
+    _PROBED.pop(body, None)
 
 
 def probe(
@@ -72,7 +88,7 @@ def probe(
     gives the same outputs as the full crop (tiling, shift equivariance).
     Perturbations copy values from other positions, so token inputs stay
     valid. Probes are evidence, not proof: data-dependent behavior can pass
-    them. Passing results are cached per (body, geometry, dtype, device).
+    them. Passing results are cached per (body, geometry, dtype, device, hooks).
 
     Args:
         body: The body, in the mode it will be pooled in.
@@ -84,17 +100,21 @@ def probe(
 
     Returns:
         True if the probes ran (or passed before), False if `x` is smaller
-        than `geometry.min_size` in some dim, so nothing was checked.
+        than `geometry.min_size` in some dim or has no samples, so nothing was
+        checked.
 
     Raises:
         ValueError: If a probe fails, naming the probe and what it saw.
     """
     spatial = tuple(x.shape[2:])
-    if len(spatial) != geometry.ndim or any(
-        n < m for n, m in zip(spatial, geometry.min_size, strict=True)
+    if (
+        x.shape[0] == 0
+        or len(spatial) != geometry.ndim
+        or any(n < m for n, m in zip(spatial, geometry.min_size, strict=True))
     ):
         return False
-    key = (geometry, x.dtype, device, graph is not None)
+    hooks = tuple(hook for module in body.modules() for hook in forward_hooks(module))
+    key = (geometry, x.dtype, device, graph is not None, hooks)
     passed = _PROBED.setdefault(body, set())
     if key in passed:
         return True
@@ -108,6 +128,7 @@ def probe(
 
     def run(t: Tensor, start: Sequence[int] = (0,) * geometry.ndim) -> Tensor:
         """The body on `t`, which begins at position `start` of the crop."""
+        t = t.clone()  # the body may write to its input, which can be the user's tensor
         if graph is None:
             return body(t)
         rows = torch.arange(t.shape[0], device=device)
@@ -153,8 +174,8 @@ def _run_probes(
 
     for _ in range(_PROBE_TRIALS):
         # Receptive field: change one input position (copy values from another).
-        position = [int(torch.randint(n, (), generator=generator)) for n in size]
-        source = [int(torch.randint(n, (), generator=generator)) for n in size]
+        position = [_randint(0, n, generator) for n in size]
+        source = [_randint(0, n, generator) for n in size]
         perturbed = x.clone()
         perturbed[(..., *position)] = x[(..., *source)]
         changed = differ(body(perturbed), y).flatten(0, 1).any(dim=0)  # (*num_outputs)
@@ -171,9 +192,8 @@ def _run_probes(
 
         # Tiling: a slice of the input (as the pool cuts tiles, `input_slice`)
         # gives the matching outputs of the full input.
-        start = [int(torch.randint(n, (), generator=generator)) for n in num_outputs]
-        stop = [int(torch.randint(a + 1, n + 1, (), generator=generator))
-                for a, n in zip(start, num_outputs, strict=True)]  # fmt: skip
+        start = [_randint(0, n, generator) for n in num_outputs]
+        stop = [_randint(a + 1, n + 1, generator) for a, n in zip(start, num_outputs, strict=True)]
         # An output reading only padding has an empty hull, maybe past the end:
         # take at least min_size of real input, starting on the stride grid.
         ranges = []
@@ -195,6 +215,10 @@ def _run_probes(
             )
 
 
+def _randint(low: int, high: int, generator: torch.Generator) -> int:
+    return int(torch.randint(low, high, (), generator=generator, device="cpu"))
+
+
 def _shifted(x: Tensor) -> Tensor:
     """
     A different but valid input: `x` rolled by one position in every spatial dim.
@@ -214,7 +238,8 @@ class VerifyReport:
 
     Attributes:
         ok: Values and gradients are within tolerance and all winners agree.
-        max_value_err: Largest absolute difference of the pooled values.
+        max_value_err: Largest absolute difference of the pooled values (inf where
+            only one is NaN or infinite).
         index_mismatches: Number of winners (b, c[, j]) whose position differs
             (always 0 for a `Reduce`).
         max_grad_err: Largest absolute difference over all compared gradients.
@@ -246,7 +271,8 @@ def verify(
     the inputs it is given, and in the body's current mode. With active dropout,
     the reference uses the masks of the pool's call and runs the traced graph, so
     verify in eval mode too, where it runs the body's own `forward`. Tolerances are
-    elementwise, `|a - b| <= atol + rtol * |b|`. With TF32 or reduced
+    elementwise, `|a - b| <= atol + rtol * |b|`; equal infinities agree, and so do
+    NaNs. With TF32 or reduced
     precision, loosen them and expect a few index mismatches between
     near-equal values. With a `process_group`, every rank must make the call; gradients
     are averaged over the ranks first.
@@ -260,9 +286,14 @@ def verify(
 
     Returns:
         A `VerifyReport`. Does not touch any `.grad`.
+
+    Raises:
+        ValueError: If `x` has no samples.
     """
     from cmpool._modules import Reduce  # NOTE: local, as modules imports this module.
 
+    if x.shape[0] == 0:
+        raise ValueError(f"verify needs at least one sample, got input of shape {tuple(x.shape)}.")
     mismatches = 0
     state = torch.get_rng_state()
     if isinstance(pool, Reduce):
@@ -286,7 +317,7 @@ def verify(
     if x.requires_grad:
         inputs.append(x)
     generator = torch.Generator().manual_seed(0)
-    weights = torch.randn(values.shape, generator=generator, dtype=torch.float64)
+    weights = torch.randn(values.shape, generator=generator, dtype=torch.float64, device="cpu")
     grads = _grads(values, weights, inputs)
     if resolve_group(pool.process_group) is not None:
         size = dist.get_world_size(pool.process_group)
@@ -357,6 +388,8 @@ def _grads(values: Tensor, weights: Tensor, inputs: list[Tensor]) -> list[Tensor
 def _compare(a: Tensor, b: Tensor, atol: float, rtol: float) -> tuple[bool, float]:
     a = a.detach().double().cpu()
     b = b.detach().double().cpu()
-    diff = (a - b).abs()
-    ok = bool((diff <= atol + rtol * b.abs()).all())
+    same = (a == b) | (a.isnan() & b.isnan())  # inf - inf is NaN
+    diff = (a - b).abs().masked_fill(same, 0.0).nan_to_num(nan=torch.inf, posinf=torch.inf)
+    # NOTE: not `diff <= atol + rtol * |b|`, which any finite `a` passes where b is infinite.
+    ok = bool(torch.isclose(a, b, rtol=rtol, atol=atol, equal_nan=True).all())
     return ok, float(diff.max()) if diff.numel() else 0.0

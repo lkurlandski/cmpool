@@ -13,12 +13,14 @@ from torch import nn
 
 from cmpool import functional
 from cmpool._analysis import analyze
+from cmpool._analysis import forget
 from cmpool._analysis import refresh
 from cmpool._geometry import Geometry
 from cmpool._reductions import ReduceOp
 from cmpool._reductions import check_op
 from cmpool._streaming import Stream
 from cmpool._tiling import compute_device
+from cmpool._validation import forget_probes
 from cmpool._validation import probe
 from cmpool.functional import Algorithm
 
@@ -39,10 +41,12 @@ class MaxPool(nn.Module):
 
     Args:
         body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.
-            Analyzed once, here: NOT DETECTED are changes made to it later
-            (a replaced layer, a Python attribute `forward` branches on,
-            including `self.training` with traced=False). Make a new pool
-            after changing the body. See `cmpool.functional.max_pool`.
+            Analyzed here, every time a pool is made: NOT DETECTED are changes
+            made to it later (a layer's settings, a layer replaced inside a
+            `@cmpool.local` module or with strict=False, a Python
+            attribute `forward` branches on, including `self.training` with
+            traced=False). Make a new pool after changing the body. See
+            `cmpool.functional.max_pool`.
         geometry: Receptive field and stride of `body`. None infers them by
             static analysis, which runs here and raises if the body cannot be
             proven valid. If given, they must match the inferred ones.
@@ -60,7 +64,7 @@ class MaxPool(nn.Module):
         output_size: None for global pooling, or the adaptive grid size, an
             int or one int per spatial dim. Cannot be combined with `k`.
         pad_value: Pad samples too short to have an output position with this
-            value. If None, such samples raise.
+            value, which the input's dtype must be able to hold. If None, such samples raise.
         tile_size: Tile size in input elements per spatial dim. None picks a
             default.
         compile_options: None (compile the body when the caller is
@@ -99,7 +103,7 @@ class MaxPool(nn.Module):
     ) -> None:
         super().__init__()
         self.body = body
-        self.geometry = analyze(body, geometry=geometry, strict=strict, traced=traced).geometry
+        self.geometry = _analyze_again(body, geometry, strict, traced)
         self.strict = strict
         self.traced = traced
         self.k = k
@@ -192,8 +196,8 @@ class MaxPool(nn.Module):
 
         Useful in tests, and the only check of `@cmpool.local` declarations
         and of random tensors made from constants.
-        With `strict=False` the probes also run by themselves on the first
-        forward. Probes are evidence, not proof: behavior that depends on the
+        With `strict=False` or forward hooks the probes also run by themselves
+        on the first forward. Probes are evidence, not proof: behavior that depends on the
         data can pass them; `cmpool.verify` compares against the reference.
 
         Args:
@@ -218,7 +222,7 @@ class Reduce(nn.Module):
     """
     Dense reduction (sum, mean, logsumexp or attention pooling) over `body` in
     near-constant memory. See `cmpool.functional.reduce`, including what it
-    cannot detect (parameters changed between forward and backward).
+    cannot detect.
 
     Args:
         body: Valid body (see `cmpool.functional.max_pool`); registered as a submodule.
@@ -246,7 +250,7 @@ class Reduce(nn.Module):
         check_op(op)
         self.body = body
         self.op = op
-        self.geometry = analyze(body, geometry=geometry, strict=strict, traced=traced).geometry
+        self.geometry = _analyze_again(body, geometry, strict, traced)
         self.strict = strict
         self.traced = traced
         self.pad_value = pad_value
@@ -301,7 +305,8 @@ class Reduce(nn.Module):
         """
         Run the empirical probes on `x` now. See `cmpool.MaxPool.check`.
         """
-        _check(self.body, self.geometry, x, self.traced)
+        op = self.op if isinstance(self.op, nn.Module) else None
+        _check(self.body, self.geometry, x, self.traced, op)
 
     def extra_repr(self) -> str:
         op = f"op={self.op!r}, " if isinstance(self.op, str) else ""  # else a listed submodule
@@ -309,6 +314,19 @@ class Reduce(nn.Module):
             f"{op}geometry={self.geometry}, pad_value={self.pad_value}, tile_size={self.tile_size}"
             + (", traced=True" if self.traced else "")
         )
+
+
+def _analyze_again(
+    body: nn.Module, geometry: Geometry | None, strict: bool, traced: bool
+) -> Geometry:
+    """
+    The geometry of a new pool's body. The body may have changed since an earlier
+    pool or call analyzed or probed it, so nothing cached is used.
+    """
+    if isinstance(body, nn.Module):  # else `analyze` raises
+        forget(body)
+        forget_probes(body)
+    return analyze(body, geometry=geometry, strict=strict, traced=traced).geometry
 
 
 def _check_no_group(process_group: ProcessGroup | None) -> None:
@@ -319,13 +337,15 @@ def _check_no_group(process_group: ProcessGroup | None) -> None:
         )
 
 
-def _check(body: nn.Module, geometry: Geometry, x: Tensor, traced: bool) -> None:
-    device = compute_device(body, x)
+def _check(
+    body: nn.Module, geometry: Geometry, x: Tensor, traced: bool, op: nn.Module | None = None
+) -> None:
+    device = compute_device(body, x, op)
     graph = None
     if traced:  # probe what the pool runs: the traced graph, refreshed as in a forward
         graph = refresh(body, analyze(body, ndim=geometry.ndim, traced=True)).graph
     if not probe(body, geometry, x, device=device, graph=graph):
         raise ValueError(
-            f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least "
-            f"{list(geometry.min_size)} positions per spatial dim."
+            f"Input of shape {tuple(x.shape)} is too small to probe: it needs at least one "
+            f"sample and {list(geometry.min_size)} positions per spatial dim."
         )

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+from torch import Tensor
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
@@ -13,6 +17,7 @@ from cmpool import AttentionPool
 from cmpool import Geometry
 from cmpool import MaxPool
 from cmpool import Reduce
+from cmpool import verify
 from cmpool.functional import max_pool
 from cmpool.functional import reduce
 
@@ -162,3 +167,139 @@ def test_ddp_gradients_match_single_process(tmp_path, attention) -> None:
     model(*_batch()).backward()
     for g, rg in zip(torch.load(out_file), [p.grad for p in model.parameters()], strict=True):
         torch.testing.assert_close(g, rg)
+
+
+def test_default_device_does_not_matter():
+    """`torch.set_default_device("cuda")` is common; "meta" fails wherever a device is missing."""
+    body = nn.Sequential(nn.Conv1d(4, 4, 3, padding=1), nn.Dropout(0.3)).double()
+    x = torch.randn(2, 4, 40, dtype=torch.float64)
+    lengths = torch.tensor([20, 40])
+    pool = MaxPool(body, traced=True, tile_size=8, pad_value=0.0)
+
+    def calls():
+        yield pool(x, lengths=lengths)
+        yield MaxPool(body, traced=True, tile_size=8, algorithm="tiles", k=2)(x)
+        yield MaxPool(body, traced=True, tile_size=8, output_size=3)(x, lengths=lengths)
+        yield Reduce(body, traced=True, tile_size=8)(x, lengths=lengths)
+        for sizes in (None, lengths):
+            stream = pool.stream(lengths=sizes)
+            stream.update(x)
+            yield stream.result()
+        pool.check(x)
+        assert verify(pool, x, lengths=lengths).ok
+
+    torch.manual_seed(0)
+    want = list(calls())
+    torch.manual_seed(0)
+    torch.set_default_device("meta")
+    try:
+        got = list(calls())
+    finally:
+        torch.set_default_device(None)
+    for a, b in zip(got, want, strict=True):
+        assert torch.equal(a, b)
+
+
+################################################################################
+# A new pool after changing the body
+################################################################################
+
+
+class _Changeable(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(4, 6, 3, dtype=torch.float64)
+        self.act: nn.Module = nn.LeakyReLU()
+        self.last = nn.Conv1d(6, 5, 3, dtype=torch.float64)
+        self.scale = 1.0
+        self.squash = False
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.last(self.act(self.conv(x))) * self.scale
+        return h.tanh() if self.squash else h
+
+
+def _dilate_and_pad(body: _Changeable) -> None:
+    body.last.dilation, body.last.padding = (2,), (1,)  # the output keeps its size
+
+
+@pytest.mark.parametrize("make", [MaxPool, Reduce])
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda b: setattr(b, "last", nn.Conv1d(6, 5, 5, dtype=torch.float64)), None),
+        (lambda b: setattr(b.last, "stride", (2,)), None),
+        (lambda b: setattr(b, "scale", 3.0), None),
+        (lambda b: setattr(b, "squash", True), None),
+        (_dilate_and_pad, "pads its input"),
+        (lambda b: setattr(b, "act", nn.GroupNorm(1, 6, dtype=torch.float64)), "normalizes"),
+        (lambda b: setattr(b.act, "forward", lambda x: x - x.mean(2, True)), "forward replaced"),
+        (lambda b: setattr(b, "act", nn.BatchNorm1d(6, dtype=torch.float64)), "train mode"),
+    ],
+)
+def test_new_pool_analyzes_a_changed_body_again(
+    make: Any, traced: bool, change: Callable[[_Changeable], None], error: str | None
+) -> None:
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    body = _Changeable()
+    make(body, traced=traced, tile_size=12)(x)
+    change(body)
+    if error is not None and not (traced and error == "pads its input"):
+        with pytest.raises(ValueError, match=error):
+            make(body, traced=traced, tile_size=12)(x)
+        return
+    got = make(body, traced=traced, tile_size=12)(x)
+    want = body(x)
+    torch.testing.assert_close(got, want.amax(2) if make is MaxPool else want.mean(2))
+
+
+@pytest.mark.parametrize("make", [MaxPool, Reduce])
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda b: setattr(b, "act", nn.Tanh()), None),
+        (lambda b: setattr(b, "last", nn.Conv1d(6, 5, 3, dtype=torch.float64)), None),
+        (lambda b: setattr(b, "last", nn.Conv1d(6, 5, 5, dtype=torch.float64)), "eometry"),
+        (lambda b: setattr(b, "act", nn.GroupNorm(1, 6, dtype=torch.float64)), "normalizes"),
+        (lambda b: setattr(b.act, "forward", lambda x: x - x.mean(2, True)), "forward replaced"),
+        (lambda b: setattr(b, "act", nn.BatchNorm1d(6, dtype=torch.float64)), "train mode"),
+    ],
+)
+def test_old_pool_notices_replaced_layers(
+    make: Any, traced: bool, change: Callable[[_Changeable], None], error: str | None
+) -> None:
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+    body = _Changeable()
+    pool = make(body, traced=traced, tile_size=12)
+    pool(x)
+    change(body)
+    if error is not None:
+        for _ in range(2):  # the error is not forgotten
+            with pytest.raises(ValueError, match=error):
+                pool(x)
+        return
+    want = body(x)
+    torch.testing.assert_close(pool(x), want.amax(2) if make is MaxPool else want.mean(2))
+
+
+def test_new_pool_probes_a_changed_body_again() -> None:
+    class Body(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv1d(4, 6, 3)
+            self.center = False
+
+        def forward(self, x: Tensor) -> Tensor:
+            y = self.conv(x).reshape(x.shape[0], 6, -1)
+            return y - y.mean(2, keepdim=True) if self.center else y
+
+    x = torch.randn(2, 4, 60)
+    body = Body()
+    with pytest.warns(UserWarning, match="could not prove"):
+        MaxPool(body, strict=False, geometry=Geometry(3))(x)
+        body.center = True
+        pool = MaxPool(body, strict=False, geometry=Geometry(3))
+        with pytest.raises(ValueError, match="Probe failed"):
+            pool(x)

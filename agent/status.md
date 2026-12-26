@@ -4,10 +4,9 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Now (2026-12-25): 0.5.0 released (PyPI, GitHub, documentation site)
 
-- The maintainer (2026-12-26) wants to keep torch 2.14 and to document which versions work, instead
-  of dropping old ones (against D26). The grid was run: `agent/experiments/versions/versions.md`.
-  To decide: the minimum (2.11 with `older-torch.patch` there, after GPU tests, or 2.14), and
-  whether to publish a table of tested versions rather than percentages.
+- 2026-12-26: 0.5.1 supports torch 2.11 and later (D109), fixes ragged uint16-uint64 input there, and
+  lists the tested versions. The maintainer said to release it. All 30 combinations of torch 2.11-2.16
+  and Python 3.10-3.15 pass on the CPU; GPU tests on each torch version are required first.
 - Checks on 2026-12-25, on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10: CPU and slow
   tests, single-GPU tests, thorough profile. Also the two-GPU (NCCL) tests
   on torch 2.15, the guard and the docs build.

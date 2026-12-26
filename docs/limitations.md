@@ -101,6 +101,20 @@ These danger zones encompass behavior that can produce incorrect results.
 With a `process_group`, bodies wrapped in `FullyShardedDataParallel` aren't supported. Neither are
 second-order gradients, except for `cmpool.MaxPool` with `algorithm="windows"`.
 
+## Supported Versions
+
+We tested `cmpool` with each of these combinations.
+
+| PyTorch | Python | Known issues |
+|---|---|---|
+| 2.15, 2.16 | 3.11 to 3.15 | |
+| 2.14 | 3.10 to 3.14 | |
+| 2.11, 2.12, 2.13 | 3.10 to 3.14 | Processes that use `DistributedDataParallel` with the `gloo` (CPU) backend sometimes hang when they end. This is a bug in PyTorch and also happens without `cmpool`. |
+
+We ran the CPU tests with every combination, and the GPU tests with one Python version for each
+PyTorch version. PyTorch 2.10 and older aren't supported: under autocast, the body can get no
+gradients.
+
 ## Streaming
 
 - Chunks are pieces of the first spatial dimension, e.g., rows of an image. Streaming along another

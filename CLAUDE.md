@@ -105,7 +105,7 @@ uv run --group docs sphinx-build -W docs docs/_build   # documentation site
 
 ## Conventions
 
-- Python >= 3.10; support only the two most recent torch minor releases (D26).
+- Python >= 3.10, torch >= 2.11; keep supporting a torch version while the tests pass (D109).
 - Channels-first tensors `(B, C, *spatial)` always (D18).
 - `torch.compile` (D25) and autocast (D41) are first-class. No data-dependent shapes or `.item()`
   in hot paths without a reason.

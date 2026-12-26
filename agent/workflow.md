@@ -97,19 +97,20 @@ When asked to work unattended (e.g. overnight):
 
 ## Oldest supported versions
 
-Before a release, run the suite on the oldest pair D26 promises, in a throwaway venv outside the
+Before a release, run the suite on the oldest pair we support (D109), in a throwaway venv outside the
 project (the lock stays on the newest torch):
 
 ```
 uv venv --python 3.10 /scratch/$USER/cmpool-oldest
-uv pip install --python /scratch/$USER/cmpool-oldest/bin/python -e . 'torch==2.14.*' \
+uv pip install --python /scratch/$USER/cmpool-oldest/bin/python -e . 'torch==2.11.*' \
     pytest hypothesis numpy
 HYPOTHESIS_PROFILE=thorough OMP_NUM_THREADS=16 CUDA_VISIBLE_DEVICES=0 \
     /scratch/$USER/cmpool-oldest/bin/python -m pytest -q -m ""
 uv run ty check --python-version 3.10 src tests
 ```
 
-Delete the venv afterwards.
+Delete the venv afterwards. `agent/experiments/versions/grid.sh` runs the CPU suite on any pair; rerun
+the grid, and update the table in `docs/limitations.md`, when a new torch comes out.
 
 ## Token efficiency
 

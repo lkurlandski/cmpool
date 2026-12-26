@@ -1,10 +1,13 @@
 # Which Python and torch versions work (2026-12-26)
 
+**0.5.1 passes all 30 combinations of torch 2.11-2.16 and Python 3.10-3.15 that exist**
+(`results-0.5.1.tsv`; it skips the test that can hang on torch before 2.14). The rest is about 0.5.0.
+
 cmpool 0.5.0, CPU suite with the slow tests (2,658 tests), CPU builds of torch. Raw numbers in
 `results.tsv`; `grid.sh PY TORCH CORES N` runs one combination from a copy of the repository in
 `/scratch/$USER/cmpool-grid/src`.
 
-| torch | Python | 0.5.0 as released | With `older-torch.patch` |
+| torch | Python | 0.5.0 as released | With the fix, now in 0.5.1 |
 |---|---|---|---|
 | 2.16, 2.15 | 3.11-3.15 | all pass | |
 | 2.14 | 3.10-3.14 | all pass | |
@@ -18,7 +21,7 @@ cmpool 0.5.0, CPU suite with the slow tests (2,658 tests), CPU builds of torch. 
 - **2.11 is the lowest torch worth supporting.** On 2.10 and older, weights used under `no_grad` in
   autocast get no gradient afterwards (torch's autocast cache, also without cmpool). "windows" does
   exactly this, so the body would silently not train if a trainable layer follows the pool.
-- 2.11 and 2.12: ragged uint16, uint32 and uint64 input raises NotImplementedError. The patch fixes
+- 2.11 and 2.12: ragged uint16, uint32 and uint64 input raises NotImplementedError. 0.5.1 fixes
   it. The other failure is torch's: no backward for `logaddexp` with a bool tensor (up to 2.13).
 - 2.11 to 2.13: processes with a `gloo` (CPU) process group and DistributedDataParallel sometimes
   hang when they end. Torch's: on 2.13, 53 of 480 runs without cmpool hung, 29 of 480 with it. On

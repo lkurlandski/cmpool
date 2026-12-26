@@ -599,3 +599,9 @@ review.
   errors would become silent). Cost: 22 us per call for 10 layers, 0.5 ms for 300; a replaced
   `forward` of a torch layer always raises, even if it is local. Not noticed: settings, flags, and
   layers inside `@cmpool.local` modules or with `strict=False`.
+- **D109** (Accepted, the maintainer, 2026-12-26; supersedes D26): support every torch version whose
+  tests pass, now 2.11 and later, on Python 3.10 and later. The docs list the tested combinations and
+  their known issues, not percentages; CI runs the oldest and the newest torch. *Why:* users who need
+  an older torch shouldn't be turned away while the code works. 2.10 is out although 99.7% of the
+  tests pass: under autocast the body can silently get no gradients. Results:
+  `agent/experiments/versions/versions.md`.

@@ -12,16 +12,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # The two supported torch releases; the older one runs on the oldest Python.
+        # The oldest and newest supported torch, and every Python.
         include:
-          - { python: "3.10", torch: "2.14" }
-          - { python: "3.11", torch: "2.15" }
-          - { python: "3.12", torch: "2.15" }
-          - { python: "3.13", torch: "2.15" }
-          - { python: "3.14", torch: "2.15" }
+          - { python: "3.10", torch: "2.11" }
+          - { python: "3.14", torch: "2.11" }
+          - { python: "3.11", torch: "2.16" }
+          - { python: "3.12", torch: "2.16" }
+          - { python: "3.13", torch: "2.16" }
+          - { python: "3.14", torch: "2.16" }
+          - { python: "3.15", torch: "2.16" }
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:

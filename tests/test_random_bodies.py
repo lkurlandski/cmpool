@@ -557,7 +557,7 @@ def test_random_body_is_rejected_or_matches_reference(
         sum_grads, max_grads = _grads(body, x, want_sum), _grads(body, x, want_max)
         tied = _tied(body, x.detach(), lengths)
     except RuntimeError as error:  # torch rejects some in-place ops under autograd
-        known = re.search("modified|derivative", str(error))
+        known = re.search("modified|derivative|with a bool tensor", str(error))
         assert known or isinstance(error, NotImplementedError)
         return
     if not want_sum.isfinite().all():

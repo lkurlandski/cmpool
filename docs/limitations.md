@@ -101,6 +101,19 @@ These danger zones encompass behavior that can produce incorrect results.
 With a `process_group`, bodies wrapped in `FullyShardedDataParallel` aren't supported. Neither are
 second-order gradients, except for `cmpool.MaxPool` with `algorithm="windows"`.
 
+## Supported Versions
+
+All tests pass with each of these combinations.
+
+| PyTorch | Python |
+|---|---|
+| 2.16 | 3.11, 3.12, 3.13, 3.14, 3.15 |
+| 2.15 | 3.11, 3.12, 3.13, 3.14, 3.15 |
+| 2.14 | 3.10, 3.11, 3.12, 3.13, 3.14 |
+
+We ran the CPU tests with every combination, and the GPU tests with one Python version for each
+PyTorch version. PyTorch 2.13 and older aren't supported, because some of our tests fail there.
+
 ## Streaming
 
 - Chunks are pieces of the first spatial dimension, e.g., rows of an image. Streaming along another

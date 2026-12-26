@@ -159,10 +159,6 @@ def _ddp_worker(rank: int, world_size: int, init_file: str, out_file: str, atten
         dist.destroy_process_group()
 
 
-@pytest.mark.skipif(
-    tuple(map(int, torch.__version__.split(".")[:2])) < (2, 14),
-    reason="torch's gloo backend can hang when a process ends",
-)
 @pytest.mark.parametrize("attention", [False, True], ids=["max_pool", "attention_reduce"])
 def test_ddp_gradients_match_single_process(tmp_path, attention) -> None:
     out_file = str(tmp_path / "grads.pt")

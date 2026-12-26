@@ -399,23 +399,16 @@ def _tile_input(x: Tensor, tile: Tile) -> Tensor:
     return x[(slice(None), slice(None), *map(slice, tile.in_start, _tile_stop(x, tile)))]
 
 
-_SIGNED = {torch.uint16: torch.int16, torch.uint32: torch.int32, torch.uint64: torch.int64}
-
-
 def fill_beyond(
     x: Tensor, starts: Tensor | Sequence[int], limits: Tensor, shape: Sequence[int], value: float
 ) -> Tensor:
     """
     `x` (U, C, *shape) with the positions `beyond` marks set to `value`.
 
-    NOTE: torch before 2.13 cannot fill uint16, uint32 and uint64, but the same bits as signed.
+    NOTE: torch.where, not masked_fill, which torch lacks for uint16, uint32 and uint64.
     """
     mask = beyond(starts, limits, shape).unsqueeze(1)
-    fill = x.new_full((), value)
-    signed = _SIGNED.get(x.dtype)
-    if signed is not None:
-        return torch.where(mask, fill.view(signed), x.view(signed)).view(x.dtype)
-    return torch.where(mask, fill, x)
+    return torch.where(mask, x.new_full((), value), x)
 
 
 def beyond(starts: Tensor | Sequence[int], limits: Tensor, shape: Sequence[int]) -> Tensor:

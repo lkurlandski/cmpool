@@ -102,7 +102,7 @@ project (the lock stays on the newest torch):
 
 ```
 uv venv --python 3.10 /scratch/$USER/cmpool-oldest
-uv pip install --python /scratch/$USER/cmpool-oldest/bin/python -e . 'torch==2.11.*' \
+uv pip install --python /scratch/$USER/cmpool-oldest/bin/python -e . 'torch==2.14.*' \
     pytest hypothesis numpy
 HYPOTHESIS_PROFILE=thorough OMP_NUM_THREADS=16 CUDA_VISIBLE_DEVICES=0 \
     /scratch/$USER/cmpool-oldest/bin/python -m pytest -q -m ""

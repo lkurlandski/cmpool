@@ -48,7 +48,7 @@ on real 1D, 2D, and 3D processing tasks.
 
 ## Install
 
-`cmpool` works with PyTorch 2.11 or later and Python 3.10 or later
+`cmpool` works with PyTorch 2.14 or later and Python 3.10 or later
 ([tested versions](https://lukekurlandski.com/cmpool/limitations.html#supported-versions)).
 
 ```

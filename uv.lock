@@ -256,7 +256,7 @@ docs = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torch", specifier = ">=2.11" }]
+requires-dist = [{ name = "torch", specifier = ">=2.14" }]
 
 [package.metadata.requires-dev]
 demos = [

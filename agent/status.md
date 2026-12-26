@@ -4,7 +4,9 @@ Updated at the end of every work chunk. Keep it short.
 
 ## Now (2026-12-25): 0.5.0 released (PyPI, GitHub, documentation site)
 
-- Next: nothing decided.
+- Next: torch 2.16 is out. By D26, 2.15 and 2.16 are now the supported versions, so the lock, the
+  minimum version (`torch>=2.14`) and CI need an update; not done, ask first. The 0.5.0 wheel passes
+  the CPU, slow and single-GPU tests on torch 2.16 / Python 3.13 (two-GPU tests not run there).
 - Checks on 2026-12-25, on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10: CPU and slow
   tests, single-GPU tests, thorough profile. Also the two-GPU (NCCL) tests
   on torch 2.15, the guard and the docs build.

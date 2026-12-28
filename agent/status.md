@@ -2,11 +2,16 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-26): 0.5.1 released (PyPI, GitHub, documentation site)
+## Now (2026-12-28): torch 2.11 and later supported on `dev`, not released
+
+- The minimum is torch 2.11 again (D110). The failing GPU tests came from a bug in torch 2.11 and
+  2.12 (`agent/experiments/versions/versions.md`); the tests turn torch's compile cache off there.
+- Next: release as 0.5.2, if the maintainer agrees. Ask before pushing.
+
+## Before (2026-12-26): 0.5.1 released (PyPI, GitHub, documentation site)
 
 - 0.5.1 lists the tested versions (torch 2.14-2.16, Python 3.10-3.15) and is otherwise the same code
-  as 0.5.0 (D109). 2.11 was tried as the minimum and failed GPU tests; 2.13 might work, but its GPU
-  tests have not been run (`agent/experiments/versions/versions.md`).
+  as 0.5.0 (D109). 2.11 was tried as the minimum and failed GPU tests.
 - 0.5.0 was released on 2026-12-26: silent bugs fixed, stricter errors.
 - Checks on 2026-12-25, on torch 2.15 / Python 3.13 and torch 2.14 / Python 3.10: CPU and slow
   tests, single-GPU tests, thorough profile. Also the two-GPU (NCCL) tests

@@ -604,3 +604,8 @@ review.
   tested combinations, not percentages; CI runs the oldest and the newest torch. *Why:* users who
   need an older torch shouldn't be turned away while the code works. 2.11 was tried as the minimum,
   but GPU tests fail there. Results: `agent/experiments/versions/versions.md`.
+- **D110** (Accepted, the maintainer, 2026-12-28; amends D109): the minimum is torch 2.11. A failure
+  that plain torch shows as well doesn't rule a version out: the tests work around it and the docs
+  list it. *Why:* cmpool wraps torch and doesn't define its behavior. 2.10 stays out, although its
+  bug is torch's, too: "windows" always runs into it under autocast, and the body silently doesn't
+  train.

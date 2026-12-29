@@ -114,8 +114,11 @@ each), 841-842 (bf16 autocast); on one GPU 813, 831 (dropout), 832 (inductor, 4)
 random bodies 822-825 (10,000 each); `fuzz_ties` 824, `fuzz_loose` 825, `fuzz_second_order` 826, `fuzz_structure` 827,
 `fuzz_calls`, `fuzz_distributed` 846. Found, all the same before D113:
 
-- Random bodies 826: NaN gradients with `traced=True`; see `../nan-gradients/nan-gradients.md`, "Open".
+- Random bodies 826: NaN gradients with `traced=True`; see `../nan-gradients/nan-gradients.md`. Fixed (D114).
 - Random bodies 821: `h + torch.arange(h.shape[1])` is accepted, though the constant varies along the last,
-  spatial axis. A constant of a fixed size there is rejected.
+  spatial axis. A constant of a fixed size there is rejected. Fixed (D115).
 - `fuzz_options` 843 (bf16 autocast on the CPU): torch segfaults in the reference's plain forward.
 - `FUZZ_DTYPE=bfloat16` or `float16` without autocast (828-830) exceeds the fuzzer's tolerance of 0.002.
+
+After the fixes (D114, D115), clean: random bodies 821, 826 and 851-856 (10,000 each); `fuzz_options` 861-862,
+863 (3D), 864 (dropout), 865 (dynamo, 8); on one GPU 866 and 867 (inductor, 4).

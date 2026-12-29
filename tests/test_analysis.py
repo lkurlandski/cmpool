@@ -263,6 +263,26 @@ class _Sizes(nn.Module):
         return h * scale + total * torch.ones(1, 1, 1) * 2 + h.size()[1]
 
 
+class _FromSizes(nn.Module):
+    """
+    Constants with one value per channel, made from the number of channels.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv1d(3, 6, 3)
+        self.scale = nn.Parameter(torch.randn(6))
+        self.table = nn.Parameter(torch.randn(2, 3))
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.conv(x)
+        C = h.shape[1]
+        h = h * self.scale.view(1, C, 1) + self.table.reshape(C, 1)
+        h = h + torch.arange(C)[None, :, None] / C
+        h = torch.where(torch.arange(C).view(-1, 1) < C // 2, h, -h)
+        return (h.mT + torch.linspace(0, 1, C)).mT * C**0.5
+
+
 class _Embed(nn.Module):
     """
     Functional embedding of tokens picked from the channel axis.
@@ -352,6 +372,7 @@ _VALID = [
     (_Layouts(), Geometry(3, 2), 3, False),
     (_Parts(), Geometry(2), 3, False),
     (_Sizes(), Geometry(3), 3, False),
+    (_FromSizes(), Geometry(3), 3, False),
     (_Embed(), Geometry(2, 2), 1, True),
     (_Misc(), Geometry(4), 3, False),
     (_Shuffle(), Geometry(3), 3, False),
@@ -579,6 +600,27 @@ def _write_to_view(self, x: Tensor) -> Tensor:
             "could not evaluate",
         ),
         (_module(lambda s, x: torch.cat([s.c(x), torch.zeros(1, 1, 1)], 1), c=_conv), "constant"),
+        (
+            _module(lambda s, x: s.c(x) + torch.arange(x.shape[1]), c=_conv),
+            "made from its sizes that varies along",
+        ),
+        (
+            _module(lambda s, x: s.c(x).mul(torch.ones((x.size(1), 1))[:, 0]), c=_conv),
+            "varies along",
+        ),
+        (
+            _module(lambda s, x: torch.where(torch.arange(x.shape[1]) > 1, s.c(x), 0.0), c=_conv),
+            "varies along",
+        ),
+        (
+            _module(
+                lambda s, x: s.c(x) * s.w.view(x.shape[1]),
+                c=_conv,
+                w=nn.Parameter(torch.ones(1, 5)),
+            ),
+            "varies along",
+        ),
+        (_module(lambda s, x: s.c(x) * torch.ones(1, 1, 1, x.shape[1]), c=_conv), "more dims"),
         (_module(lambda s, x: torch.cat([s.c(x), s.c(x).mT], 1), c=_conv), "different layouts"),
         (_module(lambda s, x: s.c(x).permute(0, 0, 2), c=_conv), "invalid permutation"),
         (_module(lambda s, x: s.c(x) * s.c(x).itemsize, c=_conv), "reads the attribute"),

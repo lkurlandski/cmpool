@@ -103,7 +103,7 @@ def prepare(
         fill: A `Fill` when some sample is shorter than `x` or padded,
             else None.
         graph: With `traced`, the traced graph to run in place of the body
-            (`Analysis.graph`, called as graph(x, ends, masks)); else None.
+            (`Analysis.graph`, called as graph(x, ends, masks, starts)); else None.
         dropout: (path, p) of each call of an active dropout layer. If there
             are any, the caller draws a seed (`_dropout.draw_seed`).
     """
@@ -373,16 +373,19 @@ def run_tile(
     xt = F.pad(xt, pad)
     if fill is not None and fill.reaches(tile.in_start, tile_extent):
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
-    if ends is not None:
-        inside = ends_inside(run, plan, tile, fill)
-        ends = None if inside else _relative(ends, tile.in_start)
+    starts = None
+    if ends is not None and ends_inside(run, plan, tile, fill):
+        ends = None
+    elif ends is not None:
+        # NOTE: `new_full`, not a tensor made from the ints: that copies from the host and syncs.
+        starts = torch.stack([ends.new_full(ends.shape[:1], a) for a in tile.in_start], dim=1)
+        ends = ends - starts
     masks = None
     if seed is not None:
         samples = torch.arange(xt.shape[0], device=seed.device)
-        # NOTE: `full`, not a tensor made from the ints: that copies from the host and syncs.
-        starts = torch.stack([torch.full_like(samples, a) for a in tile.in_start], dim=1)
-        masks = Masks(seed, samples, starts)
-    y = run_body(run, body, xt, plan.geometry, ends, masks)
+        origin = torch.stack([torch.full_like(samples, a) for a in tile.in_start], dim=1)
+        masks = Masks(seed, samples, origin)
+    y = run_body(run, body, xt, plan.geometry, ends, masks, starts)
     if any(tile.out_offset) or tuple(y.shape[2:]) != per_tile:
         crop = (slice(o, o + n) for o, n in zip(tile.out_offset, per_tile, strict=True))
         y = y[(slice(None), slice(None), *crop)]
@@ -409,13 +412,6 @@ def ends_inside(run: Callable[..., Tensor], plan: TilePlan, tile: Tile, fill: Fi
     lowest = plan.input_size if fill is None else fill.lowest
     extent = input_extent(plan.geometry, _outputs_run(run, plan, tile))
     return all(a + e <= m for a, e, m in zip(tile.in_start, extent, lowest, strict=True))
-
-
-def _relative(ends: Tensor, start: Sequence[int]) -> Tensor:
-    """
-    Sample ends relative to a slice start (python ints: no host-to-device copy).
-    """
-    return torch.stack([ends[:, d] - a for d, a in enumerate(start)], dim=1)
 
 
 def _tile_stop(x: Tensor, tile: Tile) -> tuple[int, ...]:
@@ -483,6 +479,7 @@ def run_body(
     geometry: Geometry,
     ends: Tensor | None = None,
     masks: Masks | None = None,
+    starts: Tensor | None = None,
 ) -> Tensor:
     """
     Run the body on an input slice `xt` on the compute device and check the
@@ -491,7 +488,7 @@ def run_body(
     Returns:
         (B, C_out, *geometry.num_outputs(xt's spatial size)) body output.
     """
-    y = run(body, xt, ends, masks)
+    y = run(body, xt, ends, masks, starts)
     want = geometry.num_outputs(tuple(xt.shape[2:]))
     if y.dim() != geometry.ndim + 2 or y.shape[0] != xt.shape[0] or tuple(y.shape[2:]) != want:
         raise ValueError(
@@ -801,10 +798,14 @@ def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> boo
 
 
 def call_body(
-    body: nn.Module, x: Tensor, ends: Tensor | None = None, masks: Masks | None = None
+    body: nn.Module,
+    x: Tensor,
+    ends: Tensor | None = None,
+    masks: Masks | None = None,
+    starts: Tensor | None = None,
 ) -> Tensor:
-    # The traced graph takes ends and masks (None: no masks past the end, no dropout).
-    return body(x) if ends is None and masks is None else body(x, ends, masks)
+    # Only the traced graph takes the rest (None: no masks past the end, no dropout).
+    return body(x) if ends is None and masks is None else body(x, ends, masks, starts)
 
 
 # body -> options key -> compiled copy of call_body. Weak keys: an entry dies with its body.

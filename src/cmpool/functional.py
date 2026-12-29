@@ -1193,7 +1193,10 @@ def _recompute(
     masks = None
     if seed is not None:  # the masks of the search pass
         masks = Masks(seed, batch.to(device), starts)
-    y = run_body(run, body, windows, geometry, ends, masks)  # (U, C_out, *outputs per window)
+    slices = None if ends is None else starts
+    y = run_body(
+        run, body, windows, geometry, ends, masks, slices
+    )  # (U, C_out, *outputs per window)
     # Window (b, c, j) contributes channel c at the winner's place in the window.
     channel = torch.arange(C_out, device=device).view(1, C_out, 1).expand(B, C_out, K)
     place = (winners - first).reshape(U, ndim)

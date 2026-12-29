@@ -628,3 +628,9 @@ review.
   23% slower; now most padded bodies train faster than before D112 (up to 24%). Compiled bodies keep the
   masks, as skipping them compiles two graphs. The check for in-place writes now looks at the first tile
   with masks and the first without, as masks copy what a later operation may overwrite.
+- **D114** (Accepted, 2026-12-29): in tiles that run masks, the masks of operations with infinite
+  derivatives also cover the positions that read before the slice's start, which gave NaN in tiles past a
+  sample's end. The traced graph takes the slices' starts for it. Not in tiles without masks: documented.
+- **D115** (Accepted, 2026-12-29): the analysis evaluates constants made from the number of channels, e.g.
+  `torch.arange(h.shape[1])`, at a stand-in number (480, or a size of the body's parameters) and checks
+  their shapes like other constants'. What cannot be evaluated at any of these is rejected.

@@ -39,6 +39,9 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   infinite derivative there, e.g., `h.sqrt()` or `1 / h` after layers without a bias, the gradients
   can be NaN. Pass `traced=True`, which avoids this except inside `@cmpool.local` modules, or keep
   such values away from zero, e.g., `(h + 1e-6).sqrt()`.
+- With `traced=True`, a padded body with such an operation can still get NaN gradients where the
+  body alone would not, if the input is zero in all channels right at the edge of a tile: next to
+  the edge, layers without a bias then see only zeros. Keeping the values away from zero avoids it.
 - With a `process_group`, a process that crashes, runs out of memory, or skips the forward or
   backward pass leaves the others waiting until the group's timeout. A pool with a `process_group`
   can't be copied with `copy.deepcopy` or pickled whole, but its `state_dict` can.

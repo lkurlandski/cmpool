@@ -7,15 +7,12 @@ Updated at the end of every work chunk. Keep it short.
 Done: the NaN gradient fix (D112) is cheap now (D113, 0b9599c): most padded bodies train faster than before
 it. Numbers and what is left: `agent/experiments/nan-gradients/nan-gradients.md`.
 
-**Next, for the maintainer to decide:** two older bugs that fuzzing found, neither fixed:
+Also fixed: NaN gradients in tiles that start past a sample's end (D114), and the analysis accepted
+`h + torch.arange(h.shape[1])`, which lines up with the *spatial* axis (D115). A rare NaN case is left, and
+documented (`nan-gradients.md`, "Outputs next to a slice's start").
 
-1. NaN gradients can still occur with `traced=True` in tiles that start past a short sample's end
-   (`nan-gradients.md`, "Open").
-2. The analysis accepts `h + torch.arange(h.shape[1])`, which lines up with the *spatial* axis. The body itself
-   raises unless the sizes happen to match (`agent/experiments/fuzzing/findings.md`, section F).
-
-After that, the maintainer decides whether to keep the fix, and between 0.5.3 and 0.6.0. Before a release,
-rerun torch 2.11 / Python 3.10 (last run before 45fb518, 8e4a0cb and 0b9599c). Then score-based selection (chosen
+**Next:** the maintainer decides whether to keep the fix, and between 0.5.3 and 0.6.0. Before a release,
+rerun torch 2.11 / Python 3.10 (last run before 45fb518, 8e4a0cb, 0b9599c and D114-D115). Then score-based selection (chosen
 2026-12-29), starting with a short design note to review before any code: `MaxPool` option or new module, names
 of the score and feature channels, how scores get a gradient (proposal: return them with the
 features). See `agent/experiments/issues-draft.md`.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import itertools
 import operator
 import re
 import warnings
@@ -203,7 +204,7 @@ _INFINITE_AT_ZERO = [
     "h = h.mT\nh = (1 / h).mT", "h = (1 / h.permute(2, 1, 0)).permute(2, 1, 0)",
     "h = h + 1 / h.mean(1, keepdim=True)", "v = h.abs()\nv.sqrt_()\nh = v",
     "v = h * 1\nw = v\nw.div_(v * 2 + h)\nh = v + w", "h = h * 1\nh /= h * 2",
-    "h = 1 / (h[..., 2:] - h[..., :-2])",
+    "h = 1 / (h[..., 2:] - h[..., :-2])", "h = h ** (h.shape[1] - 5)",
 ]  # fmt: skip
 
 
@@ -299,6 +300,33 @@ def test_samples_that_end_anywhere_in_a_tile(init: str) -> None:
             _check_finite(body, x.detach(), lengths, tile_size=tile_size)
             _check_finite(body, x[:, :, :length].detach(), lengths.clamp(max=length),
                           tile_size=tile_size)  # fmt: skip
+
+
+@pytest.mark.parametrize("backend", [None, "eager"])
+@pytest.mark.parametrize("init", [
+    "self.conv = nn.Conv1d(4, 4, 2, padding=1, bias=False)",
+    "self.conv = nn.Conv1d(4, 4, 2, padding=2, dilation=4, bias=False)",
+    "self.conv = nn.Conv1d(4, 4, 3, padding=2, stride=2, bias=False)",
+])  # fmt: skip
+def test_infinite_derivatives_next_to_a_tiles_start(init: str, backend: str | None) -> None:
+    """
+    A tile that starts at or after a sample's end holds only zeros of it, and its first outputs
+    read the tile's padding instead of the sample's last input.
+    """
+    body = make_body("h = torch.tanh(1 / h)", f"{init}; self.double()")
+    options = {"compile_options": {"backend": backend}} if backend else {}
+    torch.manual_seed(1)
+    geometry = analyze(body, ndim=1, traced=True).geometry
+    checked = 0
+    for size, length, tile_size in itertools.product((6, 11), (3, 4, 5, 6), (1, 4, 7)):
+        x = torch.randn(2, 4, size, dtype=torch.float64)
+        lengths = torch.tensor([length, length])
+        total = reference_reduce(body, x, op="sum", lengths=lengths, geometry=geometry)
+        plain = torch.autograd.grad(total.sum(), list(body.parameters()))
+        if all(g.isfinite().all() for g in plain):  # else the body reads only padding
+            checked += 1
+            _check_finite(body, x, lengths, tile_size=tile_size, **options)
+    assert checked > 6
 
 
 def test_a_large_dividend_past_the_end_does_not_overflow() -> None:

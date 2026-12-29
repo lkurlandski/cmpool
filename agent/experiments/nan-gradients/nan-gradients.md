@@ -71,17 +71,20 @@ up to +10% memory, D113 -0.4% to +0.3% and no extra memory. Compiled `sqrt` bodi
 
 Left: `sqrt` or `log` after every layer with ragged batches, up to +14%.
 
-## Open: NaN from outputs next to a slice's start (found by fuzzing, not fixed)
+## Outputs next to a slice's start (found by fuzzing, D114)
 
-`tanh(1 / F.conv1d(x, w, padding=1))` with a kernel of 2, no bias, and `lengths=[1, 1]` in an `x` of size 2 gives NaN
-gradients in plain-finite cases, with and without D113 (96 of 288 small cases; all 288 before D112). In a
-tile that starts at or after a sample's end, the first outputs read the slice's zero padding instead of
-the real input, are 0, and are cropped off, but not masked: only positions past the end are. In theory
-the same happens at any tile's edge if the input has zeros in the wrong places (not seen).
-Proposed: mask the outputs that read before the slice's start too, in tiles that run masks. It needs
-the slice's start in the graph's arguments. Doing it in every tile would bring back part of the cost.
+In a tile that starts at or after a sample's end, the first outputs of a padded layer read the slice's
+zero padding instead of the real input, are 0, and are cropped off. Only positions past the end were
+masked, so `tanh(1 / F.conv1d(x, w, padding=1))` with a kernel of 2 gave NaN in 96 of 288 small cases. Now the
+graph also gets each slice's start, and the masks of these operations cover the positions whose windows
+begin before it (`_leads`): 0 cases left, at most 1.3% slower ("all divide", "all sqrt"), else nothing.
+
+Left, documented in `docs/limitations.md`: the same at the edges of tiles without masks, and at the far
+edge of tiles, if the input is 0 in all channels there but not next to it. With one such run of zeros (kernels
+of 2 and 3, tiles of 4-11), 182 of 896 small cases gave NaN (238 before D113 and D114). A full fix
+needs masks in every tile of padded bodies, which costs most of what D113 gained.
 
 ## Tests
 
-`tests/test_operations.py` (`infinite`, `cost_no_mask`, `masks_only`, `anywhere`, `overflow`), `test_in_place.py`, `tests/test_random_bodies.py` (no longer
+`tests/test_operations.py` (`infinite`, `cost_no_mask`, `masks_only`, `anywhere`, `overflow`, `tiles_start`), `test_in_place.py`, `tests/test_random_bodies.py` (no longer
 excuses NaN with `traced=True`), `fuzz_options.py`. Rounds: `../fuzzing/findings.md`, section E.

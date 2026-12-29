@@ -978,3 +978,22 @@ def test_dropout_of_everything(inplace: bool) -> None:
     body = nn.Sequential(nn.Conv1d(2, 3, 3), nn.Dropout(1.0, inplace=inplace))
     values = cmpool.MaxPool(body, traced=True, tile_size=10)(torch.randn(2, 2, 40))
     assert (values == 0).all()
+
+
+@pytest.mark.gpu
+def test_verify_when_only_unused_layers_have_parameters() -> None:
+    """The reference must run on the pool's device, not on that of the input."""
+
+    class Body(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.unused = nn.Linear(4, 4)
+            self.drop = nn.Dropout(0.5)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.drop(x)
+
+    geometry = cmpool.Geometry((1,), (1,))
+    pool = cmpool.Reduce(Body().cuda(), op="sum", geometry=geometry, traced=True)
+    x = torch.randn(2, 4, 9, dtype=torch.float64)
+    assert cmpool.verify(pool, x).ok

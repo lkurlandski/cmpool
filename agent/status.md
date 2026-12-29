@@ -7,8 +7,12 @@ Updated at the end of every work chunk. Keep it short.
 - With `traced=True`, infinite derivatives past a sample's end no longer make gradients NaN (D112).
   With `traced=False` they still can (documented; the remedy is `traced=True`).
 - Fuzzed again on the CPU, every mode, clean: `agent/experiments/fuzzing/findings.md`, section E.
-- **Open**: GPU tests of this change (all four GPUs were busy); torch 2.11 / Python 3.10; the cost of
-  the new masks was not measured (only bodies with such operations have them).
+- Fixed: `verify` failed with active dropout, input on the CPU and a body on the GPU whose only
+  parameters are in layers that `forward` never uses.
+- Checks: CPU and slow tests on torch 2.15 / Python 3.13 and torch 2.11 / Python 3.10, single-GPU tests
+  on 2.15, fuzzing on the CPU and one GPU. The two-GPU test was not run.
+- Cost of the new masks on the CPU, training steps, only for bodies with such operations: 4-7%, and 21%
+  for a single 1D conv with mean pooling. Not measured on a GPU.
 - **Next, in a new session: score-based selection** (chosen by the maintainer, 2026-12-29). Start with
   a short design note to review before any code: `MaxPool` option or new module, how the score and
   feature channels are named, how scores get a gradient (proposal: return them with the features).

@@ -347,10 +347,12 @@ class _Thinned(nn.Module):
     which runs it on one whole sample after the other.
     """
 
+    seed: Tensor
+
     def __init__(self, graph: nn.Module, seed: Tensor) -> None:
         super().__init__()
         self.graph = graph
-        self.seed = seed
+        self.register_buffer("seed", seed)  # also tells the reference the device
         self.sample = 0
 
     def forward(self, x: Tensor) -> Tensor:

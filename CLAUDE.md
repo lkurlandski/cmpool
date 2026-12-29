@@ -116,8 +116,9 @@ uv run --group docs sphinx-build -W docs docs/_build   # documentation site
 - Work in small chunks, each ending with `scripts/check.sh` passing and a local commit
   (`agent/workflow.md`). No `Co-Authored-By` lines.
 - Two branches (D88): work happens on `dev`, which holds everything, including this file and
-  `agent/`. `main` gets one squashed commit per release, without the agent material. Never commit
-  to `main` by hand, and never merge the two. Public files (`src/`, `tests/`, `demos/`, `docs/`,
+  `agent/`. `main` gets one squashed commit per release, or per update of the README, docs or
+  demos (`release/publish.sh --update`), without the agent material. Never commit to `main` by
+  hand, and never merge the two. Public files (`src/`, `tests/`, `demos/`, `docs/`,
   README, CI) must not mention agents, plans or decision numbers.
 - **Use one GPU at a time**, never more, unless the maintainer explicitly allows it for a
   specific task. Pick a free one (`nvidia-smi`) and stay on it for the session.

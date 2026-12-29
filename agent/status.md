@@ -7,8 +7,9 @@ Updated at the end of every work chunk. Keep it short.
 - The minimum is torch 2.11 again (D110). The failing GPU tests came from a bug in torch 2.11 and
   2.12 (`agent/experiments/versions/versions.md`); the tests turn torch's compile cache off there.
 - Since the release (2026-12-29): the README shows a figure instead of the performance table
-  (`demos/benchmarks/results/summary.png`, drawn by `plot.py`). Its URL points to `main`, so it
-  loads only after the next release.
+  (`demos/benchmarks/results/summary.png`, drawn by `plot.py`). It went
+  to `main` without a release, with the new `release/publish.sh --update` (D111). PyPI's page keeps
+  the table until the next release.
 - Checks: CPU, slow and thorough tests on torch 2.11 / Python 3.10 and 2.15 / 3.13; single-GPU tests
   on 2.11 / 3.10, 2.11-2.13 / 3.12 and 2.15 / 3.13. The two-GPU test was not run on 2.11-2.13.
 

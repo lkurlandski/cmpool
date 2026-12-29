@@ -609,3 +609,7 @@ review.
   list it. *Why:* cmpool wraps torch and doesn't define its behavior. 2.10 stays out, although its
   bug is torch's, too: "windows" always runs into it under autocast, and the body silently doesn't
   train.
+- **D111** (Accepted, the maintainer, 2026-12-29; amends D88, D90): `release/publish.sh --update` commits
+  the public files of `dev` to `main` without a version, tag or PyPI upload, for changes to the README,
+  docs and demos. It refuses if `src/`, `pyproject.toml` or `CITATION.cff` differ. *Why:* the README's
+  figure loads from `main`, and a release only for the README isn't wanted. As in blobhoard.

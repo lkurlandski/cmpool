@@ -23,6 +23,10 @@ How work on this repo is organized across sessions.
   `main` for about a second to make the commit and tag. Push `main`, `dev` and the tag (ask
   first), build from the tag (`git archive vX.Y.Z | tar -x -C DIR`, `uv build DIR`), upload to
   PyPI, and write the release notes on the GitHub Release for the tag (there is no CHANGELOG, D84).
+- README, docs or demos without a release (D111): `release/publish.sh --update "MESSAGE"` on `dev`,
+  then push `main` (ask first). No version, tag or PyPI upload; it refuses if the package changed.
+  PyPI's page loads its images from `main`, so a figure that no longer fits an older README gets a
+  new file name.
 - Commits carry no `Co-Authored-By` lines or other AI indicators.
 - `demos/run_all.sbatch` names a cluster account and is never committed (`.git/info/exclude`).
 - The maintainer reviews at milestone ends. Ask for review earlier only for very large chunks or

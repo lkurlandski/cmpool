@@ -1,7 +1,7 @@
 # NaN gradients past a sample's end, and the cost of the fix (D112)
 
-State on 2026-12-29. The fix is on `dev` (90522a2, 8e4a0cb), not pushed or released. The maintainer is
-very concerned about its cost and has not accepted D112.
+State on 2026-12-29. The fix (90522a2, 8e4a0cb) and its speedup (0b9599c, D113) are on `dev`, not pushed or
+released. The maintainer approved the speedup; whether to keep D112 is still open.
 
 ## Problem
 
@@ -30,57 +30,58 @@ and got zeros *before* the sample's end.
 Only with `traced=True`. With `traced=False` the body's own `forward` runs, so nothing can be masked: the
 bug remains for ragged batches, and `docs/limitations.md` says to pass `traced=True`.
 
+4. Cheaper since D113: divisions mask only the divisor; and eager tiles that end before every sample
+   does (`_tiling.ends_inside`) run the graph with `ends=None`, which skips all masks, also those of padded
+   layers and the fixes after padded pools. Compiled bodies keep the masks: skipping compiles two graphs.
+
 ## Cost
 
-Paid by every `traced=True` body with a marked operation, also if it could never give NaN, as in
-`(h.abs() + 1e-6).sqrt()`. Training steps on an L40S, one sample, one division at the end
-(`cost.py`); noise is at most 0.3%:
+Training steps on an L40S (`cost.py`), two samples, time / peak memory against the commit before D112.
+"Ragged": one sample is 60% of the other per dim. The time went to copying whole feature maps.
 
-| Body | `MaxPool` | `Reduce` | `Reduce` memory | `Reduce`, compiled |
+| Eager body | Pool | Batch | D112 | D113 |
 |---|---|---|---|---|
-| 1D, 1 conv | +0.9% | +22.9% | +15% | +2.7% |
-| 1D, 4 convs | +0.2% | +7.2% | +8% | -1.0% |
-| 2D, 4 convs | +0.4% | +6.6% | +8% | not run |
-| 2D, 8 convs | +0.3% | +3.3% | +5% | -0.3% |
-| 2D, 8 convs, a division after each | +1.2% | +20.8% | +39% | -4.8% |
-| 3D, 4 convs | +0.5% | +4.6% | +7% | not run |
+| 1D, 1 conv, divide | `Reduce` | equal | +22.4% / +15% | -1.5% / 0 |
+| | | ragged | +22.4% / +15% | -0.8% / 0 |
+| 1D, 4 convs, divide | `Reduce` | equal | +7.1% / +8% | -21.4% / -24% |
+| | | ragged | +7.5% / +8% | -10.7% / 0 |
+| | "tiles" | equal | +6.5% / +8% | -19.5% / -24% |
+| | | ragged | +6.5% / +8% | -9.7% / 0 |
+| | "windows" | equal | 0.0% / 0 | -23.7% / 0 |
+| | | ragged | -0.1% / 0 | -12.0% / 0 |
+| 2D, 8 convs, divide | `Reduce` | equal | +3.6% / +5% | -22.8% / -34% |
+| | | ragged | +3.7% / +5% | -5.3% / 0 |
+| 2D, 8 convs, all divide | `Reduce` | equal | +23.5% / +39% | -14.7% / 0 |
+| | | ragged | +23.7% / +39% | -1.6% / 0 |
+| 2D, 8 convs, all sqrt | `Reduce` | equal | +23.6% / 0 | -16.2% / -26% |
+| | | ragged | +23.1% / 0 | +13.8% / 0 |
+| | "tiles" | equal | +22.2% / 0 | -16.0% / -26% |
+| | | ragged | +22.1% / 0 | +13.1% / 0 |
+| | "windows" | equal | +0.8% / 0 | -20.0% / 0 |
+| | | ragged | +1.0% / 0 | -4.5% / 0 |
+| 3D, 4 convs, divide | `Reduce` | equal | +3.4% / +6% | -3.0% / -9% |
+| | | ragged | +4.3% / +6% | +0.8% / 0 |
+| | "windows" | equal | +0.4% / 0 | -6.6% / 0 |
+| | | ragged | +0.7% / 0 | +0.4% / 0 |
+| 3D, 4 convs, all sqrt | `Reduce` | equal | +9.5% / 0 | +2.2% / -10% |
+| | | ragged | +9.5% / 0 | +8.8% / 0 |
 
-The time goes to copying whole feature maps: each mask copies its input in the forward and again in the
-checkpoint's rerun, and has a backward. `algorithm="tiles"` costs about as much as `Reduce` (+18.7% against
-+25.1% for one 1D conv), and ragged batches as much as equal sizes.
+Compiled `Reduce` (1D 4 convs, 2D 8 convs all divide, 3D 4 convs; equal and ragged): D112 -3.4% to +3.1% and
+up to +10% memory, D113 -0.4% to +0.3% and no extra memory. Compiled `sqrt` bodies were not timed.
 
-## Ideas, measured with prototypes (`ideas.py`, not in `src`, waiting for the maintainer)
+Left: `sqrt` or `log` after every layer with ragged batches, up to +14%.
 
-1. **Divisions mask only the divisor.** The derivatives 1 / b and -a / b^2 are finite once b is, if
-   a is finite. In `h / h.norm()` the dividend is the large input and the divisor has one channel.
-2. **No masks in tiles inside every sample**, where they change nothing. The sizes are known on the host.
-3. **There, skip the masks of padded layers, too** (they predate D112), and the fixes after padded pools.
+## Open: NaN from outputs next to a slice's start (found by fuzzing, not fixed)
 
-Eager `Reduce` ("mean") steps, time / peak memory against no D112 masks. Ragged: two samples, one 60%
-of the other per dim. 2D inputs are 1024^2 with tiles of 512, so fewer tiles lie inside than in large inputs:
-
-| Body | Batch | Now | 1 + 2 | 1 + 2 + 3 |
-|---|---|---|---|---|
-| 1D, 4 convs, divide | equal | +8.3% / +8% | +0.1% / 0 | -25.5% / -24% |
-| | ragged | +8.0% / +8% | 0.0% / 0 | -11.9% / 0 |
-| 1D, 4 convs, sqrt | equal | +8.5% / 0 | 0.0% / 0 | -25.7% / -26% |
-| | ragged | +8.4% / 0 | +4.2% / 0 | -8.3% / 0 |
-| 2D, 8 convs, divide | equal | +6.1% / +5% | +2.0% / 0 | -16.1% / -34% |
-| | ragged | +4.1% / +5% | +0.3% / 0 | -6.4% / 0 |
-| 2D, 8 convs, all divide | equal | +23.4% / +38% | +6.0% / 0 | -7.2% / 0 |
-| | ragged | +25.0% / +38% | +2.2% / 0 | -2.5% / 0 |
-| 2D, 8 convs, all sqrt | equal | +21.9% / 0 | +6.4% / 0 | -7.0% / -26% |
-| | ragged | +24.9% / 0 | +19.3% / 0 | +14.1% / 0 |
-
-The worst case left is a `sqrt` after every conv with a ragged batch. Gradients were finite and equal to
-today's (differences up to 3e-7, about as large as between two runs of the same code).
-
-Not measured: compiled bodies (keep the masks of 2 and 3 there: skipping compiles two graphs), 3D, and
-the "windows" recompute, which would keep its masks. Not tested: bodies that give NaN without the masks.
-
-An option to opt in or out (the maintainer's idea) looks unnecessary with these.
+`tanh(1 / F.conv1d(x, w, padding=1))` with a kernel of 2, no bias, and `lengths=[1, 1]` in an `x` of size 2 gives NaN
+gradients in plain-finite cases, with and without D113 (96 of 288 small cases; all 288 before D112). In a
+tile that starts at or after a sample's end, the first outputs read the slice's zero padding instead of
+the real input, are 0, and are cropped off, but not masked: only positions past the end are. In theory
+the same happens at any tile's edge if the input has zeros in the wrong places (not seen).
+Proposed: mask the outputs that read before the slice's start too, in tiles that run masks. It needs
+the slice's start in the graph's arguments. Doing it in every tile would bring back part of the cost.
 
 ## Tests
 
-`tests/test_operations.py` (`infinite`, `cost_no_mask`), `tests/test_random_bodies.py` (no longer
+`tests/test_operations.py` (`infinite`, `cost_no_mask`, `masks_only`, `anywhere`, `overflow`), `test_in_place.py`, `tests/test_random_bodies.py` (no longer
 excuses NaN with `traced=True`), `fuzz_options.py`. Rounds: `../fuzzing/findings.md`, section E.

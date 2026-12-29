@@ -106,3 +106,16 @@ With `on_gpu.py`, which makes the GPU the default device: `fuzz_ties` 701, `fuzz
   (8), `test_modules.py` (2), `test_analysis.py` (1), `test_autocast_bf16_on_cpu`.
 
 Not done: ROCm.
+
+## F. Round of 2026-12-29, after D113
+
+Clean: `fuzz_options` 801-804 (700 each), 805-806 (3D), 807-808 (float32), 809-810 (dropout), 811-812 (dynamo, 12
+each), 841-842 (bf16 autocast); on one GPU 813, 831 (dropout), 832 (inductor, 4), 844-845 (f16 autocast);
+random bodies 822-825 (10,000 each); `fuzz_ties` 824, `fuzz_loose` 825, `fuzz_second_order` 826, `fuzz_structure` 827,
+`fuzz_calls`, `fuzz_distributed` 846. Found, all the same before D113:
+
+- Random bodies 826: NaN gradients with `traced=True`; see `../nan-gradients/nan-gradients.md`, "Open".
+- Random bodies 821: `h + torch.arange(h.shape[1])` is accepted, though the constant varies along the last,
+  spatial axis. A constant of a fixed size there is rejected.
+- `fuzz_options` 843 (bf16 autocast on the CPU): torch segfaults in the reference's plain forward.
+- `FUZZ_DTYPE=bfloat16` or `float16` without autocast (828-830) exceeds the fuzzer's tolerance of 0.002.

@@ -622,3 +622,9 @@ review.
   each of 8 convs) with 5-8% more memory (up to 39%); compiled, at most 3% slower. With `traced=False` the body's own `forward` runs, so nothing can be
   masked: still documented. Alternative: filling with real input values (rejected: inner values past
   the end can still be 0, and padded layers need zeros there).
+- **D113** (Accepted, 2026-12-29): masks run only where they can matter. Divisions mask only the divisor,
+  with 1.0 (0.5 could overflow half precision), and eager tiles that end before every sample does skip
+  all masks of the traced graph, also those of padded layers. *Why:* the masks of D112 made `Reduce` up to
+  23% slower; now most padded bodies train faster than before D112 (up to 24%). Compiled bodies keep the
+  masks, as skipping them compiles two graphs. The check for in-place writes now looks at the first tile
+  with masks and the first without, as masks copy what a later operation may overwrite.

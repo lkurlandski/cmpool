@@ -2,18 +2,20 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-29): cost of the NaN gradient fix, on `dev`, not released or pushed
+## Now (2026-12-29): NaN gradient fix and its speedup, on `dev`, not released or pushed
 
-**Next: make the NaN gradient fix cheaper** (D112, still Proposed). The maintainer is very concerned
-about the slowdown (eager `Reduce`: 3-7%, up to 23%) and wants to, in this order:
+Done: the NaN gradient fix (D112) is cheap now (D113, 0b9599c): most padded bodies train faster than before
+it. Numbers and what is left: `agent/experiments/nan-gradients/nan-gradients.md`.
 
-1. understand the problem and where the cost comes from: done, see
-   `agent/experiments/nan-gradients/nan-gradients.md`;
-2. make it cheaper: three ideas measured there with prototypes (`ideas.py`), which bring `Reduce` to
-   7-26% *faster* than before the fix with equal sizes. **Waiting for the maintainer's OK to build them.**
+**Next, for the maintainer to decide:** two older bugs that fuzzing found, neither fixed:
+
+1. NaN gradients can still occur with `traced=True` in tiles that start past a short sample's end
+   (`nan-gradients.md`, "Open").
+2. The analysis accepts `h + torch.arange(h.shape[1])`, which lines up with the *spatial* axis. The body itself
+   raises unless the sizes happen to match (`agent/experiments/fuzzing/findings.md`, section F).
 
 After that, the maintainer decides whether to keep the fix, and between 0.5.3 and 0.6.0. Before a release,
-rerun torch 2.11 / Python 3.10 (last run before 45fb518 and 8e4a0cb). Then score-based selection (chosen
+rerun torch 2.11 / Python 3.10 (last run before 45fb518, 8e4a0cb and 0b9599c). Then score-based selection (chosen
 2026-12-29), starting with a short design note to review before any code: `MaxPool` option or new module, names
 of the score and feature channels, how scores get a gradient (proposal: return them with the
 features). See `agent/experiments/issues-draft.md`.

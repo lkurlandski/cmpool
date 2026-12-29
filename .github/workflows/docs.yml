@@ -1,7 +1,7 @@
 name: Documentation
 
 # Builds the site on every push, so that broken links and references are noticed early.
-# It is published for releases (pushes to main), or by starting this workflow by hand.
+# It is published on pushes to main, or by starting this workflow by hand.
 on:
   push:
     branches: [main, dev]

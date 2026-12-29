@@ -2,7 +2,8 @@
 Plot benchmark results: per case, peak memory (top) and step time (bottom) vs input size.
 
 Reads the JSON files `bench.py --out` wrote into a directory (one per case and op; several
-files for one case and op are merged) and writes one PNG per case, with one column per op.
+files for one case and op are merged) and writes one PNG per case, with one column per op. If the
+1D, 2D and 3D cases are all there, it also writes the README's figure, summary.png.
 Axes are log scale; a method that ran out of memory gets an "OOM" mark at the GPU's memory.
 
 Run: uv run --with matplotlib python demos/benchmarks/plot.py RESULTS_DIR [--out-dir DIR]
@@ -19,6 +20,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.ticker import FixedLocator
 from matplotlib.ticker import FuncFormatter
 from matplotlib.ticker import NullLocator
@@ -47,6 +49,15 @@ CASES = {
     "mammogram2d": ("2D demo: ResNet-18 on a mammogram (cut)", "input pixels", 1),
     "ct3d": ("3D demo: r3d_18 on a CT scan (cut)", "input voxels", 1),
 }
+# The README's figure: label, method, op and color of each bar in a group.
+SUMMARY_CASES = {"gated1d": "1D", "conv2d": "2D", "conv3d": "3D"}
+SUMMARY_BARS = [
+    ("naive", "naive", "max", "#f47230"),
+    ("MaxPool", "cmpool", "max", "#257de0"),
+    ("Reduce", "cmpool", "mean", "#00b894"),
+]
+# Its memory axis is broken: heights are linear up to 3 GiB and, on another scale, from 20 GiB.
+SUMMARY_BREAK = ([0, 3, 20, 44], [0, 3, 3.5, 6.5])  # GiB, height
 INK = "#333333"
 GRID = "#e5e5e5"
 
@@ -155,6 +166,56 @@ def plot_case(case: str, rows: dict, meta: dict, gpu_mib: float, out: Path) -> N
     plt.close(fig)
 
 
+def plot_summary(rows: dict, out: Path) -> None:
+    """
+    Bars of peak memory (left) and step time relative to naive (right), at the largest input naive
+    can fit. Each op's time is relative to naive's time for the same op. The memory axis is broken
+    (SUMMARY_BREAK), and so are the bars that cross the break.
+    """
+    fig, (mem_ax, time_ax) = plt.subplots(1, 2, figsize=(10, 3.9))
+    for i, case in enumerate(SUMMARY_CASES):
+        done = {
+            (r["method"], op, r["size"]): r
+            for op in ("max", "mean")
+            for method_rows in rows[(case, op)].values()
+            for r in method_rows
+            if r["time_s"] is not None
+        }
+        size = max(size for method, _, size in done if method == "naive")
+        print(f"summary: {case} at {size_label(size, CASES[case][2])}")
+        for j, (label, method, op, color) in enumerate(SUMMARY_BARS):
+            row = done[(method, op, size)]
+            gib = row["peak_mib"] / 1024
+            ratio = row["time_s"] / done[("naive", op, size)]["time_s"]
+            x = i + 0.27 * (j - 1)
+            height = np.interp(gib, *SUMMARY_BREAK)
+            for ax, value, text in (
+                (mem_ax, height, f"{gib:.0f}" if gib >= 10 else f"{gib:.1f}"),
+                (time_ax, ratio, f"{ratio:.1f}"),
+            ):
+                ax.bar(x, value, width=0.25, color=color, label=label if i == 0 else None)
+                ax.annotate(text, (x, value), textcoords="offset points", xytext=(0, 3),
+                            ha="center", fontsize=10, color=INK)  # fmt: skip
+            if gib > SUMMARY_BREAK[0][2]:
+                edges, low = np.array([x - 0.16, x + 0.16]), np.array([3.1, 3.3])
+                mem_ax.fill_between(edges, low, low + 0.15, color="white", linewidth=0, zorder=3)
+                for y in (low, low + 0.15):
+                    mem_ax.plot(edges, y, color="#666666", linewidth=1, zorder=4)
+    mem_ax.set_title("Peak memory (GiB)", color=INK, fontsize=12, pad=12)
+    time_ax.set_title("Step time (relative)", color=INK, fontsize=12, pad=12)
+    for ax in (mem_ax, time_ax):
+        ax.set_xticks(range(len(SUMMARY_CASES)), SUMMARY_CASES.values())
+        ax.set_yticks([])  # every bar has its value on it
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.spines["bottom"].set_color("#bbbbbb")
+        ax.tick_params(colors=INK, labelsize=10, length=0)
+    handles, labels = mem_ax.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=10)
+    fig.tight_layout(rect=(0, 0.08, 1, 1), w_pad=4)
+    fig.savefig(out, dpi=200)
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("results_dir", type=Path)
@@ -168,6 +229,9 @@ def main() -> None:
             out = out_dir / f"{case}.png"
             plot_case(case, rows, meta[case], args.gpu_mib, out)
             print(f"wrote {out}")
+    if all((case, op) in rows for case in SUMMARY_CASES for op in ("max", "mean")):
+        plot_summary(rows, out_dir / "summary.png")
+        print(f"wrote {out_dir / 'summary.png'}")
 
 
 if __name__ == "__main__":

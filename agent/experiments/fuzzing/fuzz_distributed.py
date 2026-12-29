@@ -4,11 +4,14 @@ Random bodies with `process_group` (gloo on the CPU) against a pool without one:
     CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 PYTHONPATH=tests uv run python \
         agent/experiments/fuzzing/fuzz_distributed.py RANKS CASES SEED
 
-Every rank draws the same cases, from the same seed.
+Every rank draws the same cases, from the same seed. With FUZZ_DEVICE=cuda, on NCCL
+and one GPU per rank.
 """
 
 from __future__ import annotations
 
+import importlib
+import os
 import sys
 import tempfile
 import warnings
@@ -42,8 +45,12 @@ def close(a: torch.Tensor, b: torch.Tensor) -> bool:
 
 def work(rank: int, ranks: int, cases: int, number: int, file: str) -> None:
     warnings.simplefilter("ignore")
+    gpu = os.environ.get("FUZZ_DEVICE") == "cuda"
+    if gpu:
+        torch.cuda.set_device(rank)
+        importlib.import_module("on_gpu")
     dist.init_process_group(
-        "gloo", init_method=f"file://{file}", rank=rank, world_size=ranks,
+        "nccl" if gpu else "gloo", init_method=f"file://{file}", rank=rank, world_size=ranks,
         timeout=timedelta(seconds=30),
     )  # fmt: skip
     group = dist.group.WORLD

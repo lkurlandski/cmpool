@@ -617,6 +617,8 @@ review.
   (`sqrt`, `log`, division by a feature, ...) are set to a harmless constant past each sample's end,
   and checkpointed tiles read the real input wherever it exists. *Why:* those positions are often 0,
   and an infinite derivative times their zero gradient is NaN, also where plain torch is finite.
-  Other bodies get no extra mask; these train 4-7% slower on the CPU (21% for one 1D conv). With `traced=False` the body's own `forward` runs, so nothing can be
+  Other bodies get no extra mask; the default `MaxPool` costs the same (no masks without gradients).
+  Eager `Reduce` trains 3-7% slower on an L40S (23% for one 1D conv, 21% with such an operation after
+  each of 8 convs) with 5-8% more memory (up to 39%); compiled, at most 3% slower. With `traced=False` the body's own `forward` runs, so nothing can be
   masked: still documented. Alternative: filling with real input values (rejected: inner values past
   the end can still be 0, and padded layers need zeros there).

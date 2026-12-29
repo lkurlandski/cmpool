@@ -95,4 +95,14 @@ On one GPU, `fuzz_options` 601-604 and 612-614 (float64, float32, bf16, f16; 300
 - 605: `verify` ran the reference on the CPU and the masks on the GPU. Fixed, with a test.
 - 606, torch's own: compiled `Hardsigmoid` on the GPU is 3e-8 off in float64, also without cmpool.
 
-Not done: two GPUs, `fuzz_ties` and `fuzz_loose` on the GPU (they only run on the CPU), ROCm.
+With `on_gpu.py`, which makes the GPU the default device: `fuzz_ties` 701, `fuzz_loose` 702,
+`fuzz_second_order` 703, `fuzz_structure` 704, `fuzz_calls`, and the CPU tests; on two GPUs (NCCL)
+`fuzz_distributed` 705. Found:
+
+- `MaxPool` with "windows" raised for unsigned input on the GPU. Fixed, with a test.
+- `fuzz_ties` 701, torch's own: `torch.sort` on the GPU ranks NaNs with their sign bit set last (seen
+  from 216 elements), so the reference was wrong there; so may be `MaxPool(k=2)` and up. Documented.
+- With `on_gpu.py`, tests that name the CPU or start threads or processes fail: `test_validation.py`
+  (8), `test_modules.py` (2), `test_analysis.py` (1), `test_autocast_bf16_on_cpu`.
+
+Not done: ROCm.

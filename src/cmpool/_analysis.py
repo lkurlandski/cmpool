@@ -1932,8 +1932,8 @@ def _mask_end(
     Args:
         axes: The layout of x (`_Tensor.axes`), by default (B, C, *spatial).
     """
-    if axes is not None and not x.is_floating_point():
-        return x  # no gradients
+    if axes is not None and not (torch.is_grad_enabled() and x.is_floating_point()):
+        return x  # only the gradients need it
     valid = _valid(ends, counts)
     B, ndim = valid.shape
     axes = axes or (_BATCH, _FEATURE, *range(ndim))

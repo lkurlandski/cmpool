@@ -12,6 +12,8 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   effects, e.g., printing, run only during tracing.
 - When two values are nearly equal, rounding can make a different position win than in naive
   pooling, especially in lower precision.
+- If the body outputs NaN on the GPU, `cmpool.MaxPool` with `k` above 1 can miss it, because
+  `torch.sort` on the GPU ranks some NaNs below all numbers.
 - `cmpool.Reduce` returns float32 even if the body outputs lower precision. This is intentional to
   avoid losing precision when combining tiles.
 - Forward hooks on the `tanh` and `gate` layers inside `cmpool.AttentionPool` don't run.

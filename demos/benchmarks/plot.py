@@ -48,12 +48,12 @@ CASES = {
     "mammogram2d": ("2D demo: ResNet-18 on a mammogram (cut)", "input pixels", 1),
     "ct3d": ("3D demo: r3d_18 on a CT scan (cut)", "input voxels", 1),
 }
-# The README's figure. Naive's max and mean cost about the same, so only its max is drawn.
+# The README's figure: label, method, op and color of each bar in a group.
 SUMMARY_CASES = {"gated1d": "1D", "conv2d": "2D", "conv3d": "3D"}
-SUMMARY_SERIES = [
-    ("max", "naive", {"color": "#f47230", "marker": "s", "label": "naive pooling"}),
-    ("mean", "cmpool", {"color": "#00b894", "marker": "^", "label": "cmpool.Reduce (mean)"}),
-    ("max", "cmpool", {"color": "#257de0", "marker": "o", "label": "cmpool.MaxPool"}),
+SUMMARY_BARS = [
+    ("naive pooling", "naive", "max", "#f47230"),
+    ("cmpool.MaxPool", "cmpool", "max", "#257de0"),
+    ("cmpool.Reduce (mean)", "cmpool", "mean", "#00b894"),
 ]
 INK = "#333333"
 GRID = "#e5e5e5"
@@ -163,58 +163,46 @@ def plot_case(case: str, rows: dict, meta: dict, gpu_mib: float, out: Path) -> N
     plt.close(fig)
 
 
-def plot_summary(rows: dict, gpu_mib: float, out: Path) -> None:
+def plot_summary(rows: dict, out: Path) -> None:
     """
-    Peak memory (top) and step time (bottom) of max and mean pooling, one column per case.
+    Bars of peak memory (left) and step time relative to naive (right), at the largest input naive
+    can fit. Each op's time is relative to naive's time for the same op.
     """
-    fig, axes = plt.subplots(2, len(SUMMARY_CASES), figsize=(10, 5.8), sharex="col", sharey="row")
-    for j, (case, title) in enumerate(SUMMARY_CASES.items()):
-        mem_ax, time_ax = axes[:, j]
-        ndim = CASES[case][2]
-        for op, method, style in SUMMARY_SERIES:
-            method_rows = rows[(case, op)][method]
-            ok = [r for r in method_rows if r["time_s"] is not None]
-            sizes = [r["size"] for r in ok]
-            line = {"linewidth": 2, "markersize": 7, "markeredgecolor": "white",
-                    "markeredgewidth": 1.2, **style}  # fmt: skip
-            mem_ax.plot(sizes, [r["peak_mib"] for r in ok], **line)
-            time_ax.plot(sizes, [r["time_s"] for r in ok], **line)
-            oom = [r["size"] for r in method_rows if r["oom"]]
-            if oom:
-                mem_ax.plot(oom[0], gpu_mib, marker="X", color=style["color"], markersize=10,
-                            markeredgecolor="white", linestyle="none", zorder=4)  # fmt: skip
-                mem_ax.annotate("out of memory", (oom[0], gpu_mib), textcoords="offset points",
-                                xytext=(5, 8), ha="right", fontsize=9, color=INK)  # fmt: skip
-        mem_ax.axhline(gpu_mib, color="#666666", linewidth=1.5, linestyle=(0, (4, 2.7)), zorder=1)
-        mem_ax.set_title(title, color=INK, fontsize=12)
-        for ax in (mem_ax, time_ax):
-            ax.set_xscale("log", base=2)
-            ax.set_yscale("log")
-            ax.grid(True, axis="y", which="major", color=GRID, linewidth=1)
-            ax.set_axisbelow(True)
-            ax.spines[["top", "right"]].set_visible(False)
-            ax.spines[["left", "bottom"]].set_color("#bbbbbb")
-            ax.tick_params(colors=INK, labelsize=9)
-        sizes = [r["size"] for r in rows[(case, "max")]["cmpool"]]
-        time_ax.xaxis.set_major_locator(FixedLocator(sizes[::-2]))
-        time_ax.xaxis.set_minor_locator(NullLocator())
-        time_ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _, n=ndim: size_label(v, n)))
-        time_ax.set_xlabel("input size", color=INK, fontsize=10)
-    mem_ax, time_ax = axes[:, 0]
-    mem_ax.annotate(f"GPU memory ({gpu_mib / 1024:.0f} GiB)", (0.02, gpu_mib),
-                    xycoords=("axes fraction", "data"), textcoords="offset points",
-                    xytext=(0, -13), fontsize=9, color="#666666")  # fmt: skip
-    mem_ax.set_ylim(top=gpu_mib * 3)
-    mem_ax.yaxis.set_major_locator(FixedLocator([4.0**k for k in range(3, 9)]))
-    mem_ax.yaxis.set_minor_locator(NullLocator())
-    mem_ax.yaxis.set_major_formatter(FuncFormatter(mib_label))
-    time_ax.yaxis.set_minor_locator(NullLocator())
-    time_ax.yaxis.set_major_formatter(FuncFormatter(time_label))
-    mem_ax.set_ylabel("peak GPU memory", color=INK, fontsize=10)
-    time_ax.set_ylabel("training step time", color=INK, fontsize=10)
+    fig, (mem_ax, time_ax) = plt.subplots(1, 2, figsize=(10, 3.9))
+    groups = []
+    for i, (case, title) in enumerate(SUMMARY_CASES.items()):
+        done = {
+            (r["method"], op, r["size"]): r
+            for op in ("max", "mean")
+            for method_rows in rows[(case, op)].values()
+            for r in method_rows
+            if r["time_s"] is not None
+        }
+        size = max(size for method, _, size in done if method == "naive")
+        groups.append(f"{title}\n{size_label(size, CASES[case][2])}")
+        for j, (label, method, op, color) in enumerate(SUMMARY_BARS):
+            row = done[(method, op, size)]
+            gib = row["peak_mib"] / 1024
+            ratio = row["time_s"] / done[("naive", op, size)]["time_s"]
+            for ax, value, text in (
+                (mem_ax, gib, f"{gib:.0f}" if gib >= 10 else f"{gib:.1f}"),
+                (time_ax, ratio, f"{ratio:.1f}x"),
+            ):
+                x = i + 0.27 * (j - 1)
+                ax.bar(x, value, width=0.25, color=color, label=label if i == 0 else None)
+                ax.annotate(text, (x, value), textcoords="offset points", xytext=(0, 3),
+                            ha="center", fontsize=10, color=INK)  # fmt: skip
+    mem_ax.set_title("Peak GPU memory (GiB)", color=INK, fontsize=12, pad=12)
+    time_ax.set_title("Training step time (relative to naive)", color=INK, fontsize=12, pad=12)
+    for ax in (mem_ax, time_ax):
+        ax.set_xticks(range(len(groups)), groups)
+        ax.set_yticks([])  # every bar has its value on it
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.spines["bottom"].set_color("#bbbbbb")
+        ax.tick_params(colors=INK, labelsize=10, length=0)
     handles, labels = mem_ax.get_legend_handles_labels()
-    fig.legend(handles[::-1], labels[::-1], loc="upper center", ncol=3, frameon=False, fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=10)
+    fig.tight_layout(rect=(0, 0.08, 1, 1), w_pad=4)
     fig.savefig(out, dpi=200)
     plt.close(fig)
 
@@ -233,7 +221,7 @@ def main() -> None:
             plot_case(case, rows, meta[case], args.gpu_mib, out)
             print(f"wrote {out}")
     if all((case, op) in rows for case in SUMMARY_CASES for op in ("max", "mean")):
-        plot_summary(rows, args.gpu_mib, out_dir / "summary.png")
+        plot_summary(rows, out_dir / "summary.png")
         print(f"wrote {out_dir / 'summary.png'}")
 
 

@@ -28,13 +28,12 @@ We compared `cmpool` with naive pooling, which runs the body on the whole input 
 one training step (forward and backward) on an NVIDIA L40S (45 GiB) with synthetic convolutional
 bodies, a batch size of 4, bf16 precision, and the input in pinned host memory.
 
-![cmpool: flat memory as inputs grow. Naive pooling: runs out of memory.][performance]
+![Bar charts of peak GPU memory and training step time, cmpool against naive pooling.][performance]
 
 [performance]: https://raw.githubusercontent.com/lkurlandski/cmpool/main/demos/benchmarks/results/summary.png
 
-`cmpool` levels off at 0.1 GiB in 1D, 0.4-0.6 GiB in 2D, and 1.8-2.7 GiB in 3D. On the largest input
-that naive pooling can fit, `cmpool.MaxPool` takes 0.6-1.1x as long as naive pooling, and
-`cmpool.Reduce` (mean) takes 1.1-2.7x as long. See the
+The bars show the largest input we tested that naive pooling can fit. At the next size, naive pooling
+runs out of memory, while `cmpool` needs about the same memory as shown here. See the
 [benchmarks](https://lukekurlandski.com/cmpool/benchmarks.html) for inference, the bodies, and every
 size.
 

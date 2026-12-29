@@ -2,21 +2,30 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-29): NaN gradients fixed on `dev`, not released or pushed
+## Now (2026-12-29): cost of the NaN gradient fix, on `dev`, not released or pushed
 
-- With `traced=True`, infinite derivatives past a sample's end no longer make gradients NaN (D112).
-  With `traced=False` they still can (documented; the remedy is `traced=True`).
-- Fuzzed again on the CPU, every mode, clean: `agent/experiments/fuzzing/findings.md`, section E.
-- Fixed: `verify` failed with active dropout, input on the CPU and a body on the GPU whose only
-  parameters are in layers that `forward` never uses.
+**Next: make the NaN gradient fix cheaper** (D112, still Proposed). The maintainer is very concerned
+about the slowdown (eager `Reduce`: 3-7%, up to 23%) and wants to, in this order:
+
+1. carefully understand the problem, the solution and where the cost comes from: start with
+   `agent/experiments/nan-gradients/nan-gradients.md`, then the code it names;
+2. then improve the speed of the affected bodies, measuring with `cost.py` there (add ragged batches
+   and `algorithm="tiles"`). Talk the approach over with the maintainer before building it.
+
+After that, the maintainer decides whether to keep the fix, and between 0.5.3 and 0.6.0. Before a release,
+rerun torch 2.11 / Python 3.10 (last run before 45fb518 and 8e4a0cb). Then score-based selection (chosen
+2026-12-29), starting with a short design note to review before any code: `MaxPool` option or new module, names
+of the score and feature channels, how scores get a gradient (proposal: return them with the
+features). See `agent/experiments/issues-draft.md`.
+
+Also done since 0.5.2:
+
+- Fixed: `verify` with active dropout when only unused layers of a body on the GPU have parameters.
 - Fixed: `MaxPool` raised for uint16, uint32 and uint64 input on the GPU.
-- Checks: all tests on torch 2.15 / Python 3.13, with one and two GPUs; CPU and slow tests on torch 2.11 /
-  Python 3.10 (before the last fix and the no-grad shortcut); fuzzing on the CPU, one GPU and two.
-- Cost of the masks: in D112. Keeping them, and 0.5.3 or 0.6.0, is for the maintainer to decide.
-- **Next, in a new session: score-based selection** (chosen by the maintainer, 2026-12-29). Start with
-  a short design note to review before any code: `MaxPool` option or new module, how the score and
-  feature channels are named, how scores get a gradient (proposal: return them with the features).
-  See `agent/experiments/issues-draft.md`.
+- Documented: `torch.sort` on the GPU can miss NaNs, so `MaxPool` with `k` above 1 can, too.
+- Checks at 8e4a0cb: all tests on torch 2.15 / Python 3.13 with one and two GPUs, and fuzzing on the CPU, one
+  GPU and two (`agent/experiments/fuzzing/findings.md`, section E).
+- The maintainer allowed two GPUs for the two-GPU tests of 2026-12-29; otherwise one at a time.
 
 ## Before (2026-12-28): 0.5.2 released (PyPI, GitHub, documentation site)
 

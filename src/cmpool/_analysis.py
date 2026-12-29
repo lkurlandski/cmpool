@@ -926,8 +926,8 @@ _POWERS = {"pow", "float_power", "ipow"}
 # get past each sample's end (`_masked_graph`): one where all derivatives are finite.
 _SINGULAR: dict[str, float] = dict.fromkeys(
     {"sqrt", "rsqrt", "log", "log1p", "log2", "log10", "logit", "xlogy", "asin", "acos", "atanh",
-     "erfinv", "reciprocal", "addcdiv", "atan2", "hypot"} | _DIVISIONS | _POWERS, 0.5
-) | {"acosh": 2.0}
+     "erfinv", "reciprocal", "addcdiv", "atan2", "hypot"} | _POWERS, 0.5
+) | dict.fromkeys(_DIVISIONS, 1.0) | {"acosh": 2.0}
 _CAST_NAMES = {
     "to", "type", "float", "double", "half", "bfloat16", "long", "int", "short", "bool", "byte",
     "char", "contiguous", "clone", "detach", "type_as", "requires_grad_",
@@ -1447,7 +1447,11 @@ class _Interpreter:
             or (name in _POWERS and isinstance(leaves[1], (int, float)) and leaves[1] >= 1)
         )  # fmt: skip
         if name in _SINGULAR and not harmless:
-            inputs = [(n, self.env[n]) for n in node.all_input_nodes]
+            # NOTE: a / b needs only b masked: a's derivative 1 / b is finite then, and the
+            # mask drops b's gradient. In `h / h.norm(dim=1, keepdim=True)`, b is much smaller.
+            divisor = node.args[1] if name in _DIVISIONS and len(node.args) > 1 else None
+            sources = [divisor] if isinstance(divisor, fx.Node) else node.all_input_nodes
+            inputs = [(n, self.env[n]) for n in sources]
             node.meta["cmpool_singular"] = (
                 _SINGULAR[name],
                 [(n, _counts(t.geometry), t.axes) for n, t in inputs if isinstance(t, _Tensor)],
@@ -1834,17 +1838,19 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     """
     Copy of the traced graph, called as (x, ends, masks), with a mask in front
     of each padded op, a divisor fix after each padded avg pool and a
-    `SeededDropout` in place of each dropout call (`Analysis.graph`).
+    `SeededDropout` in place of each dropout call (`Analysis.graph`). With
+    `ends=None`, for a slice inside every sample, the masks and fixes do nothing.
     The inputs of an operation with infinite derivatives (`_SINGULAR`) are masked,
-    too: past a sample's end they are often 0, and backward would multiply an
-    infinite derivative by the zero gradient of the dropped outputs, giving NaN.
+    too (of a division, only the divisor): past a sample's end they are often 0,
+    and backward would multiply an infinite derivative by the zero gradient of
+    the dropped outputs, giving NaN.
     A padded max pool's outputs past the sample's end are set to 0 after it: a
     window there may hold only masked -inf, and -inf would turn into NaN in
     gradients downstream, even though those outputs are dropped.
     """
     first = next(n for n in graph.nodes if n.op == "placeholder")
     with graph.inserting_after(first):
-        ends = graph.placeholder("ends")
+        ends = graph.placeholder("ends", default_value=None)
     with graph.inserting_after(ends):
         masks = graph.placeholder("masks", default_value=None)
     # NOTE: all masks first, then the divisor fixes: a fix redirects the pool's
@@ -1852,9 +1858,9 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     fixes = []
     for node in list(graph.nodes):
         singular, inputs = node.meta.get("cmpool_singular", (0.0, ()))
-        for i, (source, counts, axes) in enumerate(inputs):
+        for source, counts, axes in inputs:
             # NOTE: an operation that writes in place must still write to its input's memory.
-            in_place = i == 0 and _writes_in_place(node, root)
+            in_place = source in node.args[:1] and _writes_in_place(node, root)
             with graph.inserting_before(node):
                 masked = graph.call_function(
                     _mask_end, (source, ends, counts, singular, axes, in_place)
@@ -1918,7 +1924,7 @@ def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
 
 def _mask_end(
     x: Tensor,
-    ends: Tensor,
+    ends: Tensor | None,
     counts: tuple[tuple[int, int], ...],
     fill: float,
     axes: tuple[int | str, ...] | None = None,
@@ -1930,8 +1936,11 @@ def _mask_end(
     where its derivative is finite.
 
     Args:
+        ends: None if x ends before every sample does.
         axes: The layout of x (`_Tensor.axes`), by default (B, C, *spatial).
     """
+    if ends is None:
+        return x
     if axes is not None and not (torch.is_grad_enabled() and x.is_floating_point()):
         return x  # only the gradients need it
     valid = _valid(ends, counts)
@@ -1946,7 +1955,7 @@ def _mask_end(
     return x.masked_fill_(~keep, fill) if in_place else x.masked_fill(~keep, fill)
 
 
-def _clear_padding(y: Tensor, ends: Tensor, out: tuple[tuple[int, int], ...],
+def _clear_padding(y: Tensor, ends: Tensor | None, out: tuple[tuple[int, int], ...],
                    counts: tuple[tuple[int, int], ...]) -> Tensor:  # fmt: skip
     """
     Set a padded max pool's outputs that may hold only masked -inf to 0: those
@@ -1954,12 +1963,14 @@ def _clear_padding(y: Tensor, ends: Tensor, out: tuple[tuple[int, int], ...],
     slice starts (no positions left at the pool's input, `counts`), whose first
     outputs would read what comes before the slice.
     """
+    if ends is None:
+        return y
     ended = (_valid(ends, counts) <= 0).any(dim=1)
     y = _mask_end(y, ends, out, 0.0)
     return y.masked_fill(ended.view(-1, *[1] * (y.dim() - 1)), 0.0)
 
 
-def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
+def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor | None, counts: tuple[tuple[int, int], ...],
                  avg: tuple) -> Tensor:  # fmt: skip
     """
     Rescale an avg pool's output from the divisor it used on this slice to the
@@ -1969,6 +1980,8 @@ def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, in
     or with [0, n) (not), where n is the input size; past the end, masked zeros
     add nothing to the sum, so only the divisor differs.
     """
+    if ends is None:  # the divisors differ only at outputs that `run_tile` crops off
+        return y
     kernel, stride, padding, _, include, _ = avg
     valid = _valid(ends, counts)
     B, ndim = valid.shape

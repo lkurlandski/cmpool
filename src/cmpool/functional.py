@@ -56,6 +56,7 @@ from cmpool._tiling import Fill
 from cmpool._tiling import Staging
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
+from cmpool._tiling import ends_inside
 from cmpool._tiling import fill_beyond
 from cmpool._tiling import prefetch
 from cmpool._tiling import prepare
@@ -645,8 +646,10 @@ def _reduce(
         # NOTE: no prefetch here: the checkpoint would save each prefetched
         # tile input for the backward, so memory would grow with the input.
         state = _State(target) if isinstance(op, str) else _State(target, op)
+        checked = _tiles_to_check(run, plan, tiles, fill)
         partials = [
-            _checkpoint_tile(partial, body, state, x, tile, tile is tiles[0]) for tile in tiles
+            _checkpoint_tile(partial, body, state, x, tile, i in checked)
+            for i, tile in enumerate(tiles)
         ]
     else:
         partials = [partial(x, tile, moved) for tile, moved in prefetch(x, tiles, staging)]
@@ -706,6 +709,20 @@ class _State:
         pass
 
 
+def _tiles_to_check(
+    run: Callable[..., Tensor], plan: TilePlan, tiles: Sequence[Tile], fill: Fill | None
+) -> set[int]:
+    """
+    Indices of the tiles to check for in-place writes. All tiles run the same
+    operations, except that only some run the traced graph's masks, which copy
+    their input: so the first tile with them and the first without.
+    """
+    first: dict[bool, int] = {}
+    for i, tile in enumerate(tiles):
+        first.setdefault(ends_inside(run, plan, tile, fill), i)
+    return set(first.values())
+
+
 def _checkpoint_tile(
     run: Callable[..., tuple[Tensor, ...]],
     body: nn.Module,
@@ -723,8 +740,7 @@ def _checkpoint_tile(
     # NOTE: bodies draw no random numbers (dropout masks depend only on the
     # call's seed), so the RNG state need not be replayed. Replaying it also fails
     # when compiling the body first touches the device inside the checkpoint.
-    # NOTE: one checked tile per call is enough, as all tiles run the same
-    # operations. The check keeps the tile's activations until its forward ends.
+    # NOTE: the check keeps the tile's activations until its forward ends.
     def contexts() -> tuple[Any, Any]:  # for the forward, and for running it again
         return _check_in_place(body) if check else nullcontext(), state
 
@@ -837,8 +853,9 @@ def _search(
         kept: list[Tensor] = []
         state = _State(body)
         offset = 0
-        for tile in tiles:
-            values, flat = _checkpoint_tile(candidates, body, state, x, tile, tile is tiles[0])
+        checked = _tiles_to_check(run, plan, tiles, fill)
+        for i, tile in enumerate(tiles):
+            values, flat = _checkpoint_tile(candidates, body, state, x, tile, i in checked)
             source = offset + torch.arange(values.shape[2], device=device).expand_as(flat)
             offset += values.shape[2]
             kept.append(values)

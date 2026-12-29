@@ -16,6 +16,10 @@ from torch import Tensor
 from torch import nn
 
 import cmpool
+from cmpool._analysis import analyze
+from cmpool._geometry import TilePlan
+from cmpool._tiling import call_body
+from cmpool._tiling import ends_inside
 
 _POOLS: dict[str, Any] = {
     "tiles": lambda body, **options: cmpool.MaxPool(body, algorithm="tiles", **options),
@@ -62,6 +66,41 @@ def test_raises_with_a_single_tile(kind: str) -> None:
     body = _body(nn.Sigmoid(), nn.Hardswish(inplace=True))
     with pytest.raises(RuntimeError, match="in place"):
         _POOLS[kind](body, tile_size=10_000)(_input())
+
+
+def test_checks_a_tile_with_and_one_without_masks() -> None:
+    """
+    Tiles that run past a sample's end copy the input of `log` to mask it, so writing to it later is
+    fine there, but not in the other tiles. Either can come first.
+    """
+
+    class Body(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv1d(2, 3, 9)
+
+        def forward(self, x: Tensor) -> Tensor:
+            h = self.conv(nn.functional.pad(x, (8, 0))).abs()
+            y = h.log()
+            h.mul_(2)
+            return y
+
+    body = Body().double()
+    geometry = analyze(body, ndim=1, traced=True).geometry
+    orders = set()
+    for tile_size, size in itertools.product((18, 20, 24), range(8, 41)):
+        x = _input()[:, :, :size]
+        plan = TilePlan(geometry, (size,), tile_size)
+        inside = [ends_inside(call_body, plan, tile, None) for tile in plan]
+        orders.add((inside[0], any(inside)))
+        for kind in ("tiles", "mean"):
+            pool = _POOLS[kind](body, tile_size=tile_size, traced=True)
+            if any(inside):
+                with pytest.raises(RuntimeError, match="in place"):
+                    pool(x)
+            else:
+                pool(x).sum().backward()
+    assert orders == {(True, True), (False, True), (False, False)}
 
 
 def test_functional_in_place_op_raises() -> None:

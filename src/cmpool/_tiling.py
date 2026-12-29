@@ -56,6 +56,7 @@ __all__ = [
     "call_body",
     "check_pad_value",
     "compute_device",
+    "ends_inside",
     "pad_short",
     "prefetch",
     "prepare",
@@ -340,7 +341,8 @@ def run_tile(
     Args:
         staging: Moves the tile's input to the compute device.
         ends: (B, ndim) end of each sample on the compute device for the traced
-            graph, or None to call the body as usual.
+            graph, or None to call the body as usual. The graph's masks are
+            skipped if the tile `ends_inside` every sample.
         seed: The seed of active dropout's masks (`_dropout.draw_seed`), or None.
         moved: The tile's input, cut at the end of `x`, already on the compute
             device (from `prefetch` or a stream; `x` is then not read), or None.
@@ -353,9 +355,7 @@ def run_tile(
     # smaller than one tile, so the input size never changes a compiled shape.
     # An eager body has no such constraint, and padding wastes up to a
     # tile per dim.
-    per_tile = plan.outputs_per_tile
-    if run is call_body:
-        per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
+    per_tile = _outputs_run(run, plan, tile)
     tile_extent = input_extent(plan.geometry, per_tile)
     xt = moved
     if xt is None:
@@ -374,7 +374,8 @@ def run_tile(
     if fill is not None and fill.reaches(tile.in_start, tile_extent):
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
     if ends is not None:
-        ends = _relative(ends, tile.in_start)
+        inside = ends_inside(run, plan, tile, fill)
+        ends = None if inside else _relative(ends, tile.in_start)
     masks = None
     if seed is not None:
         samples = torch.arange(xt.shape[0], device=seed.device)
@@ -386,6 +387,28 @@ def run_tile(
         crop = (slice(o, o + n) for o, n in zip(tile.out_offset, per_tile, strict=True))
         y = y[(slice(None), slice(None), *crop)]
     return y
+
+
+def _outputs_run(run: Callable[..., Tensor], plan: TilePlan, tile: Tile) -> tuple[int, ...]:
+    """
+    Outputs per dim that `run_tile` computes for a tile.
+    """
+    if run is not call_body:
+        return plan.outputs_per_tile
+    return tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
+
+
+def ends_inside(run: Callable[..., Tensor], plan: TilePlan, tile: Tile, fill: Fill | None) -> bool:
+    """
+    Whether an eager body's tile ends before every sample does, so that the
+    masks of the traced graph would change nothing.
+    """
+    # NOTE: never for a compiled body: skipping the masks would compile it twice.
+    if run is not call_body:
+        return False
+    lowest = plan.input_size if fill is None else fill.lowest
+    extent = input_extent(plan.geometry, _outputs_run(run, plan, tile))
+    return all(a + e <= m for a, e, m in zip(tile.in_start, extent, lowest, strict=True))
 
 
 def _relative(ends: Tensor, start: Sequence[int]) -> Tensor:
@@ -780,7 +803,8 @@ def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> boo
 def call_body(
     body: nn.Module, x: Tensor, ends: Tensor | None = None, masks: Masks | None = None
 ) -> Tensor:
-    return body(x) if ends is None else body(x, ends, masks)
+    # The traced graph takes ends and masks (None: no masks past the end, no dropout).
+    return body(x) if ends is None and masks is None else body(x, ends, masks)
 
 
 # body -> options key -> compiled copy of call_body. Weak keys: an entry dies with its body.

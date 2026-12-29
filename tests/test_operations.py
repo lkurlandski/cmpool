@@ -19,9 +19,11 @@ import torch
 from torch import Tensor
 from torch import nn
 from torch.nn import functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from cmpool import _analysis
 from cmpool._analysis import analyze
+from cmpool._geometry import TilePlan
 from cmpool._reference import reference_max_pool
 from cmpool._reference import reference_reduce
 from cmpool.functional import max_pool
@@ -205,30 +207,133 @@ _INFINITE_AT_ZERO = [
 ]  # fmt: skip
 
 
+def _check_finite(body: nn.Module, x: Tensor, lengths: Tensor, **options: Any) -> None:
+    """The pools give the reference's gradients, which are finite."""
+    x.requires_grad_()
+    inputs = [x, *body.parameters()]
+    geometry = analyze(body, ndim=x.dim() - 2, traced=True).geometry
+    options |= {"lengths": lengths, "traced": True}
+    total = reference_reduce(body, x * 1, op="sum", lengths=lengths, geometry=geometry)
+    top = reference_max_pool(body, x * 1, lengths=lengths, geometry=geometry)[0]
+    for pool, want in (
+        (lambda: reduce(body, x * 1, op="sum", **options), total),
+        (lambda: max_pool(body, x * 1, **options), top),
+        (lambda: max_pool(body, x * 1, algorithm="tiles", **options), top),
+    ):
+        got = pool()
+        torch.testing.assert_close(got, want, rtol=1e-9, atol=1e-9)
+        wanted = torch.autograd.grad(want.sum(), inputs, retain_graph=True)
+        assert all(w.isfinite().all() for w in wanted)
+        for g, w in zip(torch.autograd.grad(got.sum(), inputs), wanted, strict=True):
+            torch.testing.assert_close(g, w, rtol=1e-8, atol=1e-8)
+
+
+# With tiles of 5: past every sample's end, inside some samples, inside all of them.
+@pytest.mark.parametrize("lengths", [[23, 9, 5], [23, 21, 17], [23, 23, 23]])
 @pytest.mark.parametrize("padding", [0, 1])
 @pytest.mark.parametrize("code", _INFINITE_AT_ZERO)
 def test_infinite_derivatives_past_the_end_do_not_reach_the_gradients(
-    code: str, padding: int
+    code: str, padding: int, lengths: list[int]
 ) -> None:
     init = f"self.conv = nn.Conv1d(4, 4, 3, padding={padding}, bias=False, dtype=torch.float64)"
     body = make_body(code, init)
     torch.manual_seed(1)
-    x = torch.randn(3, 4, 23, dtype=torch.float64, requires_grad=True)
-    lengths = torch.tensor([23, 9, 5])
-    inputs = [x, *body.parameters()]
-    geometry = analyze(body, ndim=1, traced=True).geometry
-    options: dict[str, Any] = {"lengths": lengths, "tile_size": 5, "traced": True}
-    for got, want in (
-        (reduce(body, x * 1, op="sum", **options),
-         reference_reduce(body, x * 1, op="sum", lengths=lengths, geometry=geometry)),
-        (max_pool(body, x * 1, **options),
-         reference_max_pool(body, x * 1, lengths=lengths, geometry=geometry)[0]),
-    ):  # fmt: skip
-        torch.testing.assert_close(got, want, rtol=1e-9, atol=1e-9)
-        wanted = torch.autograd.grad(want.sum(), inputs)
-        assert all(w.isfinite().all() for w in wanted)
-        for g, w in zip(torch.autograd.grad(got.sum(), inputs), wanted, strict=True):
-            torch.testing.assert_close(g, w, rtol=1e-8, atol=1e-8)
+    x = torch.randn(3, 4, 23, dtype=torch.float64)
+    _check_finite(body, x, torch.tensor(lengths), tile_size=5)
+
+
+_NORMALIZED = {
+    "divide": "h = h / h.square().sum(1, keepdim=True)",
+    "in-place": "g = h * 1\ng /= h.square().sum(1, keepdim=True)\nh = g",
+    "sqrt": "h = h.abs().sqrt()",
+    "log": "h = h.abs().log()",
+}
+
+
+@pytest.mark.parametrize("backend", [None, "eager"])
+@pytest.mark.parametrize("ragged", [False, True])
+@pytest.mark.parametrize("ndim", [1, 2, 3])
+@pytest.mark.parametrize("kind", _NORMALIZED)
+def test_infinite_derivatives_between_padded_layers(
+    kind: str, ndim: int, ragged: bool, backend: str | None
+) -> None:
+    conv = f"nn.Conv{ndim}d(4, 4, 3, padding=1, bias=False, dtype=torch.float64)"
+    body = make_body(f"{_NORMALIZED[kind]}\nh = self.last(h)",
+                     f"self.conv = {conv}; self.last = {conv}")  # fmt: skip
+    size = {1: 23, 2: 13, 3: 9}[ndim]
+    torch.manual_seed(1)
+    x = torch.randn(2, 4, *[size] * ndim, dtype=torch.float64)
+    lengths = torch.tensor([[size] * ndim, [size - 2 * ragged] * ndim])
+    options = {"compile_options": {"backend": backend}} if backend else {}
+    _check_finite(body, x, lengths.squeeze(1) if ndim == 1 else lengths, tile_size=6, **options)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("ndim", [1, 2, 3])
+@pytest.mark.parametrize("kind", ["divide", "sqrt"])
+def test_infinite_derivatives_on_the_gpu(kind: str, ndim: int, compiled: bool) -> None:
+    conv = f"nn.Conv{ndim}d(4, 4, 3, padding=1, bias=False, dtype=torch.float64)"
+    body = make_body(f"{_NORMALIZED[kind]}\nh = self.last(h)",
+                     f"self.conv = {conv}; self.last = {conv}").cuda()  # fmt: skip
+    size = {1: 23, 2: 13, 3: 9}[ndim]
+    x = torch.randn(2, 4, *[size] * ndim, dtype=torch.float64, device="cuda")
+    lengths = torch.tensor([[size] * ndim, [size - 2] * ndim])
+    options = {"compile_options": {}} if compiled else {}
+    _check_finite(body, x, lengths.squeeze(1) if ndim == 1 else lengths, tile_size=6, **options)
+
+
+@pytest.mark.parametrize("init", [
+    "self.conv = nn.Conv1d(4, 4, 1, bias=False, dtype=torch.float64)",  # 0 from the first position
+    "self.conv = nn.Conv1d(4, 4, 3, padding=1, bias=False, dtype=torch.float64)",
+])  # fmt: skip
+def test_samples_that_end_anywhere_in_a_tile(init: str) -> None:
+    """Off by one, the pool would skip masks that it needs."""
+    init += "; self.last = nn.Conv1d(4, 4, 3, padding=1, dtype=torch.float64)"
+    body = make_body(f"{_NORMALIZED['divide']}\nh = self.last(h)", init)
+    torch.manual_seed(1)
+    x = torch.randn(2, 4, 19, dtype=torch.float64)
+    for length in range(4, 20):
+        for tile_size in (5, 6):
+            lengths = torch.tensor([length, 19])
+            _check_finite(body, x.detach(), lengths, tile_size=tile_size)
+            _check_finite(body, x[:, :, :length].detach(), lengths.clamp(max=length),
+                          tile_size=tile_size)  # fmt: skip
+
+
+def test_a_large_dividend_past_the_end_does_not_overflow() -> None:
+    """A dividend past the end is not masked, so the divisor's constant must not enlarge it."""
+    code = "h = (h + 4e4) / (h.abs() + 1e4)\nh = self.last(h)"
+    body = make_body(code, "self.last = nn.Conv1d(4, 4, 3); self.half()")
+    x = torch.randn(2, 4, 23, dtype=torch.float16)
+    y = reduce(body, x, op="sum", lengths=torch.tensor([23, 7]), tile_size=5, traced=True)
+    for g in torch.autograd.grad(y.sum(), list(body.parameters())):
+        assert g.isfinite().all()
+
+
+def test_only_tiles_past_a_samples_end_are_masked() -> None:
+    class Count(TorchDispatchMode):
+        masks = 0
+
+        def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None):
+            self.masks += "masked_fill" in str(func)
+            return func(*args, **(kwargs or {}))
+
+    body = make_body("h = h / h.exp()\nh = self.last(h)",
+                     "self.last = nn.Conv1d(4, 4, 3, padding=1, dtype=torch.float64)")  # fmt: skip
+    x = torch.randn(2, 4, 60, dtype=torch.float64)
+
+    def masks(lengths: list[int], tile_size: int = 10) -> int:
+        with Count() as count:
+            reduce(body, x, lengths=torch.tensor(lengths), tile_size=tile_size, traced=True)
+        return count.masks
+
+    # The divisor and the padded conv's input in the one or two tiles that reach the end; the
+    # reduction itself masks each tile's invalid outputs.
+    everywhere, equal, ragged = masks([60, 4]), masks([60, 60]), masks([60, 40])
+    assert equal < ragged < everywhere
+    tiles = len(TilePlan(analyze(body, ndim=1, traced=True).geometry, (60,), 10))
+    assert everywhere - equal >= 2 * (tiles - 2)
 
 
 def test_infinite_derivatives_in_a_tile_that_reads_only_padding() -> None:
@@ -257,6 +362,15 @@ def test_finite_derivatives_cost_no_mask(code: str) -> None:
     graph = analyze(make_body(code), ndim=1, traced=True).graph
     assert graph is not None
     assert not any(node.target is _analysis._mask_end for node in graph.graph.nodes)
+
+
+@pytest.mark.parametrize("code", ["h = h / h.exp()", "h = h % h.exp()", "h = h * 1\nh /= h.exp()"])
+def test_a_division_masks_only_its_divisor(code: str) -> None:
+    graph = analyze(make_body(code), ndim=1, traced=True).graph
+    assert graph is not None
+    (mask,) = [n for n in graph.graph.nodes if n.target is _analysis._mask_end]
+    assert isinstance(mask.args[0], torch.fx.Node) and mask.args[0].target == "exp"
+    assert mask.args[-1] is False  # not in place: the division does not write to it
 
 
 @pytest.mark.parametrize("name", sorted(pointwise(in_place=True)))

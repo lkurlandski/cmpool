@@ -750,6 +750,10 @@ def test_masked_graph_matches_each_sample_on_slices(data: st.DataObject, ndim: i
         expected.append(y)
     ends = torch.tensor(lengths)
 
+    # If all samples end where x does, or later, the masks change nothing.
+    full = torch.tensor([size] * 3)
+    torch.testing.assert_close(graph(x), graph(x, full), rtol=0, atol=0, equal_nan=True)
+
     y = graph(_junk(x, tuple(n + 5 for n in size)), ends)
     for b, want in enumerate(expected):
         got = y[(b, slice(None), *map(slice, want.shape[1:]))]

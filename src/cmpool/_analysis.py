@@ -919,6 +919,15 @@ _IN_PLACE_OPERATORS = (
     operator.imod, operator.ipow, operator.iand, operator.ior, operator.ixor, operator.ilshift,
     operator.irshift,
 )
+_DIVISIONS = {"div", "divide", "true_divide", "truediv", "itruediv", "remainder", "fmod", "mod",
+              "imod"}
+_POWERS = {"pow", "float_power", "ipow"}
+# Operations with an infinite derivative somewhere, often at 0, by the value that their inputs
+# get past each sample's end (`_masked_graph`): one where all derivatives are finite.
+_SINGULAR: dict[str, float] = dict.fromkeys(
+    {"sqrt", "rsqrt", "log", "log1p", "log2", "log10", "logit", "xlogy", "asin", "acos", "atanh",
+     "erfinv", "reciprocal", "addcdiv", "atan2", "hypot"} | _DIVISIONS | _POWERS, 0.5
+) | {"acosh": 2.0}
 _CAST_NAMES = {
     "to", "type", "float", "double", "half", "bfloat16", "long", "int", "short", "bool", "byte",
     "char", "contiguous", "clone", "detach", "type_as", "requires_grad_",
@@ -1159,9 +1168,7 @@ class _Interpreter:
     def _call(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> Any:
         leaves = _leaves((args, kwargs))
         derived = [v for v in leaves if isinstance(v, _DERIVED)]
-        name = str(
-            node.target if node.op == "call_method" else getattr(node.target, "__name__", "")
-        )
+        name = _operation_name(node)
         if name in _RANDOM_NAMES:
             self._fail(node, "draws random numbers, so the body is not deterministic",
                        "Remove the randomness from the body.")  # fmt: skip
@@ -1431,6 +1438,20 @@ class _Interpreter:
                        _UNKNOWN_FIX)  # fmt: skip
         labels = tuple(a for a in axes if a is not None)
         assert len(labels) == rank
+        name = _operation_name(node).removesuffix("_")
+        source = node.args[0] if node.args else None
+        first = self.env[source] if isinstance(source, fx.Node) else None
+        # Not for `h / 2` or `h ** 2`, whose derivatives are finite everywhere.
+        harmless = len(tensors) == 1 and first is tensors[0] and (
+            name in _DIVISIONS
+            or (name in _POWERS and isinstance(leaves[1], (int, float)) and leaves[1] >= 1)
+        )  # fmt: skip
+        if name in _SINGULAR and not harmless:
+            inputs = [(n, self.env[n]) for n in node.all_input_nodes]
+            node.meta["cmpool_singular"] = (
+                _SINGULAR[name],
+                [(n, _counts(t.geometry), t.axes) for n, t in inputs if isinstance(t, _Tensor)],
+            )
         return _Tensor(labels, geometry)
 
     def _cat(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
@@ -1814,6 +1835,9 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     Copy of the traced graph, called as (x, ends, masks), with a mask in front
     of each padded op, a divisor fix after each padded avg pool and a
     `SeededDropout` in place of each dropout call (`Analysis.graph`).
+    The inputs of an operation with infinite derivatives (`_SINGULAR`) are masked,
+    too: past a sample's end they are often 0, and backward would multiply an
+    infinite derivative by the zero gradient of the dropped outputs, giving NaN.
     A padded max pool's outputs past the sample's end are set to 0 after it: a
     window there may hold only masked -inf, and -inf would turn into NaN in
     gradients downstream, even though those outputs are dropped.
@@ -1827,6 +1851,15 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     # users, which would hide the pool from a later mask looking for its input.
     fixes = []
     for node in list(graph.nodes):
+        singular, inputs = node.meta.get("cmpool_singular", (0.0, ()))
+        for i, (source, counts, axes) in enumerate(inputs):
+            # NOTE: an operation that writes in place must still write to its input's memory.
+            in_place = i == 0 and _writes_in_place(node, root)
+            with graph.inserting_before(node):
+                masked = graph.call_function(
+                    _mask_end, (source, ends, counts, singular, axes, in_place)
+                )
+            node.replace_input_with(source, masked)
         spec = node.meta.get("cmpool_mask")
         if spec is None:
             continue
@@ -1883,21 +1916,34 @@ def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
     )  # fmt: skip
 
 
-def _mask_end(x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
-              fill: float) -> Tensor:  # fmt: skip
+def _mask_end(
+    x: Tensor,
+    ends: Tensor,
+    counts: tuple[tuple[int, int], ...],
+    fill: float,
+    axes: tuple[int | str, ...] | None = None,
+    in_place: bool = False,
+) -> Tensor:
     """
-    Set the positions of x past each sample's end to `fill` (the next op's pad
-    value), so that op pads there as it would at the sample's real end.
+    Set the positions of x past each sample's end to `fill`: the next op's pad
+    value, so that op pads there as it would at the sample's real end, or a value
+    where its derivative is finite.
+
+    Args:
+        axes: The layout of x (`_Tensor.axes`), by default (B, C, *spatial).
     """
+    if axes is not None and not x.is_floating_point():
+        return x  # no gradients
     valid = _valid(ends, counts)
     B, ndim = valid.shape
+    axes = axes or (_BATCH, _FEATURE, *range(ndim))
     keep = torch.ones((), dtype=torch.bool, device=x.device)
     for d in range(ndim):
-        shape = [B] + [1] * ndim
-        shape[1 + d] = x.shape[2 + d]
-        position = torch.arange(x.shape[2 + d], device=x.device)
-        keep = keep & (position < valid[:, d : d + 1]).view(shape)
-    return x.masked_fill(~keep.unsqueeze(1), fill)
+        n = x.shape[axes.index(d)]
+        limit = valid[:, d].view([B if a == _BATCH else 1 for a in axes])
+        position = torch.arange(n, device=x.device).view([n if a == d else 1 for a in axes])
+        keep = keep & (position < limit)
+    return x.masked_fill_(~keep, fill) if in_place else x.masked_fill(~keep, fill)
 
 
 def _clear_padding(y: Tensor, ends: Tensor, out: tuple[tuple[int, int], ...],
@@ -1971,6 +2017,10 @@ def _fetch(root: nn.Module, target: str) -> Any:
     for part in target.split("."):
         value = getattr(value, part)
     return value
+
+
+def _operation_name(node: fx.Node) -> str:
+    return str(node.target if node.op == "call_method" else getattr(node.target, "__name__", ""))
 
 
 def _target_name(node: fx.Node) -> str:

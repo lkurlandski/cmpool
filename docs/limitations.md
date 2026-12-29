@@ -33,9 +33,10 @@ These warning zones encompass behavior that might be somewhat unexpected or unin
   float16, ran at about half speed in our benchmarks.
 - A padded max pool with a kernel size of 2 and a dilation above 1 can produce NaN gradients when
   the samples in a batch have different sizes, because some of its windows hold only padding.
-- With padded bodies or samples of different sizes, the body also runs on zeros past a sample's end.
-  If it has an infinite derivative there, e.g., `h.sqrt()` or `1 / h` after layers without a bias,
-  the gradients can be NaN. Keep such values away from zero, e.g., `(h + 1e-6).sqrt()`.
+- With samples of different sizes, the body also runs on zeros past a sample's end. If it has an
+  infinite derivative there, e.g., `h.sqrt()` or `1 / h` after layers without a bias, the gradients
+  can be NaN. Pass `traced=True`, which avoids this except inside `@cmpool.local` modules, or keep
+  such values away from zero, e.g., `(h + 1e-6).sqrt()`.
 - With a `process_group`, a process that crashes, runs out of memory, or skips the forward or
   backward pass leaves the others waiting until the group's timeout. A pool with a `process_group`
   can't be copied with `copy.deepcopy` or pickled whole, but its `state_dict` can.

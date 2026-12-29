@@ -2,7 +2,19 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-28): 0.5.2 released (PyPI, GitHub, documentation site)
+## Now (2026-12-29): NaN gradients fixed on `dev`, not released or pushed
+
+- With `traced=True`, infinite derivatives past a sample's end no longer make gradients NaN (D112).
+  With `traced=False` they still can (documented; the remedy is `traced=True`).
+- Fuzzed again on the CPU, every mode, clean: `agent/experiments/fuzzing/findings.md`, section E.
+- **Open**: GPU tests of this change (all four GPUs were busy); torch 2.11 / Python 3.10; the cost of
+  the new masks was not measured (only bodies with such operations have them).
+- **Next, in a new session: score-based selection** (chosen by the maintainer, 2026-12-29). Start with
+  a short design note to review before any code: `MaxPool` option or new module, how the score and
+  feature channels are named, how scores get a gradient (proposal: return them with the features).
+  See `agent/experiments/issues-draft.md`.
+
+## Before (2026-12-28): 0.5.2 released (PyPI, GitHub, documentation site)
 
 - The minimum is torch 2.11 again (D110). The failing GPU tests came from a bug in torch 2.11 and
   2.12 (`agent/experiments/versions/versions.md`); the tests turn torch's compile cache off there.

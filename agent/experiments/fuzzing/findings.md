@@ -78,3 +78,15 @@ After the fixes of A1-A3: `fuzz_options` seeds 81-83 and 91-93 (dropout), `fuzz_
 
 After the fixes of A4-A14: `fuzz_options` 111-114 and 121-122 (dropout), `fuzz_structure` 131-133,
 `fuzz_distributed` 141, `fuzz_second_order` 151, `fuzz_loose` and `fuzz_ties` 101-102 are clean.
+
+## E. Round of 2026-12-29, after D112 (CPU only)
+
+`test_random_bodies.py` and `fuzz_options.py` no longer excuse NaN gradients with `traced=True`. This
+found a second source: tiles whose outputs read only padding were filled with zeros instead of input.
+
+Clean afterwards: random bodies, seeds 411-424 (300 x 5 each); `fuzz_options` 501-509 and 512-516, 521-527
+(1,200-2,000 each: float64, float32, bf16, 3D, dropout), 531-535 (dynamo, 40 each), 541-544 (inductor,
+15 each); `fuzz_ties` 601-602, `fuzz_loose` 603-604, `fuzz_second_order` 605-606, `fuzz_distributed`
+607, `fuzz_structure` 608-609, `fuzz_calls`. Seeds 510-511 (dynamo, 200 each) ran out of time.
+
+Not done: anything on a GPU, two GPUs, torch 2.11 / Python 3.10, ROCm.

@@ -356,7 +356,16 @@ def run_tile(
     if run is call_body:
         per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
     tile_extent = input_extent(plan.geometry, per_tile)
-    xt = staging.move(_tile_input(x, tile)) if moved is None else moved
+    xt = moved
+    if xt is None:
+        # NOTE: outputs next to the start read padding, so `tile.in_stop` can come before the
+        # end of the slice. Zeros there would be harmless in the forward, but the body can have
+        # infinite derivatives at them (`_analysis._masked_graph`), so read the real input.
+        box = (
+            slice(a, max(a, min(a + e, n)))
+            for a, e, n in zip(tile.in_start, tile_extent, x.shape[2:], strict=True)
+        )
+        xt = staging.move(x[(slice(None), slice(None), *box)])
     pad = []
     for n, e in zip(reversed(xt.shape[2:]), reversed(tile_extent), strict=True):
         pad += [0, e - n]

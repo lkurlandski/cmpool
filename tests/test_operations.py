@@ -189,6 +189,76 @@ def test_pointwise_operation(name: str) -> None:
         _check("h = " + template.format(a="h", b="h * 2", c="h.abs()"))
 
 
+# Finite gradients wherever `h` isn't 0, but infinite derivatives (or 0 / 0) there.
+_INFINITE_AT_ZERO = [
+    *(f"h = (h.abs() / 9).{name}()" for name in
+      ("sqrt", "rsqrt", "log", "log2", "log10", "logit", "erfinv", "reciprocal")),
+    *(f"h = (1 - h.abs() / 9).{name}()" for name in ("asin", "acos", "atanh")),
+    "h = (1 + h.abs()).acosh()", "h = (h.abs() / 9 - 1).log1p()", "h = 1 / h", "h = h / h.abs()",
+    "h = h % (h * 2)", "h = torch.fmod(h, h * 2)", "h = h.abs() ** 0.5", "h = h.abs().pow(-1)",
+    "h = torch.float_power(h.abs(), 0.5)", "h = h.abs() ** h", "h = torch.xlogy(h, h.abs())",
+    "h = torch.atan2(h, h * 2)", "h = torch.hypot(h, h)", "h = torch.addcdiv(h, h, h * 2)",
+    "h = h.mT\nh = (1 / h).mT", "h = (1 / h.permute(2, 1, 0)).permute(2, 1, 0)",
+    "h = h + 1 / h.mean(1, keepdim=True)", "v = h.abs()\nv.sqrt_()\nh = v",
+    "v = h * 1\nw = v\nw.div_(v * 2 + h)\nh = v + w", "h = h * 1\nh /= h * 2",
+    "h = 1 / (h[..., 2:] - h[..., :-2])",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("padding", [0, 1])
+@pytest.mark.parametrize("code", _INFINITE_AT_ZERO)
+def test_infinite_derivatives_past_the_end_do_not_reach_the_gradients(
+    code: str, padding: int
+) -> None:
+    init = f"self.conv = nn.Conv1d(4, 4, 3, padding={padding}, bias=False, dtype=torch.float64)"
+    body = make_body(code, init)
+    torch.manual_seed(1)
+    x = torch.randn(3, 4, 23, dtype=torch.float64, requires_grad=True)
+    lengths = torch.tensor([23, 9, 5])
+    inputs = [x, *body.parameters()]
+    geometry = analyze(body, ndim=1, traced=True).geometry
+    options: dict[str, Any] = {"lengths": lengths, "tile_size": 5, "traced": True}
+    for got, want in (
+        (reduce(body, x * 1, op="sum", **options),
+         reference_reduce(body, x * 1, op="sum", lengths=lengths, geometry=geometry)),
+        (max_pool(body, x * 1, **options),
+         reference_max_pool(body, x * 1, lengths=lengths, geometry=geometry)[0]),
+    ):  # fmt: skip
+        torch.testing.assert_close(got, want, rtol=1e-9, atol=1e-9)
+        wanted = torch.autograd.grad(want.sum(), inputs)
+        assert all(w.isfinite().all() for w in wanted)
+        for g, w in zip(torch.autograd.grad(got.sum(), inputs), wanted, strict=True):
+            torch.testing.assert_close(g, w, rtol=1e-8, atol=1e-8)
+
+
+def test_infinite_derivatives_in_a_tile_that_reads_only_padding() -> None:
+    class Body(nn.Module):
+        norm: nn.Module
+
+        def forward(self, x: Tensor) -> Tensor:
+            return F.pad(self.norm(1 / x), (3, 0))
+
+    body = Body()
+    body.norm = nn.BatchNorm1d(4, dtype=torch.float64).eval()
+    x = torch.randn(2, 4, 6, dtype=torch.float64)
+    geometry = analyze(body, ndim=1, traced=True).geometry
+    got = reduce(body, x, op="sum", tile_size=1, traced=True)
+    want = reference_reduce(body, x, op="sum", geometry=geometry)
+    for g, w in zip(
+        torch.autograd.grad(got.sum(), list(body.parameters())),
+        torch.autograd.grad(want.sum(), list(body.parameters())),
+        strict=True,
+    ):
+        torch.testing.assert_close(g, w)
+
+
+@pytest.mark.parametrize("code", ["h = h / 2", "h = h.div(3)", "h = h ** 2", "h = h % 0.3"])
+def test_finite_derivatives_cost_no_mask(code: str) -> None:
+    graph = analyze(make_body(code), ndim=1, traced=True).graph
+    assert graph is not None
+    assert not any(node.target is _analysis._mask_end for node in graph.graph.nodes)
+
+
 @pytest.mark.parametrize("name", sorted(pointwise(in_place=True)))
 def test_pointwise_in_place_operation(name: str) -> None:
     """Under another name: the result must show in `h` itself."""

@@ -287,7 +287,9 @@ def test_options(data: st.DataObject, ndim: int, traced: bool) -> None:
                 at = (0, c, *found[tuple(t)].tolist())
                 assert not differ(y[at], got[tuple(t)], tol), "index"
     grads = gradients(got, inputs, weights)
-    finite = all(t is None or bool(t.isfinite().all()) for t in [*want_grads, *grads])
+    # Without `traced`, zeros past a sample's end can give NaN gradients (docs/limitations.md).
+    checked = want_grads if traced else [*want_grads, *grads]
+    finite = all(t is None or bool(t.isfinite().all()) for t in checked)
     same = places is None or bool((places == found).all())
     event(f"values compared, {kind}")
     if stable and same and finite and not fragile:

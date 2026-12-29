@@ -22,6 +22,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
+import cmpool
 from cmpool import _analysis
 from cmpool._analysis import analyze
 from cmpool._geometry import TilePlan
@@ -329,6 +330,75 @@ def test_infinite_derivatives_next_to_a_tiles_start(init: str, backend: str | No
     assert checked > 6
 
 
+@pytest.mark.parametrize("backend", [None, "eager"])
+@pytest.mark.parametrize("kernel", [2, 3])
+def test_infinite_derivatives_with_zeros_at_a_tiles_edge(kernel: int, backend: str | None) -> None:
+    """Next to its edges, a tile sees only the zeros there: the input goes on, the tile does not."""
+    conv = f"nn.Conv1d(4, 4, {kernel}, padding=1, bias=False).double()"
+    body = make_body("h = torch.tanh(1 / h)", f"self.conv = {conv}")
+    options = {"compile_options": {"backend": backend}} if backend else {}
+    torch.manual_seed(1)
+    for lengths, position in itertools.product(([20, 20], [20, 15]), range(1, 13)):
+        x = torch.randn(2, 4, 20, dtype=torch.float64)
+        x[:, :, position : position + kernel - 1] = 0
+        _check_finite(body, x, torch.tensor(lengths), tile_size=6, **options)
+
+
+@pytest.mark.parametrize("backend", [None, "eager"])
+@pytest.mark.parametrize("lengths", [[23, 23], [23, 11]])
+@pytest.mark.parametrize("code", [
+    "h = h + h.abs().sqrt()", "v = h.exp()\nh = v * v.log()",
+    "v = h.relu() + 0.1\nh = v.sqrt() * h + v",
+    "v = h.abs()\nh = self.last(v) + v.log()", "v = h.abs()\nh = v.log() + self.last(v)",
+    "v = h.abs()\nh = self.pool(v) + v.rsqrt()", "v = h.abs()\nh = v.rsqrt() + self.pool(v)",
+    "v = h.abs()\nh = (v.mT.log() + v.mT).mT",
+    "v = h.abs()\na, b = v.chunk(2, 1)\nh = torch.cat([a.log() * b, a], 1)",
+    # Views that are shorter than the memory they share.
+    "v = h.abs()\nw = v[:, :, 1:-1]\nh = w.log() + v[:, :, 2:]",
+    "v = h.abs()\nw = v[:, :, 1:-1]\nh = v[:, :, 2:].exp() * w.log()",
+    "v = h.abs()\nw = v[:, :, 1:-1]\nh = v[:, :, 2:] ** 2 / w",
+    "v = h.abs()\nw = self.crop(v)\nh = w.log() + v[:, :, 2:]",
+])  # fmt: skip
+def test_values_that_other_operations_use_too(
+    code: str, lengths: list[int], backend: str | None
+) -> None:
+    """The pools may overwrite values that feed no output, but others may share their memory."""
+
+    @cmpool.local(receptive_field=3)
+    class Crop(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x[:, :, 1:-1]
+
+    conv = "nn.Conv1d(4, 4, 3, padding=1)"
+    init = f"self.conv = {conv}; self.last = {conv}; self.pool = nn.MaxPool1d(3, 1, 1)"
+    body = make_body(f"{code}\nh = self.last(h)", init)  # uses all parameters
+    body.crop = Crop()
+    body.double()
+    options = {"compile_options": {"backend": backend}} if backend else {}
+    torch.manual_seed(1)
+    for tile_size in (9, 12, 30):
+        x = torch.randn(2, 4, 23, dtype=torch.float64)
+        _check_finite(body, x, torch.tensor(lengths), tile_size=tile_size, **options)
+
+
+@pytest.mark.parametrize("tile_size", [5, 100])
+def test_the_input_is_never_overwritten(tile_size: int) -> None:
+    class Body(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return F.pad(x.sqrt(), (2, 2)).log1p()
+
+    x = torch.rand(2, 4, 23, dtype=torch.float64, requires_grad=True)
+    before = x.detach().clone()
+    for lengths in ([23, 23], [23, 9]):
+        options: dict[str, Any] = {
+            "lengths": torch.tensor(lengths), "tile_size": tile_size, "traced": True
+        }  # fmt: skip
+        reduce(Body(), x, **options).sum().backward()
+        max_pool(Body(), x, **options).sum().backward()
+        max_pool(Body(), x, algorithm="tiles", **options).sum().backward()
+        assert torch.equal(x, before)
+
+
 def test_a_large_dividend_past_the_end_does_not_overflow() -> None:
     """A dividend past the end is not masked, so the divisor's constant must not enlarge it."""
     code = "h = (h + 4e4) / (h.abs() + 1e4)\nh = self.last(h)"
@@ -389,16 +459,16 @@ def test_infinite_derivatives_in_a_tile_that_reads_only_padding() -> None:
 def test_finite_derivatives_cost_no_mask(code: str) -> None:
     graph = analyze(make_body(code), ndim=1, traced=True).graph
     assert graph is not None
-    assert not any(node.target is _analysis._mask_end for node in graph.graph.nodes)
+    assert not any(node.target is _analysis._mask_singular for node in graph.graph.nodes)
 
 
 @pytest.mark.parametrize("code", ["h = h / h.exp()", "h = h % h.exp()", "h = h * 1\nh /= h.exp()"])
 def test_a_division_masks_only_its_divisor(code: str) -> None:
     graph = analyze(make_body(code), ndim=1, traced=True).graph
     assert graph is not None
-    (mask,) = [n for n in graph.graph.nodes if n.target is _analysis._mask_end]
+    (mask,) = [n for n in graph.graph.nodes if n.target is _analysis._mask_singular]
     assert isinstance(mask.args[0], torch.fx.Node) and mask.args[0].target == "exp"
-    assert mask.args[-1] is False  # not in place: the division does not write to it
+    assert mask.args[-2] is False  # not in place: the division does not write to it
 
 
 @pytest.mark.parametrize("name", sorted(pointwise(in_place=True)))

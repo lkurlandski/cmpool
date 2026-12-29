@@ -70,25 +70,27 @@ def test_raises_with_a_single_tile(kind: str) -> None:
 
 def test_checks_a_tile_with_and_one_without_masks() -> None:
     """
-    Tiles that run past a sample's end copy the input of `log` to mask it, so writing to it later is
-    fine there, but not in the other tiles. Either can come first.
+    Tiles that run past a sample's end copy the input of a padded layer to mask it, so writing
+    to it later is fine there, but not in the other tiles. Either can come first.
     """
 
     class Body(nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            self.conv = nn.Conv1d(2, 3, 9)
+            self.conv = nn.Conv1d(2, 3, 1)
+            self.middle = nn.Conv1d(3, 3, 3, padding=1, stride=2)
+            self.last = nn.Conv1d(3, 3, 7)
 
         def forward(self, x: Tensor) -> Tensor:
-            h = self.conv(nn.functional.pad(x, (8, 0))).abs()
-            y = h.log()
+            h = self.conv(x)
+            y = self.middle(h)
             h.mul_(2)
-            return y
+            return self.last(nn.functional.pad(y, (6, 0)))
 
     body = Body().double()
     geometry = analyze(body, ndim=1, traced=True).geometry
     orders = set()
-    for tile_size, size in itertools.product((18, 20, 24), range(8, 41)):
+    for tile_size, size in itertools.product((18, 24, 30), range(2, 41, 2)):
         x = _input()[:, :, :size]
         plan = TilePlan(geometry, (size,), tile_size)
         inside = [ends_inside(call_body, plan, tile, None) for tile in plan]

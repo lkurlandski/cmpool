@@ -634,3 +634,9 @@ review.
 - **D115** (Accepted, 2026-12-29): the analysis evaluates constants made from the number of channels, e.g.
   `torch.arange(h.shape[1])`, at a stand-in number (480, or a size of the body's parameters) and checks
   their shapes like other constants'. What cannot be evaluated at any of these is rejected.
+- **D116** (Accepted, 2026-12-29): the masks of operations with infinite derivatives cover both edges of
+  every tile, not only of tiles past a sample's end (replaces the last sentence of D114). Eager tiles
+  overwrite these values in place instead of copying the feature map, which made it free: no slower than
+  D114 on any body, up to 10% faster. *Why:* the maintainer wants it fixed for everybody, but not at the expense
+  of common cases. Values whose memory others need (crops, opaque modules) are copied. Alternative: an
+  option for masks in every tile (not needed).

@@ -122,3 +122,8 @@ random bodies 822-825 (10,000 each); `fuzz_ties` 824, `fuzz_loose` 825, `fuzz_se
 
 After the fixes (D114, D115), clean: random bodies 821, 826 and 851-856 (10,000 each); `fuzz_options` 861-862,
 863 (3D), 864 (dropout), 865 (dynamo, 8); on one GPU 866 and 867 (inductor, 4).
+
+After D116, clean: random bodies 821, 826 and 871-876 (10,000 each); `fuzz_options` 881-882, 883 (3D), 884
+(dropout), 885 (dynamo, 8); `fuzz_second_order` 886; `fuzz_distributed` 887; on one GPU 888, 889 (inductor, 4) and
+901-905 (f16 autocast). Seed 890 (f16 autocast on the GPU) failed once with `IndexError: unordered_map::at` from
+torch's autograd, in the reference and without `traced=True`; not again in 5 runs. Not explained.

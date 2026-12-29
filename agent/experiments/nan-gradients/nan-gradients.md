@@ -69,22 +69,40 @@ Training steps on an L40S (`cost.py`), two samples, time / peak memory against t
 Compiled `Reduce` (1D 4 convs, 2D 8 convs all divide, 3D 4 convs; equal and ragged): D112 -3.4% to +3.1% and
 up to +10% memory, D113 -0.4% to +0.3% and no extra memory. Compiled `sqrt` bodies were not timed.
 
-Left: `sqrt` or `log` after every layer with ragged batches, up to +14%.
+The table predates D116, which is faster still; see below.
 
-## Outputs next to a slice's start (found by fuzzing, D114)
+## Edges of tiles (D114, D116)
 
-In a tile that starts at or after a sample's end, the first outputs of a padded layer read the slice's
-zero padding instead of the real input, are 0, and are cropped off. Only positions past the end were
-masked, so `tanh(1 / F.conv1d(x, w, padding=1))` with a kernel of 2 gave NaN in 96 of 288 small cases. Now the
-graph also gets each slice's start, and the masks of these operations cover the positions whose windows
-begin before it (`_leads`): 0 cases left, at most 1.3% slower ("all divide", "all sqrt"), else nothing.
+Next to a tile's edges, the outputs of a padded layer read the tile's own zero padding instead of the real
+input. They are cropped off, but can be 0, e.g. `tanh(1 / F.conv1d(x, w, padding=1))` past a sample's end
+(D114, found by fuzzing) or next to zeros of the input. The masks cover them now, at both edges, in every tile.
 
-Left, documented in `docs/limitations.md`: the same at the edges of tiles without masks, and at the far
-edge of tiles, if the input is 0 in all channels there but not next to it. With one such run of zeros (kernels
-of 2 and 3, tiles of 4-11), 182 of 896 small cases gave NaN (238 before D113 and D114). A full fix
-needs masks in every tile of padded bodies, which costs most of what D113 gained.
+It costs nothing, as eager tiles no longer copy what they mask (`_analysis._mask_singular`): they overwrite the
+values in place through `.data`. These positions feed no kept output, so their gradient is 0 whatever they hold.
+With the tile's position (and, for equal sizes, the samples' end) known on the host, that is a few
+writes of 5 us each. NOT safe for a crop like `v[:, :, 1:-1]`, whose edges are values that `v` needs, nor for what
+an opaque `@local` module returns: `_covers_its_memory` finds these, and they are copied. Compiled bodies
+copy as before.
+
+Eager steps on an L40S, milliseconds. "Before": the commit before D112. "D114": before D116:
+
+| Body | Pool | Batch | Before | D114 | D116 |
+|---|---|---|---|---|---|
+| 1D, 4 convs, divide | `Reduce` | equal | 569 | 447 | 447 |
+| | | ragged | 570 | 509 | 509 |
+| 2D, 8 convs, all divide | `Reduce` | equal | 427 | 372-391 | 356 |
+| | | ragged | 426 | 433 | 422 |
+| 2D, 8 convs, all sqrt | `Reduce` | equal | 382 | 327 | 315 |
+| | | ragged | 382 | 442 | 397 |
+| | "windows" | equal | 117 | 91 | 92 |
+| | | ragged | 116 | 111 | 110 |
+| 3D, 4 convs, all sqrt | `Reduce` | equal | 530 | - | 524 |
+| | | ragged | 532 | - | 551 |
+
+Compiled, "all sqrt" is 3% slower than before D112, with 8% more
+memory, since D112.
 
 ## Tests
 
-`tests/test_operations.py` (`infinite`, `cost_no_mask`, `masks_only`, `anywhere`, `overflow`, `tiles_start`), `test_in_place.py`, `tests/test_random_bodies.py` (no longer
+`tests/test_operations.py` (`infinite`, `cost_no_mask`, `masks_only`, `anywhere`, `overflow`, `tiles_start`, `tiles_edge`, `use_too`, `never_overwritten`), `test_in_place.py`, `tests/test_random_bodies.py` (no longer
 excuses NaN with `traced=True`), `fuzz_options.py`. Rounds: `../fuzzing/findings.md`, section E.

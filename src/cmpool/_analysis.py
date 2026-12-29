@@ -1090,6 +1090,19 @@ class _Interpreter:
                     "Use the out-of-place version of the operation, or clone the tensor first.",
                 )
 
+    def _covers_its_memory(self, node: fx.Node) -> bool:
+        """
+        Whether each position of `node` has the same window as the memory it is stored
+        in, which other operations may read through other views. Not for a crop.
+        """
+        memory, _ = self.memory[node]
+        module = self.root.get_submodule(str(memory.target)) if memory.op == "call_module" else None
+        if module is not None and _declared(module) is not None:
+            return False  # an opaque module may return a view of its input
+        value, whole = self.env[node], self.env[memory]
+        value, whole = (v.part if isinstance(v, _Parts) else v for v in (value, whole))
+        return isinstance(whole, _Tensor) and whole.geometry == value.geometry
+
     def _returns_input_memory(self, node: fx.Node) -> bool:
         """Whether the result is, or may be, (a view of) the first input's memory."""
         if _writes_in_place(node, self.root):
@@ -1486,7 +1499,7 @@ class _Interpreter:
             node.meta["cmpool_singular"] = (
                 _SINGULAR[name],
                 [
-                    (n, _counts(t.geometry), t.axes, _leads(t.geometry))
+                    (n, t.geometry, t.axes, self._covers_its_memory(n))
                     for n, t in inputs
                     if isinstance(t, _Tensor)
                 ],
@@ -1874,12 +1887,13 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     Copy of the traced graph, called as (x, ends, masks, starts), with a mask in front
     of each padded op, a divisor fix after each padded avg pool and a
     `SeededDropout` in place of each dropout call (`Analysis.graph`). With
-    `ends=None`, for a slice inside every sample, the masks and fixes do nothing.
+    `ends=None`, for a slice inside every sample, the masks of padded ops and
+    the fixes do nothing.
     The inputs of an operation with infinite derivatives (`_SINGULAR`) are masked,
-    too (of a division, only the divisor): past a sample's end they are often 0,
-    and backward would multiply an infinite derivative by the zero gradient of
-    the dropped outputs, giving NaN. So are, in a slice that starts at `starts`
-    inside the input, the positions that read the slice's own padding there.
+    too (of a division, only the divisor), by `_mask_singular`: past a sample's
+    end, and where they read the slice's own padding, they are often 0, and
+    backward would multiply an infinite derivative by the zero gradient of the
+    dropped outputs, giving NaN.
     A padded max pool's outputs past the sample's end are set to 0 after it: a
     window there may hold only masked -inf, and -inf would turn into NaN in
     gradients downstream, even though those outputs are dropped.
@@ -1891,20 +1905,22 @@ def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
         masks = graph.placeholder("masks", default_value=None)
     with graph.inserting_after(masks):
         starts = graph.placeholder("starts", default_value=None)
+    with graph.inserting_after(starts):  # not x itself, whose memory it would keep
+        size = graph.call_function(_spatial_size, (first,))
     # NOTE: all masks first, then the divisor fixes: a fix redirects the pool's
     # users, which would hide the pool from a later mask looking for its input.
     fixes = []
     for node in list(graph.nodes):
         singular, inputs = node.meta.get("cmpool_singular", (0.0, ()))
-        for source, counts, axes, leads in inputs:
+        for source, geometry, axes, overwrite in inputs:
             # NOTE: an operation that writes in place must still write to its input's memory.
             in_place = source in node.args[:1] and _writes_in_place(node, root)
             with graph.inserting_before(node):
                 masked = graph.call_function(
-                    _mask_end,
-                    (source, ends, counts, singular, axes, in_place),
-                    {"starts": starts, "leads": leads} if any(leads) else {},
-                )
+                    _mask_singular,
+                    (source, ends, starts, size, _counts(geometry), _own_padding(geometry),
+                     axes, singular, in_place, overwrite),
+                )  # fmt: skip
             node.replace_input_with(source, masked)
         spec = node.meta.get("cmpool_mask")
         if spec is None:
@@ -1949,13 +1965,22 @@ def _counts(geometry: Geometry) -> tuple[tuple[int, int], ...]:
     )
 
 
-def _leads(geometry: Geometry) -> tuple[int, ...]:
+def _own_padding(geometry: Geometry) -> tuple[tuple[int, int, int], ...]:
     """
-    Number of positions per dim whose windows begin before the slice does.
+    (lead, shift, stride) per dim: the first `lead` positions here have windows
+    that begin before the slice does, and in a slice of size n, those from
+    floor((n + shift) / stride) on have windows that end after it.
     """
     return tuple(
-        -(-left // s) for (left, _), s in zip(geometry.padding, geometry.stride, strict=True)
+        (-(-left // s), left - r + s, s)
+        for (left, _), r, s in zip(
+            geometry.padding, geometry.receptive_field, geometry.stride, strict=True
+        )
     )
+
+
+def _spatial_size(x: Tensor) -> tuple[int, ...]:
+    return tuple(x.shape[2:])
 
 
 def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
@@ -1976,40 +2001,106 @@ def _mask_end(
     ends: Tensor | None,
     counts: tuple[tuple[int, int], ...],
     fill: float,
-    axes: tuple[int | str, ...] | None = None,
-    in_place: bool = False,
-    starts: Tensor | None = None,
-    leads: tuple[int, ...] = (),
 ) -> Tensor:
     """
-    Set the positions of x past each sample's end to `fill`: the next op's pad
-    value, so that op pads there as it would at the sample's real end, or a value
-    where its derivative is finite.
-
-    Args:
-        ends: None if x ends before every sample does.
-        axes: The layout of x (`_Tensor.axes`), by default (B, C, *spatial).
-        starts: (B, ndim) position of the slice in the input. Where it is not 0,
-            the first `leads` positions, which read padding that the input does
-            not have, are set to `fill`, too. No output that is kept reads them.
+    Set the positions of x (B, C, *spatial) past each sample's end to `fill`, the
+    next op's pad value, so that op pads there as it would at the sample's real
+    end. Does nothing if `ends` is None: x ends before every sample does.
     """
     if ends is None:
         return x
-    if axes is not None and not (torch.is_grad_enabled() and x.is_floating_point()):
-        return x  # only the gradients need it
     valid = _valid(ends, counts)
     B, ndim = valid.shape
-    axes = axes or (_BATCH, _FEATURE, *range(ndim))
+    keep = torch.ones((), dtype=torch.bool, device=x.device)
+    for d in range(ndim):
+        n = x.shape[2 + d]
+        limit = valid[:, d].view([B, 1] + [1] * ndim)
+        position = torch.arange(n, device=x.device).view(
+            [n if a == 2 + d else 1 for a in range(2 + ndim)]
+        )
+        keep = keep & (position < limit)
+    return x.masked_fill(~keep, fill)
+
+
+def _mask_singular(
+    x: Tensor,
+    ends: Tensor | None,
+    starts: Tensor | tuple[tuple[int, int | None], ...] | None,
+    size: tuple[int, ...],
+    counts: tuple[tuple[int, int], ...],
+    own_padding: tuple[tuple[int, int, int], ...],
+    axes: tuple[int | str, ...],
+    fill: float,
+    in_place: bool,
+    overwrite: bool,
+) -> Tensor:
+    """
+    Set the positions of x that no kept output reads to `fill`, where the next
+    op's derivatives are finite: those past each sample's end, and those whose
+    windows reach into the slice's own padding, which the input does not have.
+
+    Args:
+        ends: (B, ndim) sample ends relative to the slice.
+        starts: (B, ndim) position of each slice in the input. Or (start, end) per
+            dim, if all slices start at the same place: `end` is where the samples
+            end, relative to the slice, if they all end there or all after the
+            slice; else None, and `ends` is read. None for a whole input.
+        size: Spatial size of the slice.
+        counts, own_padding: `_counts` and `_own_padding` of x's geometry.
+        axes: The layout of x (`_Tensor.axes`).
+        in_place: Whether the next op writes to x, so it must stay the same tensor.
+        overwrite: Whether nothing else needs these positions of x's memory
+            (`_Interpreter._covers_its_memory`). If not, x is copied first.
+    """
+    if (ends is None and starts is None) or not (torch.is_grad_enabled() and x.is_floating_point()):
+        return x  # only the gradients need it
+    # NOTE: a masked copy of x would cost up to a quarter of a training step. Writing to x itself is
+    # safe, also if other operations read or saved it: these positions feed no kept output, so
+    # their gradients are 0, whatever finite value they hold. `.data` as autograd need not know.
+    compiling = torch.compiler.is_compiling()
+    if not (compiling or overwrite or in_place):
+        x = x.clone()
+    data = x if compiling else x.data
+    if not compiling:
+        for axis, label in enumerate(axes):
+            if label == _FEATURE and x.stride(axis) == 0 and x.shape[axis] > 1:
+                data = data.narrow(axis, 0, 1)  # expanded: all entries share memory
+    if isinstance(starts, tuple):  # much cheaper than a mask
+        for d, (start, end) in enumerate(starts):
+            lead, shift, stride = own_padding[d]
+            axis = axes.index(d)
+            n = x.shape[axis]
+            if start and lead:
+                data.narrow(axis, 0, min(lead, n)).fill_(fill)
+            if end is None:
+                continue
+            if end <= size[d]:  # the samples have their own padding there
+                shift, stride = counts[d]
+            stop = min(max((min(end, size[d]) + shift) // stride, 0), n)
+            if stop < n:
+                data.narrow(axis, stop, n - stop).fill_(fill)
+        if starts[0][1] is not None:
+            return x
+    assert ends is not None
+    valid = _valid(ends, counts)
+    B, ndim = valid.shape
     keep = torch.ones((), dtype=torch.bool, device=x.device)
     for d in range(ndim):
         n = x.shape[axes.index(d)]
         per_sample = [B if a == _BATCH else 1 for a in axes]
-        limit = valid[:, d].view(per_sample)
+        limit = valid[:, d]
+        lead, shift, stride = own_padding[d]
+        if starts is not None:  # a sample that ends in the slice has its own padding there
+            limit = limit.masked_fill(ends[:, d] > size[d], (size[d] + shift) // stride)
+        limit = limit.view(per_sample)
         position = torch.arange(n, device=x.device).view([n if a == d else 1 for a in axes])
         keep = keep & (position < limit)
-        if starts is not None and leads[d]:
-            keep = keep & ((position >= leads[d]) | (starts[:, d] == 0).view(per_sample))
-    return x.masked_fill_(~keep, fill) if in_place else x.masked_fill(~keep, fill)
+        if isinstance(starts, Tensor) and lead:
+            keep = keep & ((position >= lead) | (starts[:, d] == 0).view(per_sample))
+    if compiling:
+        return x.masked_fill_(~keep, fill) if in_place else x.masked_fill(~keep, fill)
+    data.masked_fill_(~keep, fill)
+    return x
 
 
 def _clear_padding(y: Tensor, ends: Tensor | None, out: tuple[tuple[int, int], ...],

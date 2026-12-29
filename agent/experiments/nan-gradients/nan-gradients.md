@@ -1,7 +1,7 @@
 # NaN gradients past a sample's end, and the cost of the fix (D112)
 
 State on 2026-12-29. The fix (90522a2, 8e4a0cb) and its speedup (0b9599c, D113) are on `dev`, not pushed or
-released. The maintainer approved the speedup; whether to keep D112 is still open.
+released. The maintainer approved both: always on, without a flag, in 0.5.3.
 
 ## Problem
 

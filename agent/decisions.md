@@ -613,7 +613,7 @@ review.
   the public files of `dev` to `main` without a version, tag or PyPI upload, for changes to the README,
   docs and demos. It refuses if `src/`, `pyproject.toml` or `CITATION.cff` differ. *Why:* the README's
   figure loads from `main`, and a release only for the README isn't wanted. As in blobhoard.
-- **D112** (Proposed, 2026-12-29): in the traced graph, inputs of operations with infinite derivatives
+- **D112** (Accepted, the maintainer, 2026-12-29; always on, without a flag): in the traced graph, inputs of operations with infinite derivatives
   (`sqrt`, `log`, division by a feature, ...) are set to a harmless constant past each sample's end,
   and checkpointed tiles read the real input wherever it exists. *Why:* those positions are often 0,
   and an infinite derivative times their zero gradient is NaN, also where plain torch is finite.

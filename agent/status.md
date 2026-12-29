@@ -2,7 +2,7 @@
 
 Updated at the end of every work chunk. Keep it short.
 
-## Now (2026-12-29): NaN gradient fix and its speedup, on `dev`, not released or pushed
+## Now (2026-12-29): 0.5.3 prepared on `dev`, not published or pushed
 
 Done: the NaN gradient fix (D112) is cheap now (D113, 0b9599c): most padded bodies train faster than before
 it. Numbers and what is left: `agent/experiments/nan-gradients/nan-gradients.md`.
@@ -11,13 +11,12 @@ Also fixed: NaN gradients at the edges of tiles, in every tile and at no cost (D
 accepted `h + torch.arange(h.shape[1])`, which lines up with the *spatial* axis (D115). No NaN case is known to
 be left with `traced=True`, except inside `@cmpool.local` modules.
 
-**Next** (nothing is pushed or released; the last code commit is 033c4e5):
+The maintainer approved keeping the fix always on, without a flag, and releasing it as 0.5.3.
 
-1. Proposed to the maintainer, no answer yet: keep the NaN fix always on, without a flag, and release as 0.5.3
-   (no API change).
-2. If yes: prepare 0.5.3. Ask before pushing or publishing. The suite passed on torch 2.11 / Python 3.10 at
-   8cada5f (2026-12-29; slow tests, thorough profile, one GPU), which covers D112-D116.
-3. The two-GPU test has not run since 8e4a0cb; it needs the maintainer's permission.
+Checks for 0.5.3: CPU, slow and thorough tests and single-GPU tests on torch 2.11 / Python 3.10 (before the
+version bump) and 2.15 / 3.13; the two-GPU test on 2.15 / 3.13.
+
+**Next**: `release/publish.sh 0.5.3`, push, PyPI, GitHub Release (`agent/workflow.md`). Ask first.
 
 Then score-based selection (chosen
 2026-12-29), starting with a short design note to review before any code: `MaxPool` option or new module, names

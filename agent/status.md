@@ -11,8 +11,15 @@ Also fixed: NaN gradients at the edges of tiles, in every tile and at no cost (D
 accepted `h + torch.arange(h.shape[1])`, which lines up with the *spatial* axis (D115). No NaN case is known to
 be left with `traced=True`, except inside `@cmpool.local` modules.
 
-**Next:** the maintainer decides whether to keep the fix, and between 0.5.3 and 0.6.0. Before a release,
-rerun torch 2.11 / Python 3.10 (last run before 45fb518, 8e4a0cb, 0b9599c and D114-D116). Then score-based selection (chosen
+**Next** (nothing is pushed or released; the last code commit is 033c4e5):
+
+1. Proposed to the maintainer, no answer yet: keep the NaN fix always on, without a flag, and release as 0.5.3
+   (no API change).
+2. If yes: run the suite on torch 2.11 / Python 3.10 (`agent/workflow.md`; last run before 45fb518, so none of
+   D112-D116 is covered), then prepare 0.5.3. Ask before pushing or publishing.
+3. The two-GPU test has not run since 8e4a0cb; it needs the maintainer's permission.
+
+Then score-based selection (chosen
 2026-12-29), starting with a short design note to review before any code: `MaxPool` option or new module, names
 of the score and feature channels, how scores get a gradient (proposal: return them with the
 features). See `agent/experiments/issues-draft.md`.

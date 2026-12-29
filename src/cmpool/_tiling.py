@@ -48,6 +48,7 @@ from cmpool._validation import forward_hooks
 from cmpool._validation import probe
 
 __all__ = [
+    "SIGNED",
     "Fill",
     "Staging",
     "beyond",
@@ -408,7 +409,8 @@ def _tile_input(x: Tensor, tile: Tile) -> Tensor:
     return x[(slice(None), slice(None), *map(slice, tile.in_start, _tile_stop(x, tile)))]
 
 
-_SIGNED = {torch.uint16: torch.int16, torch.uint32: torch.int32, torch.uint64: torch.int64}
+# The same bits as signed, for operations that torch lacks for these dtypes.
+SIGNED = {torch.uint16: torch.int16, torch.uint32: torch.int32, torch.uint64: torch.int64}
 
 
 def fill_beyond(
@@ -421,7 +423,7 @@ def fill_beyond(
     """
     mask = beyond(starts, limits, shape).unsqueeze(1)
     fill = x.new_full((), value)
-    signed = _SIGNED.get(x.dtype)
+    signed = SIGNED.get(x.dtype)
     if signed is not None:
         return torch.where(mask, fill.view(signed), x.view(signed)).view(x.dtype)
     return torch.where(mask, fill, x)

@@ -51,6 +51,7 @@ from cmpool._reductions import check_op
 from cmpool._reductions import finish
 from cmpool._reductions import merge
 from cmpool._reductions import tile_partial
+from cmpool._tiling import SIGNED
 from cmpool._tiling import Fill
 from cmpool._tiling import Staging
 from cmpool._tiling import beyond
@@ -1148,6 +1149,10 @@ def _recompute(
     # run past the end of x (as can any window when x is shorter than one), so it
     # is gathered element by element, repeating x's last element; masks (ends,
     # fill) hide what lies past each sample's end.
+    # NOTE: torch cannot index uint16, uint32 and uint64 on the GPU, but the same bits as signed.
+    dtype = x.dtype
+    if dtype in SIGNED:  # only then: `view` to a dtype drops the gradient
+        x = x.view(SIGNED[dtype])
     host_starts = starts.to(x.device)
     batch = torch.arange(B, device=x.device).view(B, 1, 1).expand(B, C_out, K).reshape(U)
     if not geometry.padded and all(n >= w for n, w in zip(spatial, size, strict=True)):
@@ -1158,6 +1163,8 @@ def _recompute(
         windows = windows[(batch, *first.reshape(U, ndim).to(x.device).unbind(-1))]
     else:
         windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
+    if dtype in SIGNED:
+        windows = windows.view(dtype)
     windows = Staging(device).move(windows.contiguous())  # one layout for compile
     # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
     if fill is not None and (geometry.padded or fill.padded):

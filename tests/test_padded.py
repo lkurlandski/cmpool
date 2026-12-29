@@ -284,6 +284,20 @@ def test_ragged_unsigned_input_with_a_padded_body(dtype: torch.dtype) -> None:
         torch.testing.assert_close(pool(x.to(dtype), lengths=lengths), pool(x, lengths=lengths))
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("padding", [0, 1])
+@pytest.mark.parametrize("dtype", [torch.uint16, torch.uint32, torch.uint64])
+def test_unsigned_input_on_the_gpu(dtype: torch.dtype, padding: int) -> None:
+    class Scale(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x.double() / 1000
+
+    body = nn.Sequential(Scale(), nn.Conv2d(1, 3, 3, padding=padding)).double().cuda()
+    x = torch.randint(0, 60_000, (2, 1, 20, 17), dtype=torch.int32, device="cuda")
+    pool = cmpool.MaxPool(body, traced=True, tile_size=8)
+    torch.testing.assert_close(pool(x.to(dtype)), pool(x))
+
+
 def test_outputs_that_read_only_padding() -> None:
     """A right pad wider than the receptive field: the last outputs see only padding."""
     body = nn.Sequential(nn.Conv1d(1, 2, 3), nn.ConstantPad1d((0, 4), 1.5), nn.Conv1d(2, 2, 1))

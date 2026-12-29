@@ -15,8 +15,8 @@ be left with `traced=True`, except inside `@cmpool.local` modules.
 
 1. Proposed to the maintainer, no answer yet: keep the NaN fix always on, without a flag, and release as 0.5.3
    (no API change).
-2. If yes: run the suite on torch 2.11 / Python 3.10 (`agent/workflow.md`; last run before 45fb518, so none of
-   D112-D116 is covered), then prepare 0.5.3. Ask before pushing or publishing.
+2. If yes: prepare 0.5.3. Ask before pushing or publishing. The suite passed on torch 2.11 / Python 3.10 at
+   8cada5f (2026-12-29; slow tests, thorough profile, one GPU), which covers D112-D116.
 3. The two-GPU test has not run since 8e4a0cb; it needs the maintainer's permission.
 
 Then score-based selection (chosen

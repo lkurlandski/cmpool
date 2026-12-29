@@ -107,13 +107,16 @@ project (the lock stays on the newest torch):
 ```
 uv venv --python 3.10 /scratch/$USER/cmpool-oldest
 uv pip install --python /scratch/$USER/cmpool-oldest/bin/python -e . 'torch==2.11.*' \
-    pytest hypothesis numpy
-HYPOTHESIS_PROFILE=thorough OMP_NUM_THREADS=16 CUDA_VISIBLE_DEVICES=0 \
-    /scratch/$USER/cmpool-oldest/bin/python -m pytest -q -m ""
+    pytest pytest-xdist hypothesis numpy
+export PYTHONHASHSEED=0 HYPOTHESIS_PROFILE=thorough OMP_NUM_THREADS=1
+PYTEST="/scratch/$USER/cmpool-oldest/bin/python -m pytest -q -p no:cacheprovider --dist worksteal"
+CUDA_VISIBLE_DEVICES=0 taskset -c 0-3 $PYTEST -n 4 -m gpu            # 40 s
+CUDA_VISIBLE_DEVICES= taskset -c 0-15 $PYTEST -n 16 -m "not gpu"     # 5 min
 uv run ty check --python-version 3.10 src tests
 ```
 
-Delete the venv afterwards. `agent/experiments/versions/grid.sh` runs the CPU suite on any pair; rerun
+The fixed hash seed matters: some test parameters come from a set, and the workers must agree on their
+order. Delete the venv afterwards. `agent/experiments/versions/grid.sh` runs the CPU suite on any pair; rerun
 the grid, and update the table in `docs/limitations.md`, when a new torch comes out.
 
 ## Token efficiency

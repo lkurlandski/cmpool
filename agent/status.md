@@ -7,10 +7,10 @@ Updated at the end of every work chunk. Keep it short.
 **Next: make the NaN gradient fix cheaper** (D112, still Proposed). The maintainer is very concerned
 about the slowdown (eager `Reduce`: 3-7%, up to 23%) and wants to, in this order:
 
-1. carefully understand the problem, the solution and where the cost comes from: start with
-   `agent/experiments/nan-gradients/nan-gradients.md`, then the code it names;
-2. then improve the speed of the affected bodies, measuring with `cost.py` there (add ragged batches
-   and `algorithm="tiles"`). Talk the approach over with the maintainer before building it.
+1. understand the problem and where the cost comes from: done, see
+   `agent/experiments/nan-gradients/nan-gradients.md`;
+2. make it cheaper: three ideas measured there with prototypes (`ideas.py`), which bring `Reduce` to
+   7-26% *faster* than before the fix with equal sizes. **Waiting for the maintainer's OK to build them.**
 
 After that, the maintainer decides whether to keep the fix, and between 0.5.3 and 0.6.0. Before a release,
 rerun torch 2.11 / Python 3.10 (last run before 45fb518 and 8e4a0cb). Then score-based selection (chosen

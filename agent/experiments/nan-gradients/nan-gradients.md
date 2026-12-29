@@ -45,22 +45,40 @@ Paid by every `traced=True` body with a marked operation, also if it could never
 | 2D, 8 convs, a division after each | +1.2% | +20.8% | +39% | -4.8% |
 | 3D, 4 convs | +0.5% | +4.6% | +7% | not run |
 
-Not measured: `algorithm="tiles"` (probably like `Reduce`), ragged batches, and where the time goes
-(each mask copies its input with `masked_fill`, in the forward and again in the checkpoint's rerun, and has a
-backward; a division by a feature gets two masks).
+The time goes to copying whole feature maps: each mask copies its input in the forward and again in the
+checkpoint's rerun, and has a backward. `algorithm="tiles"` costs about as much as `Reduce` (+18.7% against
++25.1% for one 1D conv), and ragged batches as much as equal sizes.
 
-## Ideas
+## Ideas, measured with prototypes (`ideas.py`, not in `src`, waiting for the maintainer)
 
-- **Mask only in tiles that run past some sample's end** (proposed to the maintainer, not built or
-  measured, no answer yet). The lengths are known on the host before a tile runs
-  (`Fill.reaches` does this test, but `fill` can be None for equal sizes). Tiles inside every
-  sample would skip the masks. Expected with equal sizes: about the cost above divided by the number
-  of tiles. Very ragged batches: up to today's cost. The forward and the checkpoint's rerun must decide alike.
-  For compiled bodies keep the masks everywhere: they cost little, and skipping them compiles two graphs.
-- An option to opt in or out (the maintainer's idea). Advice given: only if the cost stays too high, and then
-  opt out, with the fix on by default, as it adds an argument to all pools and functionals.
-- Cheaper masks, e.g. skip the dividend of a division, whose derivative 1 / divisor is finite once
-  the divisor is masked. Not checked.
+1. **Divisions mask only the divisor.** The derivatives 1 / b and -a / b^2 are finite once b is, if
+   a is finite. In `h / h.norm()` the dividend is the large input and the divisor has one channel.
+2. **No masks in tiles inside every sample**, where they change nothing. The sizes are known on the host.
+3. **There, skip the masks of padded layers, too** (they predate D112), and the fixes after padded pools.
+
+Eager `Reduce` ("mean") steps, time / peak memory against no D112 masks. Ragged: two samples, one 60%
+of the other per dim. 2D inputs are 1024^2 with tiles of 512, so fewer tiles lie inside than in large inputs:
+
+| Body | Batch | Now | 1 + 2 | 1 + 2 + 3 |
+|---|---|---|---|---|
+| 1D, 4 convs, divide | equal | +8.3% / +8% | +0.1% / 0 | -25.5% / -24% |
+| | ragged | +8.0% / +8% | 0.0% / 0 | -11.9% / 0 |
+| 1D, 4 convs, sqrt | equal | +8.5% / 0 | 0.0% / 0 | -25.7% / -26% |
+| | ragged | +8.4% / 0 | +4.2% / 0 | -8.3% / 0 |
+| 2D, 8 convs, divide | equal | +6.1% / +5% | +2.0% / 0 | -16.1% / -34% |
+| | ragged | +4.1% / +5% | +0.3% / 0 | -6.4% / 0 |
+| 2D, 8 convs, all divide | equal | +23.4% / +38% | +6.0% / 0 | -7.2% / 0 |
+| | ragged | +25.0% / +38% | +2.2% / 0 | -2.5% / 0 |
+| 2D, 8 convs, all sqrt | equal | +21.9% / 0 | +6.4% / 0 | -7.0% / -26% |
+| | ragged | +24.9% / 0 | +19.3% / 0 | +14.1% / 0 |
+
+The worst case left is a `sqrt` after every conv with a ragged batch. Gradients were finite and equal to
+today's (differences up to 3e-7, about as large as between two runs of the same code).
+
+Not measured: compiled bodies (keep the masks of 2 and 3 there: skipping compiles two graphs), 3D, and
+the "windows" recompute, which would keep its masks. Not tested: bodies that give NaN without the masks.
+
+An option to opt in or out (the maintainer's idea) looks unnecessary with these.
 
 ## Tests
 

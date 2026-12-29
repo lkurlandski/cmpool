@@ -20,6 +20,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.ticker import FixedLocator
 from matplotlib.ticker import FuncFormatter
 from matplotlib.ticker import NullLocator
@@ -51,10 +52,12 @@ CASES = {
 # The README's figure: label, method, op and color of each bar in a group.
 SUMMARY_CASES = {"gated1d": "1D", "conv2d": "2D", "conv3d": "3D"}
 SUMMARY_BARS = [
-    ("naive pooling", "naive", "max", "#f47230"),
-    ("cmpool.MaxPool", "cmpool", "max", "#257de0"),
-    ("cmpool.Reduce (mean)", "cmpool", "mean", "#00b894"),
+    ("naive", "naive", "max", "#f47230"),
+    ("MaxPool", "cmpool", "max", "#257de0"),
+    ("Reduce", "cmpool", "mean", "#00b894"),
 ]
+# Its memory axis is broken: heights are linear up to 3 GiB and, on another scale, from 20 GiB.
+SUMMARY_BREAK = ([0, 3, 20, 44], [0, 3, 3.5, 6.5])  # GiB, height
 INK = "#333333"
 GRID = "#e5e5e5"
 
@@ -166,11 +169,11 @@ def plot_case(case: str, rows: dict, meta: dict, gpu_mib: float, out: Path) -> N
 def plot_summary(rows: dict, out: Path) -> None:
     """
     Bars of peak memory (left) and step time relative to naive (right), at the largest input naive
-    can fit. Each op's time is relative to naive's time for the same op.
+    can fit. Each op's time is relative to naive's time for the same op. The memory axis is broken
+    (SUMMARY_BREAK), and so are the bars that cross the break.
     """
     fig, (mem_ax, time_ax) = plt.subplots(1, 2, figsize=(10, 3.9))
-    groups = []
-    for i, (case, title) in enumerate(SUMMARY_CASES.items()):
+    for i, case in enumerate(SUMMARY_CASES):
         done = {
             (r["method"], op, r["size"]): r
             for op in ("max", "mean")
@@ -179,23 +182,29 @@ def plot_summary(rows: dict, out: Path) -> None:
             if r["time_s"] is not None
         }
         size = max(size for method, _, size in done if method == "naive")
-        groups.append(f"{title}\n{size_label(size, CASES[case][2])}")
+        print(f"summary: {case} at {size_label(size, CASES[case][2])}")
         for j, (label, method, op, color) in enumerate(SUMMARY_BARS):
             row = done[(method, op, size)]
             gib = row["peak_mib"] / 1024
             ratio = row["time_s"] / done[("naive", op, size)]["time_s"]
+            x = i + 0.27 * (j - 1)
+            height = np.interp(gib, *SUMMARY_BREAK)
             for ax, value, text in (
-                (mem_ax, gib, f"{gib:.0f}" if gib >= 10 else f"{gib:.1f}"),
-                (time_ax, ratio, f"{ratio:.1f}x"),
+                (mem_ax, height, f"{gib:.0f}" if gib >= 10 else f"{gib:.1f}"),
+                (time_ax, ratio, f"{ratio:.1f}"),
             ):
-                x = i + 0.27 * (j - 1)
                 ax.bar(x, value, width=0.25, color=color, label=label if i == 0 else None)
                 ax.annotate(text, (x, value), textcoords="offset points", xytext=(0, 3),
                             ha="center", fontsize=10, color=INK)  # fmt: skip
-    mem_ax.set_title("Peak GPU memory (GiB)", color=INK, fontsize=12, pad=12)
-    time_ax.set_title("Training step time (relative to naive)", color=INK, fontsize=12, pad=12)
+            if gib > SUMMARY_BREAK[0][2]:
+                edges, low = np.array([x - 0.16, x + 0.16]), np.array([3.1, 3.3])
+                mem_ax.fill_between(edges, low, low + 0.15, color="white", linewidth=0, zorder=3)
+                for y in (low, low + 0.15):
+                    mem_ax.plot(edges, y, color="#666666", linewidth=1, zorder=4)
+    mem_ax.set_title("Peak memory (GiB)", color=INK, fontsize=12, pad=12)
+    time_ax.set_title("Step time (relative)", color=INK, fontsize=12, pad=12)
     for ax in (mem_ax, time_ax):
-        ax.set_xticks(range(len(groups)), groups)
+        ax.set_xticks(range(len(SUMMARY_CASES)), SUMMARY_CASES.values())
         ax.set_yticks([])  # every bar has its value on it
         ax.spines[["top", "right", "left"]].set_visible(False)
         ax.spines["bottom"].set_color("#bbbbbb")

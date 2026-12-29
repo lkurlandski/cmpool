@@ -32,8 +32,9 @@ bodies, a batch size of 4, bf16 precision, and the input in pinned host memory.
 
 [performance]: https://raw.githubusercontent.com/lkurlandski/cmpool/main/demos/benchmarks/results/summary.png
 
-The bars show the largest input we tested that naive pooling can fit. At the next size, naive pooling
-runs out of memory, while `cmpool` needs about the same memory as shown here. See the
+The bars show the largest inputs we tested that naive pooling can fit: 2^30 in 1D, 16384^2 in 2D,
+and 1024^3 in 3D. At the next size, naive pooling runs out of memory, while `cmpool` needs about the
+same memory as shown here. `Reduce` takes the mean, and times are relative to naive pooling. See the
 [benchmarks](https://lukekurlandski.com/cmpool/benchmarks.html) for inference, the bodies, and every
 size.
 

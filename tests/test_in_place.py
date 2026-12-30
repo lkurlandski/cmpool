@@ -16,6 +16,10 @@ from torch import Tensor
 from torch import nn
 
 import cmpool
+from cmpool._analysis import analyze
+from cmpool._geometry import TilePlan
+from cmpool._tiling import call_body
+from cmpool._tiling import ends_inside
 
 _POOLS: dict[str, Any] = {
     "tiles": lambda body, **options: cmpool.MaxPool(body, algorithm="tiles", **options),
@@ -62,6 +66,43 @@ def test_raises_with_a_single_tile(kind: str) -> None:
     body = _body(nn.Sigmoid(), nn.Hardswish(inplace=True))
     with pytest.raises(RuntimeError, match="in place"):
         _POOLS[kind](body, tile_size=10_000)(_input())
+
+
+def test_checks_a_tile_with_and_one_without_masks() -> None:
+    """
+    Tiles that run past a sample's end copy the input of a padded layer to mask it, so writing
+    to it later is fine there, but not in the other tiles. Either can come first.
+    """
+
+    class Body(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv1d(2, 3, 1)
+            self.middle = nn.Conv1d(3, 3, 3, padding=1, stride=2)
+            self.last = nn.Conv1d(3, 3, 7)
+
+        def forward(self, x: Tensor) -> Tensor:
+            h = self.conv(x)
+            y = self.middle(h)
+            h.mul_(2)
+            return self.last(nn.functional.pad(y, (6, 0)))
+
+    body = Body().double()
+    geometry = analyze(body, ndim=1, traced=True).geometry
+    orders = set()
+    for tile_size, size in itertools.product((18, 24, 30), range(2, 41, 2)):
+        x = _input()[:, :, :size]
+        plan = TilePlan(geometry, (size,), tile_size)
+        inside = [ends_inside(call_body, plan, tile, None) for tile in plan]
+        orders.add((inside[0], any(inside)))
+        for kind in ("tiles", "mean"):
+            pool = _POOLS[kind](body, tile_size=tile_size, traced=True)
+            if any(inside):
+                with pytest.raises(RuntimeError, match="in place"):
+                    pool(x)
+            else:
+                pool(x).sum().backward()
+    assert orders == {(True, True), (False, True), (False, False)}
 
 
 def test_functional_in_place_op_raises() -> None:

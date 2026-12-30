@@ -29,7 +29,6 @@ from torch.nn import functional as F
 
 from cmpool import MaxPool
 from cmpool import Reduce
-from cmpool._analysis import Analysis
 from cmpool._analysis import analyze
 from cmpool._geometry import Geometry
 from cmpool._reference import reference_max_pool
@@ -469,23 +468,18 @@ def _tied(body: nn.Module, x: Tensor, lengths: Tensor) -> bool:
     return False
 
 
-def _nan_past_the_end(body: nn.Module, x: Tensor, lengths: Tensor, found: Analysis) -> bool:
+def _nan_past_the_end(body: nn.Module, x: Tensor, lengths: Tensor) -> bool:
     """
     Whether the body has infinite derivatives (say, of `sqrt`) at the zeros that fill
     samples past their end. Masking the outputs there does not help: 0 * inf is NaN.
-    Padded bodies read such zeros even if all samples have the same size.
+    With `traced=True` the pool avoids them.
     """
-    g = found.geometry
-    past = [n for r in reversed(g.receptive_field) for n in (0, r if g.padded else 0)]
-    filled = F.pad(x, past)
+    filled = x.clone()
     for b, length in enumerate(lengths.tolist()):
         for d, n in enumerate(length):
             filled[b].narrow(d + 1, n, filled.shape[d + 2] - n).zero_()
     filled.requires_grad_()
-    # Padded bodies run as their graph, which also puts zeros past the end of inner values.
-    run = found.graph if g.padded else None
-    y = body(filled * 1) if run is None else run(filled * 1, lengths, None)
-    grads = _grads(body, filled, y)
+    grads = _grads(body, filled, body(filled * 1))
     return any(g is not None and not g.isfinite().all() for g in grads)
 
 
@@ -564,7 +558,7 @@ def test_random_body_is_rejected_or_matches_reference(
         return
     if _ill_conditioned(body, x.detach(), lengths, g, want_sum, sum_grads):
         return
-    nan = _nan_past_the_end(body, x.detach(), lengths, found)
+    nan = not traced and _nan_past_the_end(body, x.detach(), lengths)
     try:
         got = reduce(body, x * 1, op="sum", **options)
     except RuntimeError as error:

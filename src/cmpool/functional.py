@@ -51,10 +51,12 @@ from cmpool._reductions import check_op
 from cmpool._reductions import finish
 from cmpool._reductions import merge
 from cmpool._reductions import tile_partial
+from cmpool._tiling import SIGNED
 from cmpool._tiling import Fill
 from cmpool._tiling import Staging
 from cmpool._tiling import beyond
 from cmpool._tiling import body_runner
+from cmpool._tiling import ends_inside
 from cmpool._tiling import fill_beyond
 from cmpool._tiling import prefetch
 from cmpool._tiling import prepare
@@ -644,8 +646,10 @@ def _reduce(
         # NOTE: no prefetch here: the checkpoint would save each prefetched
         # tile input for the backward, so memory would grow with the input.
         state = _State(target) if isinstance(op, str) else _State(target, op)
+        checked = _tiles_to_check(run, plan, tiles, fill)
         partials = [
-            _checkpoint_tile(partial, body, state, x, tile, tile is tiles[0]) for tile in tiles
+            _checkpoint_tile(partial, body, state, x, tile, i in checked)
+            for i, tile in enumerate(tiles)
         ]
     else:
         partials = [partial(x, tile, moved) for tile, moved in prefetch(x, tiles, staging)]
@@ -705,6 +709,20 @@ class _State:
         pass
 
 
+def _tiles_to_check(
+    run: Callable[..., Tensor], plan: TilePlan, tiles: Sequence[Tile], fill: Fill | None
+) -> set[int]:
+    """
+    Indices of the tiles to check for in-place writes. All tiles run the same
+    operations, except that only some run the traced graph's masks, which copy
+    their input: so the first tile with them and the first without.
+    """
+    first: dict[bool, int] = {}
+    for i, tile in enumerate(tiles):
+        first.setdefault(ends_inside(run, plan, tile, fill), i)
+    return set(first.values())
+
+
 def _checkpoint_tile(
     run: Callable[..., tuple[Tensor, ...]],
     body: nn.Module,
@@ -722,8 +740,7 @@ def _checkpoint_tile(
     # NOTE: bodies draw no random numbers (dropout masks depend only on the
     # call's seed), so the RNG state need not be replayed. Replaying it also fails
     # when compiling the body first touches the device inside the checkpoint.
-    # NOTE: one checked tile per call is enough, as all tiles run the same
-    # operations. The check keeps the tile's activations until its forward ends.
+    # NOTE: the check keeps the tile's activations until its forward ends.
     def contexts() -> tuple[Any, Any]:  # for the forward, and for running it again
         return _check_in_place(body) if check else nullcontext(), state
 
@@ -836,8 +853,9 @@ def _search(
         kept: list[Tensor] = []
         state = _State(body)
         offset = 0
-        for tile in tiles:
-            values, flat = _checkpoint_tile(candidates, body, state, x, tile, tile is tiles[0])
+        checked = _tiles_to_check(run, plan, tiles, fill)
+        for i, tile in enumerate(tiles):
+            values, flat = _checkpoint_tile(candidates, body, state, x, tile, i in checked)
             source = offset + torch.arange(values.shape[2], device=device).expand_as(flat)
             offset += values.shape[2]
             kept.append(values)
@@ -1148,6 +1166,10 @@ def _recompute(
     # run past the end of x (as can any window when x is shorter than one), so it
     # is gathered element by element, repeating x's last element; masks (ends,
     # fill) hide what lies past each sample's end.
+    # NOTE: torch cannot index uint16, uint32 and uint64 on the GPU, but the same bits as signed.
+    dtype = x.dtype
+    if dtype in SIGNED:  # only then: `view` to a dtype drops the gradient
+        x = x.view(SIGNED[dtype])
     host_starts = starts.to(x.device)
     batch = torch.arange(B, device=x.device).view(B, 1, 1).expand(B, C_out, K).reshape(U)
     if not geometry.padded and all(n >= w for n, w in zip(spatial, size, strict=True)):
@@ -1158,6 +1180,8 @@ def _recompute(
         windows = windows[(batch, *first.reshape(U, ndim).to(x.device).unbind(-1))]
     else:
         windows = _gather_clamped(x, batch, host_starts, size)  # (U, C_in, *window)
+    if dtype in SIGNED:
+        windows = windows.view(dtype)
     windows = Staging(device).move(windows.contiguous())  # one layout for compile
     # An unpadded window of a valid output lies inside its sample (unless padded to min_size).
     if fill is not None and (geometry.padded or fill.padded):
@@ -1169,7 +1193,10 @@ def _recompute(
     masks = None
     if seed is not None:  # the masks of the search pass
         masks = Masks(seed, batch.to(device), starts)
-    y = run_body(run, body, windows, geometry, ends, masks)  # (U, C_out, *outputs per window)
+    slices = None if ends is None else starts
+    y = run_body(
+        run, body, windows, geometry, ends, masks, slices
+    )  # (U, C_out, *outputs per window)
     # Window (b, c, j) contributes channel c at the winner's place in the window.
     channel = torch.arange(C_out, device=device).view(1, C_out, 1).expand(B, C_out, K)
     place = (winners - first).reshape(U, ndim)

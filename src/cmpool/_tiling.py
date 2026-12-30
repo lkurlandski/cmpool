@@ -48,6 +48,7 @@ from cmpool._validation import forward_hooks
 from cmpool._validation import probe
 
 __all__ = [
+    "SIGNED",
     "Fill",
     "Staging",
     "beyond",
@@ -55,6 +56,7 @@ __all__ = [
     "call_body",
     "check_pad_value",
     "compute_device",
+    "ends_inside",
     "pad_short",
     "prefetch",
     "prepare",
@@ -101,7 +103,7 @@ def prepare(
         fill: A `Fill` when some sample is shorter than `x` or padded,
             else None.
         graph: With `traced`, the traced graph to run in place of the body
-            (`Analysis.graph`, called as graph(x, ends, masks)); else None.
+            (`Analysis.graph`, called as graph(x, ends, masks, starts)); else None.
         dropout: (path, p) of each call of an active dropout layer. If there
             are any, the caller draws a seed (`_dropout.draw_seed`).
     """
@@ -339,7 +341,8 @@ def run_tile(
     Args:
         staging: Moves the tile's input to the compute device.
         ends: (B, ndim) end of each sample on the compute device for the traced
-            graph, or None to call the body as usual.
+            graph, or None to call the body as usual. If the tile `ends_inside`
+            every sample, the graph skips the masks of padded layers.
         seed: The seed of active dropout's masks (`_dropout.draw_seed`), or None.
         moved: The tile's input, cut at the end of `x`, already on the compute
             device (from `prefetch` or a stream; `x` is then not read), or None.
@@ -352,37 +355,68 @@ def run_tile(
     # smaller than one tile, so the input size never changes a compiled shape.
     # An eager body has no such constraint, and padding wastes up to a
     # tile per dim.
-    per_tile = plan.outputs_per_tile
-    if run is call_body:
-        per_tile = tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
+    per_tile = _outputs_run(run, plan, tile)
     tile_extent = input_extent(plan.geometry, per_tile)
-    xt = staging.move(_tile_input(x, tile)) if moved is None else moved
+    xt = moved
+    if xt is None:
+        # NOTE: outputs next to the start read padding, so `tile.in_stop` can come before the
+        # end of the slice. Zeros there would be harmless in the forward, but the body can have
+        # infinite derivatives at them (`_analysis._masked_graph`), so read the real input.
+        box = (
+            slice(a, max(a, min(a + e, n)))
+            for a, e, n in zip(tile.in_start, tile_extent, x.shape[2:], strict=True)
+        )
+        xt = staging.move(x[(slice(None), slice(None), *box)])
     pad = []
     for n, e in zip(reversed(xt.shape[2:]), reversed(tile_extent), strict=True):
         pad += [0, e - n]
     xt = F.pad(xt, pad)
     if fill is not None and fill.reaches(tile.in_start, tile_extent):
         xt = fill_beyond(xt, tile.in_start, fill.limits, tile_extent, fill.value)
+    starts = None
     if ends is not None:
-        ends = _relative(ends, tile.in_start)
+        inside = ends_inside(run, plan, tile, fill)
+        # NOTE: `new_full`, not a tensor made from the ints: that copies from the host and syncs.
+        starts = torch.stack([ends.new_full(ends.shape[:1], a) for a in tile.in_start], dim=1)
+        ends = None if inside else ends - starts
+        if run is call_body:  # ints save building masks; compiled, they would be constants
+            lowest = plan.input_size if fill is None else fill.lowest
+            shared = inside or fill is None
+            starts = tuple(
+                (a, n - a if shared else None) for a, n in zip(tile.in_start, lowest, strict=True)
+            )
     masks = None
     if seed is not None:
         samples = torch.arange(xt.shape[0], device=seed.device)
-        # NOTE: `full`, not a tensor made from the ints: that copies from the host and syncs.
-        starts = torch.stack([torch.full_like(samples, a) for a in tile.in_start], dim=1)
-        masks = Masks(seed, samples, starts)
-    y = run_body(run, body, xt, plan.geometry, ends, masks)
+        origin = torch.stack([torch.full_like(samples, a) for a in tile.in_start], dim=1)
+        masks = Masks(seed, samples, origin)
+    y = run_body(run, body, xt, plan.geometry, ends, masks, starts)
     if any(tile.out_offset) or tuple(y.shape[2:]) != per_tile:
         crop = (slice(o, o + n) for o, n in zip(tile.out_offset, per_tile, strict=True))
         y = y[(slice(None), slice(None), *crop)]
     return y
 
 
-def _relative(ends: Tensor, start: Sequence[int]) -> Tensor:
+def _outputs_run(run: Callable[..., Tensor], plan: TilePlan, tile: Tile) -> tuple[int, ...]:
     """
-    Sample ends relative to a slice start (python ints: no host-to-device copy).
+    Outputs per dim that `run_tile` computes for a tile.
     """
-    return torch.stack([ends[:, d] - a for d, a in enumerate(start)], dim=1)
+    if run is not call_body:
+        return plan.outputs_per_tile
+    return tuple(b - a for a, b in zip(tile.out_start, tile.out_stop, strict=True))
+
+
+def ends_inside(run: Callable[..., Tensor], plan: TilePlan, tile: Tile, fill: Fill | None) -> bool:
+    """
+    Whether an eager body's tile ends before every sample does, so that the
+    traced graph needs no masks past the samples' ends.
+    """
+    # NOTE: never for a compiled body: skipping the masks would compile it twice.
+    if run is not call_body:
+        return False
+    lowest = plan.input_size if fill is None else fill.lowest
+    extent = input_extent(plan.geometry, _outputs_run(run, plan, tile))
+    return all(a + e <= m for a, e, m in zip(tile.in_start, extent, lowest, strict=True))
 
 
 def _tile_stop(x: Tensor, tile: Tile) -> tuple[int, ...]:
@@ -399,7 +433,8 @@ def _tile_input(x: Tensor, tile: Tile) -> Tensor:
     return x[(slice(None), slice(None), *map(slice, tile.in_start, _tile_stop(x, tile)))]
 
 
-_SIGNED = {torch.uint16: torch.int16, torch.uint32: torch.int32, torch.uint64: torch.int64}
+# The same bits as signed, for operations that torch lacks for these dtypes.
+SIGNED = {torch.uint16: torch.int16, torch.uint32: torch.int32, torch.uint64: torch.int64}
 
 
 def fill_beyond(
@@ -412,7 +447,7 @@ def fill_beyond(
     """
     mask = beyond(starts, limits, shape).unsqueeze(1)
     fill = x.new_full((), value)
-    signed = _SIGNED.get(x.dtype)
+    signed = SIGNED.get(x.dtype)
     if signed is not None:
         return torch.where(mask, fill.view(signed), x.view(signed)).view(x.dtype)
     return torch.where(mask, fill, x)
@@ -449,6 +484,7 @@ def run_body(
     geometry: Geometry,
     ends: Tensor | None = None,
     masks: Masks | None = None,
+    starts: Tensor | tuple[tuple[int, int | None], ...] | None = None,
 ) -> Tensor:
     """
     Run the body on an input slice `xt` on the compute device and check the
@@ -457,7 +493,7 @@ def run_body(
     Returns:
         (B, C_out, *geometry.num_outputs(xt's spatial size)) body output.
     """
-    y = run(body, xt, ends, masks)
+    y = run(body, xt, ends, masks, starts)
     want = geometry.num_outputs(tuple(xt.shape[2:]))
     if y.dim() != geometry.ndim + 2 or y.shape[0] != xt.shape[0] or tuple(y.shape[2:]) != want:
         raise ValueError(
@@ -767,9 +803,15 @@ def _copy_box(cudart: ctypes.CDLL, dst: Tensor, src: Tensor, stream: int) -> boo
 
 
 def call_body(
-    body: nn.Module, x: Tensor, ends: Tensor | None = None, masks: Masks | None = None
+    body: nn.Module,
+    x: Tensor,
+    ends: Tensor | None = None,
+    masks: Masks | None = None,
+    starts: Tensor | tuple[tuple[int, int | None], ...] | None = None,
 ) -> Tensor:
-    return body(x) if ends is None else body(x, ends, masks)
+    # Only the traced graph takes the rest.
+    whole = ends is None and masks is None and starts is None
+    return body(x) if whole else body(x, ends, masks, starts)
 
 
 # body -> options key -> compiled copy of call_body. Weak keys: an entry dies with its body.

@@ -811,11 +811,13 @@ class _Tensor:
 @dataclass(frozen=True)
 class _Size:
     """
-    An int derived from the input's shape; `varies` if it depends on a spatial
-    size or the batch size, which differ between tiles and the whole input.
+    A number or constant tensor derived from the input's shape; `varies` if it
+    depends on a spatial size or the batch size, which differ between tiles and
+    the whole input. `at` gives its value for a number of channels, or _UNKNOWN.
     """
 
     varies: bool
+    at: Callable[[int], Any]
 
 
 @dataclass(frozen=True)
@@ -919,6 +921,15 @@ _IN_PLACE_OPERATORS = (
     operator.imod, operator.ipow, operator.iand, operator.ior, operator.ixor, operator.ilshift,
     operator.irshift,
 )
+_DIVISIONS = {"div", "divide", "true_divide", "truediv", "itruediv", "remainder", "fmod", "mod",
+              "imod"}
+_POWERS = {"pow", "float_power", "ipow"}
+# Operations with an infinite derivative somewhere, often at 0, by the value that their inputs
+# get past each sample's end (`_masked_graph`): one where all derivatives are finite.
+_SINGULAR: dict[str, float] = dict.fromkeys(
+    {"sqrt", "rsqrt", "log", "log1p", "log2", "log10", "logit", "xlogy", "asin", "acos", "atanh",
+     "erfinv", "reciprocal", "addcdiv", "atan2", "hypot"} | _POWERS, 0.5
+) | dict.fromkeys(_DIVISIONS, 1.0) | {"acosh": 2.0}
 _CAST_NAMES = {
     "to", "type", "float", "double", "half", "bfloat16", "long", "int", "short", "bool", "byte",
     "char", "contiguous", "clone", "detach", "type_as", "requires_grad_",
@@ -1079,6 +1090,19 @@ class _Interpreter:
                     "Use the out-of-place version of the operation, or clone the tensor first.",
                 )
 
+    def _covers_its_memory(self, node: fx.Node) -> bool:
+        """
+        Whether each position of `node` has the same window as the memory it is stored
+        in, which other operations may read through other views. Not for a crop.
+        """
+        memory, _ = self.memory[node]
+        module = self.root.get_submodule(str(memory.target)) if memory.op == "call_module" else None
+        if module is not None and _declared(module) is not None:
+            return False  # an opaque module may return a view of its input
+        value, whole = self.env[node], self.env[memory]
+        value, whole = (v.part if isinstance(v, _Parts) else v for v in (value, whole))
+        return isinstance(whole, _Tensor) and whole.geometry == value.geometry
+
     def _returns_input_memory(self, node: fx.Node) -> bool:
         """Whether the result is, or may be, (a view of) the first input's memory."""
         if _writes_in_place(node, self.root):
@@ -1159,9 +1183,7 @@ class _Interpreter:
     def _call(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> Any:
         leaves = _leaves((args, kwargs))
         derived = [v for v in leaves if isinstance(v, _DERIVED)]
-        name = str(
-            node.target if node.op == "call_method" else getattr(node.target, "__name__", "")
-        )
+        name = _operation_name(node)
         if name in _RANDOM_NAMES:
             self._fail(node, "draws random numbers, so the body is not deterministic",
                        "Remove the randomness from the body.")  # fmt: skip
@@ -1173,12 +1195,22 @@ class _Interpreter:
         has_tensor = any(isinstance(v, (_Tensor, _Parts)) for v in derived)
         varying_size = any(isinstance(v, _Size) and v.varies for v in derived)
         target = node.target
-        if target is operator.getitem:
+        of_size = isinstance(args[0] if args else None, _Size)
+        if target is operator.getitem and not of_size:
             return self._getitem(node, args[0], args[1])
-        if target is builtins.getattr:
+        if target is builtins.getattr and not of_size:
             return self._getattr(node, args[0], args[1])
-        if not has_tensor:  # arithmetic on sizes
-            return _Size(varying_size)
+        if not has_tensor:  # arithmetic on sizes, or a tensor made from them
+
+            def at(channels: int) -> Any:
+                known = fx.node.map_aggregate(
+                    (args, kwargs), lambda v: v.at(channels) if isinstance(v, _Size) else v
+                )
+                if any(isinstance(v, _Unknown) for v in _leaves(known)):
+                    return _UNKNOWN
+                return self._constant(node, *known)
+
+            return _Size(varying_size, at)
         if node.op == "call_method" and target in _RESHAPE_NAMES:
             # Before the size check: reshapes often pass sizes, and strict=False may allow them.
             self._fail(
@@ -1230,6 +1262,21 @@ class _Interpreter:
             raise _StateWrite(f"{error}" + (f"\n  at {at}" if at else "")) from None
         except Exception:
             return _UNKNOWN
+
+    def _at_some_size(self, size: _Size) -> Any:
+        """
+        The value of `size` for a number of channels where it can be evaluated,
+        or _UNKNOWN. Only its shape is meaningful.
+        """
+        # NOTE: the analysis does not know the number of channels. Any does for `torch.arange(C)`
+        # (480 has many divisors), but `self.scale.view(1, C, 1)` needs the size of `scale`.
+        tensors = itertools.chain(self.root.parameters(), self.root.buffers())
+        sizes = {n for t in tensors for n in (*t.shape, t.numel())}
+        for channels in (480, *sorted(sizes, reverse=True)):
+            value = size.at(channels)
+            if not isinstance(value, _Unknown):
+                return value
+        return _UNKNOWN
 
     # -- modules ----------------------------------------------------------------
 
@@ -1396,7 +1443,8 @@ class _Interpreter:
         geometry = tensors[0].geometry
         for t in tensors[1:]:
             geometry = self._merge(node, geometry, t.geometry)
-        constants = [v for v in leaves if isinstance(v, Tensor)]
+        made = [self._at_some_size(v) for v in leaves if isinstance(v, _Size)]
+        constants = [v for v in (*leaves, *made) if isinstance(v, Tensor)]
         rank = max(len(t.axes) for t in tensors)
         if any(c.dim() > rank for c in constants):
             self._fail(node, "broadcasts the input against a constant with more dims",
@@ -1418,19 +1466,44 @@ class _Interpreter:
                 label = axes[rank - c.dim() + i]
                 assert label is not None
                 if label != _FEATURE and size != 1:
+                    # The size of a constant made from the number of channels is a stand-in.
+                    sized = any(c is m for m in made)
+                    what = "made from its sizes" if sized else f"of shape {tuple(c.shape)}"
                     self._fail(
                         node,
-                        f"combines the input with a constant of shape {tuple(c.shape)} that "
+                        f"combines the input with a constant {what} that "
                         f"varies along the {_describe([label])[1:-1]} axis, so outputs depend "
                         f"on position",
                         "Remove positional parameters from the body, or give them size 1 "
                         "along spatial axes.",
                     )
-        if any(isinstance(v, _Unknown) for v in leaves):
+        if any(isinstance(v, _Unknown) for v in (*leaves, *made)):
             self._fail(node, "combines the input with a value cmpool could not evaluate",
                        _UNKNOWN_FIX)  # fmt: skip
         labels = tuple(a for a in axes if a is not None)
         assert len(labels) == rank
+        name = _operation_name(node).removesuffix("_")
+        source = node.args[0] if node.args else None
+        first = self.env[source] if isinstance(source, fx.Node) else None
+        # Not for `h / 2` or `h ** 2`, whose derivatives are finite everywhere.
+        harmless = len(tensors) == 1 and first is tensors[0] and (
+            name in _DIVISIONS
+            or (name in _POWERS and isinstance(leaves[1], (int, float)) and leaves[1] >= 1)
+        )  # fmt: skip
+        if name in _SINGULAR and not harmless:
+            # NOTE: a / b needs only b masked: a's derivative 1 / b is finite then, and the
+            # mask drops b's gradient. In `h / h.norm(dim=1, keepdim=True)`, b is much smaller.
+            divisor = node.args[1] if name in _DIVISIONS and len(node.args) > 1 else None
+            sources = [divisor] if isinstance(divisor, fx.Node) else node.all_input_nodes
+            inputs = [(n, self.env[n]) for n in sources]
+            node.meta["cmpool_singular"] = (
+                _SINGULAR[name],
+                [
+                    (n, t.geometry, t.axes, self._covers_its_memory(n))
+                    for n, t in inputs
+                    if isinstance(t, _Tensor)
+                ],
+            )
         return _Tensor(labels, geometry)
 
     def _cat(self, node: fx.Node, args: tuple, kwargs: dict[str, Any]) -> _Tensor:
@@ -1561,7 +1634,7 @@ class _Interpreter:
     def _getattr(self, node: fx.Node, x: Any, name: str) -> Any:
         x = self._tensor(node, x)
         if name == "shape":
-            return tuple(_Size(a != _FEATURE) for a in x.axes)
+            return tuple(_Size(a != _FEATURE, lambda channels: channels) for a in x.axes)
         if name == "ndim":
             return len(x.axes)
         if name in ("mT", "mH"):
@@ -1811,22 +1884,44 @@ class _Interpreter:
 
 def _masked_graph(root: nn.Module, graph: fx.Graph) -> fx.GraphModule:
     """
-    Copy of the traced graph, called as (x, ends, masks), with a mask in front
+    Copy of the traced graph, called as (x, ends, masks, starts), with a mask in front
     of each padded op, a divisor fix after each padded avg pool and a
-    `SeededDropout` in place of each dropout call (`Analysis.graph`).
+    `SeededDropout` in place of each dropout call (`Analysis.graph`). With
+    `ends=None`, for a slice inside every sample, the masks of padded ops and
+    the fixes do nothing.
+    The inputs of an operation with infinite derivatives (`_SINGULAR`) are masked,
+    too (of a division, only the divisor), by `_mask_singular`: past a sample's
+    end, and where they read the slice's own padding, they are often 0, and
+    backward would multiply an infinite derivative by the zero gradient of the
+    dropped outputs, giving NaN.
     A padded max pool's outputs past the sample's end are set to 0 after it: a
     window there may hold only masked -inf, and -inf would turn into NaN in
     gradients downstream, even though those outputs are dropped.
     """
     first = next(n for n in graph.nodes if n.op == "placeholder")
     with graph.inserting_after(first):
-        ends = graph.placeholder("ends")
+        ends = graph.placeholder("ends", default_value=None)
     with graph.inserting_after(ends):
         masks = graph.placeholder("masks", default_value=None)
+    with graph.inserting_after(masks):
+        starts = graph.placeholder("starts", default_value=None)
+    with graph.inserting_after(starts):  # not x itself, whose memory it would keep
+        size = graph.call_function(_spatial_size, (first,))
     # NOTE: all masks first, then the divisor fixes: a fix redirects the pool's
     # users, which would hide the pool from a later mask looking for its input.
     fixes = []
     for node in list(graph.nodes):
+        singular, inputs = node.meta.get("cmpool_singular", (0.0, ()))
+        for source, geometry, axes, overwrite in inputs:
+            # NOTE: an operation that writes in place must still write to its input's memory.
+            in_place = source in node.args[:1] and _writes_in_place(node, root)
+            with graph.inserting_before(node):
+                masked = graph.call_function(
+                    _mask_singular,
+                    (source, ends, starts, size, _counts(geometry), _own_padding(geometry),
+                     axes, singular, in_place, overwrite),
+                )  # fmt: skip
+            node.replace_input_with(source, masked)
         spec = node.meta.get("cmpool_mask")
         if spec is None:
             continue
@@ -1870,6 +1965,24 @@ def _counts(geometry: Geometry) -> tuple[tuple[int, int], ...]:
     )
 
 
+def _own_padding(geometry: Geometry) -> tuple[tuple[int, int, int], ...]:
+    """
+    (lead, shift, stride) per dim: the first `lead` positions here have windows
+    that begin before the slice does, and in a slice of size n, those from
+    floor((n + shift) / stride) on have windows that end after it.
+    """
+    return tuple(
+        (-(-left // s), left - r + s, s)
+        for (left, _), r, s in zip(
+            geometry.padding, geometry.receptive_field, geometry.stride, strict=True
+        )
+    )
+
+
+def _spatial_size(x: Tensor) -> tuple[int, ...]:
+    return tuple(x.shape[2:])
+
+
 def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
     """
     (B, ndim) number of positions of each sample at a layer, relative to the
@@ -1883,24 +1996,114 @@ def _valid(ends: Tensor, counts: tuple[tuple[int, int], ...]) -> Tensor:
     )  # fmt: skip
 
 
-def _mask_end(x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
-              fill: float) -> Tensor:  # fmt: skip
+def _mask_end(
+    x: Tensor,
+    ends: Tensor | None,
+    counts: tuple[tuple[int, int], ...],
+    fill: float,
+) -> Tensor:
     """
-    Set the positions of x past each sample's end to `fill` (the next op's pad
-    value), so that op pads there as it would at the sample's real end.
+    Set the positions of x (B, C, *spatial) past each sample's end to `fill`, the
+    next op's pad value, so that op pads there as it would at the sample's real
+    end. Does nothing if `ends` is None: x ends before every sample does.
     """
+    if ends is None:
+        return x
     valid = _valid(ends, counts)
     B, ndim = valid.shape
     keep = torch.ones((), dtype=torch.bool, device=x.device)
     for d in range(ndim):
-        shape = [B] + [1] * ndim
-        shape[1 + d] = x.shape[2 + d]
-        position = torch.arange(x.shape[2 + d], device=x.device)
-        keep = keep & (position < valid[:, d : d + 1]).view(shape)
-    return x.masked_fill(~keep.unsqueeze(1), fill)
+        n = x.shape[2 + d]
+        limit = valid[:, d].view([B, 1] + [1] * ndim)
+        position = torch.arange(n, device=x.device).view(
+            [n if a == 2 + d else 1 for a in range(2 + ndim)]
+        )
+        keep = keep & (position < limit)
+    return x.masked_fill(~keep, fill)
 
 
-def _clear_padding(y: Tensor, ends: Tensor, out: tuple[tuple[int, int], ...],
+def _mask_singular(
+    x: Tensor,
+    ends: Tensor | None,
+    starts: Tensor | tuple[tuple[int, int | None], ...] | None,
+    size: tuple[int, ...],
+    counts: tuple[tuple[int, int], ...],
+    own_padding: tuple[tuple[int, int, int], ...],
+    axes: tuple[int | str, ...],
+    fill: float,
+    in_place: bool,
+    overwrite: bool,
+) -> Tensor:
+    """
+    Set the positions of x that no kept output reads to `fill`, where the next
+    op's derivatives are finite: those past each sample's end, and those whose
+    windows reach into the slice's own padding, which the input does not have.
+
+    Args:
+        ends: (B, ndim) sample ends relative to the slice.
+        starts: (B, ndim) position of each slice in the input. Or (start, end) per
+            dim, if all slices start at the same place: `end` is where the samples
+            end, relative to the slice, if they all end there or all after the
+            slice; else None, and `ends` is read. None for a whole input.
+        size: Spatial size of the slice.
+        counts, own_padding: `_counts` and `_own_padding` of x's geometry.
+        axes: The layout of x (`_Tensor.axes`).
+        in_place: Whether the next op writes to x, so it must stay the same tensor.
+        overwrite: Whether nothing else needs these positions of x's memory
+            (`_Interpreter._covers_its_memory`). If not, x is copied first.
+    """
+    if (ends is None and starts is None) or not (torch.is_grad_enabled() and x.is_floating_point()):
+        return x  # only the gradients need it
+    # NOTE: a masked copy of x would cost up to a quarter of a training step. Writing to x itself is
+    # safe, also if other operations read or saved it: these positions feed no kept output, so
+    # their gradients are 0, whatever finite value they hold. `.data` as autograd need not know.
+    compiling = torch.compiler.is_compiling()
+    if not (compiling or overwrite or in_place):
+        x = x.clone()
+    data = x if compiling else x.data
+    if not compiling:
+        for axis, label in enumerate(axes):
+            if label == _FEATURE and x.stride(axis) == 0 and x.shape[axis] > 1:
+                data = data.narrow(axis, 0, 1)  # expanded: all entries share memory
+    if isinstance(starts, tuple):  # much cheaper than a mask
+        for d, (start, end) in enumerate(starts):
+            lead, shift, stride = own_padding[d]
+            axis = axes.index(d)
+            n = x.shape[axis]
+            if start and lead:
+                data.narrow(axis, 0, min(lead, n)).fill_(fill)
+            if end is None:
+                continue
+            if end <= size[d]:  # the samples have their own padding there
+                shift, stride = counts[d]
+            stop = min(max((min(end, size[d]) + shift) // stride, 0), n)
+            if stop < n:
+                data.narrow(axis, stop, n - stop).fill_(fill)
+        if starts[0][1] is not None:
+            return x
+    assert ends is not None
+    valid = _valid(ends, counts)
+    B, ndim = valid.shape
+    keep = torch.ones((), dtype=torch.bool, device=x.device)
+    for d in range(ndim):
+        n = x.shape[axes.index(d)]
+        per_sample = [B if a == _BATCH else 1 for a in axes]
+        limit = valid[:, d]
+        lead, shift, stride = own_padding[d]
+        if starts is not None:  # a sample that ends in the slice has its own padding there
+            limit = limit.masked_fill(ends[:, d] > size[d], (size[d] + shift) // stride)
+        limit = limit.view(per_sample)
+        position = torch.arange(n, device=x.device).view([n if a == d else 1 for a in axes])
+        keep = keep & (position < limit)
+        if isinstance(starts, Tensor) and lead:
+            keep = keep & ((position >= lead) | (starts[:, d] == 0).view(per_sample))
+    if compiling:
+        return x.masked_fill_(~keep, fill) if in_place else x.masked_fill(~keep, fill)
+    data.masked_fill_(~keep, fill)
+    return x
+
+
+def _clear_padding(y: Tensor, ends: Tensor | None, out: tuple[tuple[int, int], ...],
                    counts: tuple[tuple[int, int], ...]) -> Tensor:  # fmt: skip
     """
     Set a padded max pool's outputs that may hold only masked -inf to 0: those
@@ -1908,12 +2111,14 @@ def _clear_padding(y: Tensor, ends: Tensor, out: tuple[tuple[int, int], ...],
     slice starts (no positions left at the pool's input, `counts`), whose first
     outputs would read what comes before the slice.
     """
+    if ends is None:
+        return y
     ended = (_valid(ends, counts) <= 0).any(dim=1)
     y = _mask_end(y, ends, out, 0.0)
     return y.masked_fill(ended.view(-1, *[1] * (y.dim() - 1)), 0.0)
 
 
-def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, int], ...],
+def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor | None, counts: tuple[tuple[int, int], ...],
                  avg: tuple) -> Tensor:  # fmt: skip
     """
     Rescale an avg pool's output from the divisor it used on this slice to the
@@ -1923,6 +2128,8 @@ def _avg_divisor(y: Tensor, x: Tensor, ends: Tensor, counts: tuple[tuple[int, in
     or with [0, n) (not), where n is the input size; past the end, masked zeros
     add nothing to the sum, so only the divisor differs.
     """
+    if ends is None:  # the divisors differ only at outputs that `run_tile` crops off
+        return y
     kernel, stride, padding, _, include, _ = avg
     valid = _valid(ends, counts)
     B, ndim = valid.shape
@@ -1971,6 +2178,10 @@ def _fetch(root: nn.Module, target: str) -> Any:
     for part in target.split("."):
         value = getattr(value, part)
     return value
+
+
+def _operation_name(node: fx.Node) -> str:
+    return str(node.target if node.op == "call_method" else getattr(node.target, "__name__", ""))
 
 
 def _target_name(node: fx.Node) -> str:
